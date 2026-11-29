@@ -1,10 +1,12 @@
+> 权威资料入口已切换：https://app.notion.com/p/4276cb1758e581d1af40c16111d3d2ce。先读取此根，再沿实际子页面检索；旧根已停用。
+
 # Local AI 开发与缺陷管理
 
 MT = Metactic AI；CD = Casdoor；LC = LibreChat。
 
 ## 信息归属
 
-- Notion Local AI Proj 是有效需求、架构、设计和验收规则的权威来源。读取当前生效部分，不以更新时间代替有效性。
+- Notion metactic-ai 是有效需求、架构、设计和验收规则的权威来源。读取当前生效部分，不以更新时间代替有效性。
 - Issue 记录可执行任务、缺陷和技术验证；Project 汇总三个仓库的执行状态。不要在 Notion 复制每日任务状态。
 - 修改属于哪个仓库，Issue 就放在哪个仓库；跨仓库总任务放 MT，引用子任务及依赖。不要给上游项目创建本项目内部任务。
 - 每个任务包含有效设计链接、范围、依赖、验收标准和验证计划。优先使用 Local AI 模板。
@@ -31,9 +33,9 @@ MT = Metactic AI；CD = Casdoor；LC = LibreChat。
 
 ## 设计入口
 
-- [技术设计中心](https://app.notion.com/p/4256cb1758e58168bb2dfb3c188d6b6d)
-- [管理模块当前基线](https://app.notion.com/p/4266cb1758e5819a96f8f7478bc21155)
-- [账号与实时准入](https://app.notion.com/p/4266cb1758e581eab95aeb97378c65cd)
+- [技术设计中心](https://app.notion.com/p/4276cb1758e5817bb65dcd48f362e6d4)
+- [管理模块当前基线](https://app.notion.com/p/4276cb1758e5819487cec02372b43592)
+- [账号与实时准入](https://app.notion.com/p/4276cb1758e58183af24d707472cb594)
 
 ## 日常整理
 
