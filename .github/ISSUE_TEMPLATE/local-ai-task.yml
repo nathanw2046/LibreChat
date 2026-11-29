@@ -1,0 +1,76 @@
+{
+  "name": "Local AI 开发任务",
+  "description": "依据已确认需求拆分可执行任务",
+  "title": "[任务] ",
+  "labels": [
+    "local-ai:task"
+  ],
+  "body": [
+    {
+      "type": "textarea",
+      "id": "design",
+      "attributes": {
+        "label": "有效需求与设计依据",
+        "description": "填写 Notion 页面链接、相关模块编号及当前生效规则；技术探索请注明待确认的问题。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "goal",
+      "attributes": {
+        "label": "目标与范围",
+        "description": "说明完成后的行为，并注明不包含的工作。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "dependencies",
+      "attributes": {
+        "label": "依赖与执行条件",
+        "description": "使用 owner/repo#编号 引用前置任务；无依赖填写“无”。跨仓库总任务放在 MT，子任务放在修改所属仓库。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "acceptance",
+      "attributes": {
+        "label": "验收标准",
+        "description": "用可检查的清单描述成功、失败和权限等相关场景。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "plan",
+      "attributes": {
+        "label": "实施线索",
+        "description": "相关代码、接口及待核对事项。"
+      },
+      "validations": {
+        "required": false
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "verification",
+      "attributes": {
+        "label": "验证计划",
+        "description": "环境默认 ubuntu02；模型请求仅使用已确认属于 ubuntu02 的现有服务，不可擅自换环境或加载模型。"
+      },
+      "validations": {
+        "required": true
+      }
+    }
+  ]
+}

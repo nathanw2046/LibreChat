@@ -1,0 +1,65 @@
+{
+  "name": "Local AI 技术验证",
+  "description": "以证据回答未知问题，不预先承诺功能已实现",
+  "title": "[验证] ",
+  "labels": [
+    "local-ai:spike"
+  ],
+  "body": [
+    {
+      "type": "textarea",
+      "id": "design",
+      "attributes": {
+        "label": "有效需求与设计依据",
+        "description": "填写 Notion 页面链接、相关模块编号及当前生效规则；技术探索请注明待确认的问题。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "question",
+      "attributes": {
+        "label": "需要回答的问题",
+        "description": "列出未知能力和决策影响。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "scope",
+      "attributes": {
+        "label": "验证范围与停止条件",
+        "description": "限定实验范围、环境、时间预算及何时停止。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "evidence",
+      "attributes": {
+        "label": "完成标准与证据",
+        "description": "需要哪些结果、日志或产物才能形成结论；注明不能证明什么。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "followup",
+      "attributes": {
+        "label": "结论去向",
+        "description": "结论更新到哪个 Notion 设计页，后续开发如何拆分。"
+      },
+      "validations": {
+        "required": true
+      }
+    }
+  ]
+}

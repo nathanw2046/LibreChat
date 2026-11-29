@@ -1,0 +1,92 @@
+{
+  "name": "Local AI 缺陷",
+  "description": "记录违反有效需求的可复现问题",
+  "title": "[缺陷] ",
+  "labels": [
+    "local-ai:bug"
+  ],
+  "body": [
+    {
+      "type": "textarea",
+      "id": "design",
+      "attributes": {
+        "label": "有效需求与设计依据",
+        "description": "填写 Notion 页面链接、相关模块编号及当前生效规则；技术探索请注明待确认的问题。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "environment",
+      "attributes": {
+        "label": "环境与版本",
+        "description": "ubuntu02 / 浏览器 / MT、CD、LC 提交号或版本；附影响范围。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "steps",
+      "attributes": {
+        "label": "复现步骤",
+        "description": "前置条件、输入和可重复执行的步骤。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "result",
+      "attributes": {
+        "label": "预期结果与实际结果",
+        "description": "分别说明预期与实际；尚未开发的功能应建开发任务。"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "dropdown",
+      "id": "severity",
+      "attributes": {
+        "label": "严重程度",
+        "options": [
+          "S1：安全、数据或核心流程严重受损",
+          "S2：主要功能受损",
+          "S3：一般问题，有替代路径",
+          "S4：轻微体验问题"
+        ]
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "evidence",
+      "attributes": {
+        "label": "脱敏证据",
+        "description": "附日志、截图；不得包含密码、令牌或个人敏感数据。"
+      },
+      "validations": {
+        "required": false
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "regression",
+      "attributes": {
+        "label": "回归验收标准",
+        "description": "修复后应通过的复现步骤及相关回归场景。"
+      },
+      "validations": {
+        "required": true
+      }
+    }
+  ]
+}
