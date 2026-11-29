@@ -1445,5 +1445,7 @@
   "com_ui_zoom_level": "缩放级别",
   "com_ui_zoom_out": "缩小",
   "com_user_message": "您",
-  "com_ui_feedback_tag_other_issue": "其他问题"
+  "com_ui_feedback_tag_other_issue": "其他问题",
+  "com_ui_no_models_available": "暂无可用模型，请联系管理员。",
+  "com_ui_quota_not_configured": "额度尚未配置"
 }

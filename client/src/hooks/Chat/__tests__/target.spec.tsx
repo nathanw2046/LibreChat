@@ -841,3 +841,22 @@ describe('selected assistant credentials', () => {
     expect(details()).toHaveLength(2);
   });
 });
+
+it('keeps a permission-scoped empty catalog distinct from an outage', async () => {
+  jest.spyOn(dataService, 'getModels').mockResolvedValue({ MT: [] });
+  const { result } = setup(conversation({ endpoint: 'MT' as EModelEndpoint }), {
+    MT: { order: 0, catalogRefreshMs: 30000 },
+  });
+  await waitFor(() => expect(result.current.target.empty).toBe(true));
+  expect(result.current.target.ready).toBe(false);
+});
+
+it('does not allow or silently replace an explicitly selected revoked model', async () => {
+  jest.spyOn(dataService, 'getModels').mockResolvedValue({ MT: ['fast'] });
+  const { result } = setup(conversation({ endpoint: 'MT' as EModelEndpoint, model: 'revoked' }), {
+    MT: { order: 0, catalogRefreshMs: 30000 },
+  });
+  await waitFor(() => expect(result.current.target.unavailable).toBe(true));
+  expect(result.current.target.ready).toBe(false);
+  expect(result.current.value?.model).toBe('revoked');
+});

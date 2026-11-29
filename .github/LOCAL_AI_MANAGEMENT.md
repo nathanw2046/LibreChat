@@ -40,3 +40,14 @@ MT = Metactic AI；CD = Casdoor；LC = LibreChat。
 ## 日常整理
 
 每周检查待梳理、阻塞、本期目标和待验收。需求变更先更新有效设计，Issue 记录影响及链接。已确认、已编码、已验证、已发布分别表述。
+
+# Mandatory module development and bug-fix workflow
+
+- Standing user instruction (2026-11-29): every module/subfeature development and bug fix must proactively update GitHub and Notion as part of completion, without waiting for a reminder. Task authorization includes this necessary tracking and documentation maintenance.
+- Before coding, fetch the approved metactic-ai Notion root and relevant effective specifications. Reuse or create the appropriate GitHub Issue, add it to the Project, and record scope, acceptance criteria, priority and dependencies. Use parent/sub-issues for modules; bugs need environment/version, reproducible steps, expected versus actual behavior and impact.
+- For new or changed behavior, update effective Notion requirements/design before implementation. For a bug against an existing requirement, preserve that requirement; record unresolved conflicts or missing decisions rather than inventing business rules.
+- Set work to In progress when starting. Maintain meaningful progress, blockers, scope changes and cross-repository dependencies in GitHub; update Notion when requirements/design change, without duplicating daily board status across documents.
+- Before delivery, run appropriate checks and review; record implementation/version, results, evidence, unverified areas and remaining risks in Issue/PR. Update the necessary Notion specification, technical design, operating instructions or concise implementation/fix record. A bug with unchanged behavior requires a fix record, not an invented requirement change.
+- Move to Awaiting acceptance first; mark Done and close only after acceptance criteria pass. A merge, simulated test or local demo does not by itself prove real integration or production acceptance. Track independent newly found defects separately and link them.
+- Completion reports must include code and verification outcomes plus GitHub and Notion updates. If either platform is unavailable, report the unsynchronized work and do not claim the documentation loop is complete.
+- This instruction does not authorize unconfirmed business decisions or automatic Git commits/pushes. Retain the existing commit/push reminder and explicit-user-instruction rule.

@@ -21,6 +21,7 @@ import type { ProviderIconResolution } from './useProviderIcon';
 import type { Endpoint } from '~/common';
 import { useModelCatalog, useGetEndpointsQuery, useListAssistantsQuery } from '~/data-provider';
 import { useHasAccess, useShowMarketplace } from '~/hooks';
+import { useModelMetadata } from '~/data-provider/Endpoints/modelMetadata';
 import { resolveProviderIcon } from './useProviderIcon';
 import { mapEndpoints } from '~/utils';
 
@@ -77,6 +78,7 @@ export const useEndpoints = ({
   startupConfig: TStartupConfig | undefined;
 }) => {
   const modelsQuery = useModelCatalog();
+  const metadata = useModelMetadata(endpointsConfig);
   const assistantsQuery = useListAssistantsQuery(EModelEndpoint.assistants, undefined, {
     enabled: false,
   });
@@ -244,6 +246,10 @@ export const useEndpoints = ({
         ep !== EModelEndpoint.azureAssistants &&
         modelsQuery.data[ep] !== undefined
       ) {
+        result.modelNames = Object.fromEntries(
+          (metadata[ep]?.models ?? []).map((model) => [model.model_id, model.display_name]),
+        );
+        result.quotaStatus = metadata[ep]?.quota.status;
         result.models = modelsQuery.data?.[ep]?.map((model) => ({
           name: model,
           isGlobal: false,
@@ -264,6 +270,7 @@ export const useEndpoints = ({
     filteredEndpoints,
     modelsQuery.data,
     modelsQuery.endpointQueries,
+    metadata,
     showAgentMarketplace,
   ]);
 

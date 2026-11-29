@@ -3,5 +3,6 @@ export { createLoadConfigModels, configuredModelList } from './models';
 export * from './providers';
 export type { EndpointsConfigDeps } from './endpoints';
 export type { LoadConfigModelsDeps } from './models';
+export { createModelAccessController } from './access';
 export { createModelsService } from './service';
 export type { ModelsServiceDeps, RequestModelsConfigResult } from './service';

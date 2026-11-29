@@ -145,6 +145,9 @@ function ChatViewPane({
       ready: target.ready && (addedChatHelpers.conversation == null || addedTarget.ready),
       pending: target.pending || (addedChatHelpers.conversation != null && addedTarget.pending),
       failed: target.failed || (addedChatHelpers.conversation != null && addedTarget.failed),
+      empty: target.empty || (addedChatHelpers.conversation != null && addedTarget.empty),
+      unavailable:
+        target.unavailable || (addedChatHelpers.conversation != null && addedTarget.unavailable),
       retry: () => {
         target.retry();
         if (addedChatHelpers.conversation) addedTarget.retry();

@@ -684,6 +684,8 @@ export type ResponsesApiRoute = {
 export type ResponsesApiRouting = Record<string, ResponsesApiRoute>;
 
 export type TConfig = {
+  hasModelAccess?: boolean;
+  catalogRefreshMs?: number;
   responsesApiRouting?: ResponsesApiRouting;
   /** Azure model name -> the `reasoning_effort` values its deployment declares. */
   modelReasoningEfforts?: Record<string, string[]>;

@@ -1,3 +1,5 @@
+import { useRecoilValue } from 'recoil';
+import store from '~/store';
 import { useEffect, useMemo, useCallback, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useGetEndpointModelsQuery, useUserKeyQuery } from 'librechat-data-provider/react-query';
@@ -94,13 +96,22 @@ export default function useTarget(
   );
   const needsAgent = isAgent && !agentId;
   const needsAssistant = isAssistant && !assistantId;
+  const permissionScoped = endpointConfig?.catalogRefreshMs != null;
   const needsModel = !!endpoint && !isSavedAgent && !isAssistant && !conversation?.model;
   const agents = useListAgentsQuery(viewAgents, { enabled: needsAgent });
   const assistants = useListAssistantsQuery(endpoint as AssistantsEndpoint, undefined, {
     enabled: needsAssistant && assistantEnabled,
   });
+  const catalogUserId = useRecoilValue(store.user)?.id ?? '';
   const models = useGetEndpointModelsQuery(endpoint, {
-    enabled: needsModel && !needsAgent && !!endpoints.data?.[endpoint],
+    queryKey: catalogUserId
+      ? [QueryKeys.models, endpoint, catalogUserId]
+      : [QueryKeys.models, endpoint],
+    staleTime: endpointConfig?.catalogRefreshMs ?? Infinity,
+    refetchInterval: endpointConfig?.catalogRefreshMs ?? false,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    enabled: (needsModel || permissionScoped) && !needsAgent && !!endpoints.data?.[endpoint],
   });
   const identity = targetIdentity(conversation);
   const defaultAgent = needsAgent ? agents.data?.data[0]?.id : undefined;
@@ -137,7 +148,15 @@ export default function useTarget(
   let targetReady = !!conversation?.model && (!isAgent || !!agentId);
   if (isSavedAgent) targetReady = agent.data != null && !agent.isError;
   if (isAssistant) targetReady = assistantDetailsReady && assistant.data != null;
+  if (permissionScoped && !isSavedAgent && !isAssistant) {
+    targetReady =
+      models.isSuccess &&
+      !models.isError &&
+      !!models.data?.[endpoint]?.includes(conversation?.model ?? '');
+  }
+  const unavailable = permissionScoped && !needsModel && models.isSuccess && !targetReady;
   const empty =
+    (permissionScoped && models.isSuccess && models.data?.[endpoint]?.length === 0) ||
     (needsModel && models.isSuccess && !defaultModel) ||
     (needsAgent && agents.isSuccess && !defaultAgent) ||
     (assistantEnabled &&
@@ -148,6 +167,7 @@ export default function useTarget(
   const missingEndpoint = endpoints.isSuccess && !!endpoint && !endpoints.data?.[endpoint];
   const failed =
     empty ||
+    unavailable ||
     startup.isError ||
     endpoints.isError ||
     missingEndpoint ||
@@ -156,7 +176,7 @@ export default function useTarget(
     (assistantEnabled && !!assistantId && assistant.isError) ||
     (needsAgent && agents.isError) ||
     (assistantEnabled && needsAssistant && assistants.isError) ||
-    (needsModel && models.isError);
+    ((needsModel || permissionScoped) && models.isError);
   const ready = !!config && !!endpoints.data?.[endpoint] && targetReady;
   const retryRef = useRef(() => {});
   retryRef.current = () => {
@@ -167,18 +187,20 @@ export default function useTarget(
     if (assistantId && assistantEnabled) void assistant.refetch();
     if (needsAgent) void agents.refetch();
     if (needsAssistant && assistantEnabled) void assistants.refetch();
-    if (needsModel) void models.refetch();
+    if (needsModel || permissionScoped) void models.refetch();
   };
   const retry = useCallback(() => retryRef.current(), []);
   return useMemo(
     () => ({
       ready,
       failed,
+      empty,
+      unavailable,
       pending: !ready && !failed,
       retry,
       agent: agent.data,
       assistant: assistantDetailsReady ? assistant.data : undefined,
     }),
-    [ready, failed, retry, agent.data, assistant.data, assistantDetailsReady],
+    [ready, failed, empty, unavailable, retry, agent.data, assistant.data, assistantDetailsReady],
   );
 }

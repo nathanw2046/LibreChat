@@ -178,6 +178,10 @@ export function loadCustomEndpointsConfig(
 
       customEndpointsConfig[name] = {
         type: EModelEndpoint.custom,
+        hasModelAccess: Boolean(endpoint.models?.strict && endpoint.resourcesURL),
+        catalogRefreshMs: endpoint.models?.strict
+          ? (endpoint.models.refreshIntervalMs ?? 30_000)
+          : undefined,
         userProvide: isUserProvided(resolvedApiKey) || userProvideURL,
         userProvideURL,
         customParams: resolvedCustomParams,

@@ -2637,11 +2637,20 @@ export const endpointSchema = baseEndpointSchema.merge(
      * reads can show which key is configured without returning the secret. */
     apiKeyPreview: z.string().optional(),
     baseURL: z.string(),
-    models: z.object({
-      default: z.array(modelItemSchema).min(1),
-      fetch: z.boolean().optional(),
-      userIdQuery: z.boolean().optional(),
-    }),
+    /** Same-origin, server-only URL for permission-aware model metadata. */
+    resourcesURL: z.string().url().optional(),
+    models: z
+      .object({
+        default: z.array(modelItemSchema).default([]),
+        fetch: z.boolean().optional(),
+        userIdQuery: z.boolean().optional(),
+        /** Permission-scoped catalogs never fall back to shared defaults. */
+        strict: z.boolean().optional(),
+        refreshIntervalMs: z.number().int().min(1000).max(300000).optional(),
+      })
+      .refine((models) => models.default.length > 0 || (models.fetch && models.strict), {
+        message: 'A default model is required unless strict discovery is enabled',
+      }),
     iconURL: z.string().optional(),
     modelDisplayLabel: z.string().optional(),
     /**
