@@ -3,6 +3,7 @@ const { CacheKeys } = require('librechat-data-provider');
 const { AppService } = require('@librechat/data-schemas');
 const {
   isEnabled,
+  enterpriseAccess,
   expandCustomEndpoint,
   createAppConfigService,
   applySlackWorkspaceEnvironment,
@@ -42,7 +43,7 @@ async function invalidateCodeEnvironmentConfigCache(tenantId) {
 
 const loadBaseConfig = async (mode) => {
   /** @type {TCustomConfig} */
-  const config = (await loadCustomConfig(true, { mode })) ?? {};
+  const config = enterpriseAccess.loadConfig(await loadCustomConfig(true, { mode }));
   /** @type {Record<string, FunctionTool>} */
   const systemTools = loadAndFormatTools({
     adminFilter: config.filteredTools,

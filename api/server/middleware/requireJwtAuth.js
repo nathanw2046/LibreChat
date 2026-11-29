@@ -3,6 +3,7 @@ const passport = require('passport');
 const { logger } = require('@librechat/data-schemas');
 const {
   isEnabled,
+  enterpriseAccess,
   isTokenRetired,
   createRequiredTwoFactorGate,
   clearCloudFrontCookies,
@@ -215,7 +216,9 @@ const requireJwtAuth = (req, res, next) => {
           if (tenantErr) {
             return next(tenantErr);
           }
-          afterTermsGate(requireJwtTermsAcceptance, refreshCloudFrontCookies)(req, res, next);
+          afterTermsGate(requireJwtTermsAcceptance, refreshCloudFrontCookies)(req, res, () =>
+            enterpriseAccess.run(req.user, next, req.headers.authorization),
+          );
         });
       });
     })(req, res, next);

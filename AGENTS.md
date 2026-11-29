@@ -273,3 +273,9 @@ the component's colocated `__tests__` and `test/layout-test-utils` where applica
 - Move to Awaiting acceptance first; mark Done and close only after acceptance criteria pass. A merge, simulated test or local demo does not by itself prove real integration or production acceptance. Track independent newly found defects separately and link them.
 - Completion reports must include code and verification outcomes plus GitHub and Notion updates. If either platform is unavailable, report the unsynchronized work and do not claim the documentation loop is complete.
 - This instruction does not authorize unconfirmed business decisions or automatic Git commits/pushes. Retain the existing commit/push reminder and explicit-user-instruction rule.
+
+# Open-source customization records
+
+- Every independent change to an external open-source project must have its own record under the approved Notion directory https://app.notion.com/p/4276cb1758e5813ba580c05b53bacb12 (04 Development, deployment and operations / Open-source customizations and upgrade compatibility).
+- Record all added/modified/deleted files and integration points, exact baseline, reason, configuration, tests, upgrade risks, reapplication and rollback; include uncommitted work. Keep one evolving record per customization and a separate compatibility record for each upgrade. Do not claim a clean merge proves compatibility.
+- Maintain the index as part of delivery. Documentation and tracking authorization does not authorize automatic Git commits or pushes.

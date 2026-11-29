@@ -4903,6 +4903,28 @@ export const DEFAULT_CONFIG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 1000;
 
 export const configSchema = z.object({
+  enterpriseAccess: z
+    .object({
+      url: z
+        .string()
+        .url()
+        .refine((value) => {
+          const url = new URL(value);
+          return (
+            !url.username &&
+            !url.password &&
+            !url.hash &&
+            !url.search &&
+            (url.protocol === 'https:' ||
+              (url.protocol === 'http:' &&
+                ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+          );
+        }, 'Use HTTPS or a loopback HTTP endpoint without credentials'),
+      timeoutMs: z.number().int().min(100).max(30000).default(3000),
+      mcpServers: z.record(z.string(), z.string().min(1)).default({}),
+      skills: z.record(z.string().regex(/^[a-f0-9]{24}$/), z.string().min(1)).default({}),
+    })
+    .optional(),
   persistence: persistenceConfigSchema,
   version: z.string(),
   telemetry: telemetrySchema.optional(),

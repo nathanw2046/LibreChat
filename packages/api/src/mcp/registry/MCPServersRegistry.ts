@@ -27,6 +27,7 @@ import { requireApiKeyReentryForRebinding } from './reentry';
 import { ReadThroughCache } from './cache/ReadThroughCache';
 import { MCPServerInspector } from './MCPServerInspector';
 import { ServerConfigsDB } from './db/ServerConfigsDB';
+import { enterpriseAccess } from '~/enterprise/access';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { HiddenServers } from './hidden';
 import { cacheConfig } from '~/cache';
@@ -649,6 +650,7 @@ export class MCPServersRegistry {
     role?: string,
     options?: t.MCPServerLookupOptions,
   ): Promise<t.ParsedServerConfig | undefined> {
+    if (userId && !(await enterpriseAccess.allows('mcp', serverName, userId))) return undefined;
     const candidate = configServers?.[serverName];
     const [base, hidden] = await Promise.all([
       this.readBaseServerConfig(serverName, userId, role),
@@ -721,7 +723,8 @@ export class MCPServersRegistry {
       this.mergeServerConfigs(userId, configServers, role),
       this.getLookupHiddenServerNames(userId, role, options),
     ]);
-    return hidden?.size ? omitHiddenServers(configs, hidden) : configs;
+    const visible = hidden?.size ? omitHiddenServers(configs, hidden) : configs;
+    return userId ? enterpriseAccess.filterServers(visible, userId) : visible;
   }
 
   private async mergeServerConfigs(
