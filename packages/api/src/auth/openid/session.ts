@@ -24,6 +24,8 @@ import type {
   TokenPreference,
 } from './types';
 import type { OpenIdSessionDeps, OpenIdSessionParams } from '~/images/session';
+import type { OpenIDProviderFailureInput } from '../refreshFailure';
+import type { OpenIDFamilyService } from './family';
 import type { TokenResult } from './flight';
 import {
   OPENID_REFRESH_CANCELLED_BEFORE_GRANT,
@@ -32,11 +34,16 @@ import {
   reloadOpenIDSessionIfPersisted,
   toOpenIDLogArgument,
 } from './errors';
+import { OpenIDFamilyError } from './familyErrors';
 
 const PUBLICATION_WAIT_TIMEOUT_MS = 10_000;
 const PUBLICATION_WAIT_INTERVAL_MS = 250;
 
 interface OpenIDSessionRefreshDeps {
+  family?: OpenIDFamilyService;
+  handleProviderFailure?: (input: OpenIDProviderFailureInput) => Promise<OIDCTokens | null>;
+  findPublication?: (key: string) => Promise<(RefreshFlightRecord & { key?: string }) | null>;
+  setNativeGrantPhase?: Parameters<OpenIDFamilyService['runRefresh']>[0]['setNativeGrantPhase'];
   jwt: {
     decode: (token: string) => (Partial<OpenIDClaims> & { exp?: number }) | string | null;
     verify: (token: string, secret: string) => { id?: string; refreshTokenHash?: string } | string;
@@ -90,6 +97,8 @@ interface OpenIDSessionRefreshDeps {
       expires: Date;
       refreshExpiryMs: number;
       refreshToken: string;
+      familyId?: string;
+      lifecycleRevision?: number;
     },
   ) => void;
   storeOpenIdSession: (data: OpenIdSessionParams, methods: OpenIdSessionDeps) => Promise<boolean>;
@@ -594,6 +603,7 @@ export function createOpenIDSessionRefreshService(
     sessionTokens: SessionOpenIDTokens,
     tokenPreference: TokenPreference,
     expiresAtOverride?: number,
+    req?: OpenIDRequest,
   ): MarkedOIDCTokens {
     if (tokenPreference !== 'access_token' && tokenPreference !== 'id_token') {
       throw new Error(
@@ -607,12 +617,21 @@ export function createOpenIDSessionRefreshService(
           ? (getAccessTokenExp(sessionTokens) ?? undefined)
           : (decodeJwtExp(sessionTokens?.idToken) ?? undefined);
     }
-    return {
+    const result = {
       access_token: sessionTokens?.accessToken,
       id_token: sessionTokens?.idToken,
       refresh_token: sessionTokens?.refreshToken,
       expires_at: expiresAt ?? undefined,
     };
+    if (req)
+      deps.family?.registerCredentialResult?.({
+        req,
+        tokens: result,
+        familyId: sessionTokens.familyId,
+        lifecycleRevision: sessionTokens.lifecycleRevision,
+        credentialGeneration: sessionTokens.credentialGeneration,
+      });
+    return result;
   }
 
   function resolveRefreshIdentityClaims(
@@ -809,6 +828,7 @@ export function createOpenIDSessionRefreshService(
    * @param {string} [args.openidIssuer] — user.openidIssuer (optional, verified on bridge lookup)
    */
   async function syncRefreshTokenCookie({
+    req,
     res,
     newRefreshToken,
     oldRefreshToken,
@@ -818,6 +838,7 @@ export function createOpenIDSessionRefreshService(
     openidIssuer,
     assertLeaseOwned,
   }: {
+    req?: OpenIDRequest;
     res?: OpenIDResponse;
     newRefreshToken: string;
     oldRefreshToken?: string;
@@ -827,6 +848,15 @@ export function createOpenIDSessionRefreshService(
     openidIssuer?: string;
     assertLeaseOwned?: LeaseAssertion;
   }): Promise<string | null> {
+    if (req && deps.family && (await deps.family.isEnabled())) {
+      const trusted = await deps.family.resolveRefreshTokenReferences({
+        req,
+        browserRefreshToken: oldRefreshToken,
+        previousSessionRefreshToken,
+      });
+      oldRefreshToken = trusted.browserRefreshToken;
+      previousSessionRefreshToken = trusted.previousSessionRefreshToken;
+    }
     if (assertLeaseOwned) {
       await assertLeaseOwned();
     }
@@ -897,8 +927,11 @@ export function createOpenIDSessionRefreshService(
           throw error;
         }
       }
+      if (deps.family && req) await deps.family.assertRequestCurrent({ req });
       setRefreshTokenCookie(res, newRefreshToken, expirationDate);
       setOpenIDMarkerCookies(res, {
+        familyId: req?.session?.openidTokens?.familyId,
+        lifecycleRevision: req?.session?.openidTokens?.lifecycleRevision,
         userId,
         tenantId,
         expires: expirationDate,
@@ -1045,7 +1078,17 @@ export function createOpenIDSessionRefreshService(
     const config = getOpenIdConfig();
     const refreshParams = buildOpenIDRefreshParams();
     logger.debug('[OpenIDSessionRefresh] Performing inline IdP refresh-token grant');
-    const tokenset = await openIdClient.refreshTokenGrant(config, refreshToken, refreshParams);
+    const operation = () => openIdClient.refreshTokenGrant(config, refreshToken, refreshParams);
+    const tokenset = deps.family
+      ? await deps.family.runRefresh({
+          req,
+          user,
+          refreshToken,
+          operation,
+          assertLeaseOwned,
+          setNativeGrantPhase: deps.setNativeGrantPhase,
+        })
+      : await operation();
 
     /**
      * A rotating grant can finish after this worker's Mongo lease was reclaimed. Re-prove
@@ -1109,6 +1152,9 @@ export function createOpenIDSessionRefreshService(
 
     const updatedSessionTokens = {
       ...sessionTokens,
+      familyId: req.session?.openidTokens?.familyId,
+      lifecycleRevision: req.session?.openidTokens?.lifecycleRevision,
+      credentialGeneration: req.session?.openidTokens?.credentialGeneration,
       accessToken: tokenset.access_token,
       idToken: nextIdToken,
       refreshToken: nextRefreshToken,
@@ -1126,6 +1172,7 @@ export function createOpenIDSessionRefreshService(
       updatedSessionTokens,
       tokenPreference,
       nextAccessTokenExp ?? undefined,
+      req,
     );
     attachPredecessorAccessTokenMarker(resolvedTokens, sessionTokens.accessToken);
     const identityClaims = resolveRefreshIdentityClaims(tokenset, sessionTokens.idToken);
@@ -1171,6 +1218,7 @@ export function createOpenIDSessionRefreshService(
       });
 
       await syncRefreshTokenCookie({
+        req,
         res,
         newRefreshToken: nextRefreshToken,
         oldRefreshToken: browserRefreshToken,
@@ -1245,6 +1293,11 @@ export function createOpenIDSessionRefreshService(
     if (assertLeaseOwned) await assertLeaseOwned();
     await reloadOpenIDSessionIfPersisted(req.session);
     if (assertLeaseOwned) await assertLeaseOwned();
+    if (deps.family && (await deps.family.isEnabled())) {
+      const current = await deps.family.hydrateRequest({ req, user, requireBearer: false });
+      if (current && current.tokens.access_token !== resolvedTokens.access_token)
+        return current.tokens;
+    }
     const requestTokens = cloneResolvedTokens(resolvedTokens);
     if (
       req.session?.openidTokens &&
@@ -1257,7 +1310,12 @@ export function createOpenIDSessionRefreshService(
         key: req.session.openidTokens.publicationFlightKey,
         ownerId: req.session.openidTokens.publicationFlightOwnerId,
       });
-      const effectiveTokens = buildOIDCTokensFromSession(req.session.openidTokens, tokenPreference);
+      const effectiveTokens = buildOIDCTokensFromSession(
+        req.session.openidTokens,
+        tokenPreference,
+        undefined,
+        req,
+      );
       attachPredecessorRefreshTokenMarker(
         effectiveTokens,
         getPredecessorRefreshTokenMarker(requestTokens) ?? predecessorRefreshToken,
@@ -1278,6 +1336,7 @@ export function createOpenIDSessionRefreshService(
         openidIssuer: identityContext?.openidIssuer,
       });
       const bridgeVersion = await syncRefreshTokenCookie({
+        req,
         res,
         newRefreshToken: nextRefreshToken,
         oldRefreshToken: browserRefreshToken,
@@ -1883,7 +1942,7 @@ export function createOpenIDSessionRefreshService(
         ownerId: sessionTokens.publicationFlightOwnerId,
       });
       logger.debug('[OpenIDSessionRefresh] Live session token reused');
-      return buildOIDCTokensFromSession(sessionTokens, tokenPreference);
+      return buildOIDCTokensFromSession(sessionTokens, tokenPreference, undefined, req);
     }
 
     signal?.throwIfAborted();
@@ -1920,6 +1979,9 @@ export function createOpenIDSessionRefreshService(
     options: RefreshSessionOptions = {},
   ): Promise<MarkedOIDCTokens | null> {
     options.signal?.throwIfAborted();
+    if (deps.family && (await deps.family.isEnabled())) {
+      await deps.family.hydrateRequest({ req, user, requireBearer: false, signal: options.signal });
+    }
     const identityBinding = assertOpenIDSessionIdentityMatch(req, user, identityContext);
     if (identityBinding) {
       await identityBinding;
@@ -2168,10 +2230,78 @@ export function createOpenIDSessionRefreshService(
           user,
           requestUser: req?.user,
         });
-      return refreshOpenIDSession(req, res, user, tokenPreference, resolvedIdentityContext, {
-        forceRefresh: options.forceRefresh,
-        signal: options.signal,
-      });
+      try {
+        return await refreshOpenIDSession(
+          req,
+          res,
+          user,
+          tokenPreference,
+          resolvedIdentityContext,
+          {
+            forceRefresh: options.forceRefresh,
+            signal: options.signal,
+          },
+        );
+      } catch (error) {
+        // Local cancellation is not an authentication failure and must retain its owner semantics.
+        if (options.signal?.aborted && error === options.signal.reason) throw error;
+        const family = deps.family;
+        if (!deps.handleProviderFailure) throw error;
+        const familyBound = Boolean(family && (await family.isEnabled()));
+        return deps.handleProviderFailure({
+          familyBound,
+          req,
+          res,
+          user,
+          error,
+          identityContext: resolvedIdentityContext,
+          tokenPreference,
+          recoverCommitted: async () => {
+            if (!familyBound || !family || !deps.findPublication)
+              throw new OpenIDFamilyError('OPENID_FAMILY_UNAVAILABLE');
+            const recovered = await family.recoverRejectedGrant({
+              req,
+              user,
+              readPublication: deps.findPublication,
+            });
+            if (!recovered) return null;
+            const live = req.session?.openidTokens;
+            if (
+              !live ||
+              (getAccessTokenExp(live) ?? 0) <=
+                Date.now() / 1000 + UPSTREAM_TOKEN_EXPIRY_BUFFER_SECONDS
+            )
+              throw new OpenIDFamilyError('OPENID_FAMILY_UNAVAILABLE');
+            const browserToken = cookies.parse(req.headers?.cookie ?? '').refreshToken;
+            if (
+              browserToken &&
+              recovered.tokens.refresh_token &&
+              browserToken !== recovered.tokens.refresh_token
+            ) {
+              await syncRefreshTokenCookie({
+                req,
+                res,
+                newRefreshToken: recovered.tokens.refresh_token,
+                oldRefreshToken: browserToken,
+                previousSessionRefreshToken: browserToken,
+                userId: resolvedIdentityContext.appUserId,
+                tenantId: resolvedIdentityContext.tenantId,
+                openidIssuer: resolvedIdentityContext.openidIssuer,
+                assertLeaseOwned: () => family.assertRequestCurrent({ req, user }),
+              });
+              if (canWriteRefreshTokenCookie(res))
+                live.browserRefreshToken = recovered.tokens.refresh_token;
+            }
+            await persistSession(req);
+            await family.assertRequestCurrent({ req, user });
+            return recovered.tokens;
+          },
+          retireRejected: () =>
+            familyBound && family
+              ? family.retireRejectedGrant({ req, user })
+              : Promise.resolve(false),
+        });
+      }
     };
   }
 

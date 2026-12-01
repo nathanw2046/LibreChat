@@ -1,15 +1,30 @@
-const cookies = require('cookie');
 const {
   isEnabled,
   math,
   clearCloudFrontCookies,
   clearSessionHintCookie,
+  getOpenIDLogoutContext,
+  getOpenIDLogoutPublicationKeys,
+  createOpenIDLogoutBridgeCleanup,
+  createOpenIDLogoutFinalizer,
+  getSafeErrorMetadata,
+  respondAuthenticationFailure,
 } = require('@librechat/api');
 const { logger, DEFAULT_REFRESH_TOKEN_EXPIRY } = require('@librechat/data-schemas');
 const { logoutUser } = require('~/server/services/AuthService');
-const { deleteAllRefreshTokenBridges } = require('~/server/services/RefreshTokenBridge');
+const {
+  deleteAllRefreshTokenBridges,
+  deleteRefreshTokenBridges,
+} = require('~/server/services/RefreshTokenBridge');
+const cleanupLogoutBridges = createOpenIDLogoutBridgeCleanup({
+  deleteAllRefreshTokenBridges,
+  deleteRefreshTokenBridges,
+});
 const { revokeOpenIDRefreshTokenChain } = require('~/server/services/OpenIDRefreshRecovery');
 const { getOpenIdConfig } = require('~/strategies');
+const finalizeLogout = createOpenIDLogoutFinalizer({
+  family: require('~/server/services/OpenIDFamily'),
+});
 
 /** Parses and validates OPENID_MAX_LOGOUT_URL_LENGTH, returning defaultValue on invalid input */
 function parseMaxLogoutUrlLength(defaultValue = 2000) {
@@ -29,48 +44,21 @@ function parseMaxLogoutUrlLength(defaultValue = 2000) {
 }
 
 const logoutController = async (req, res) => {
-  const parsedCookies = req.headers.cookie ? cookies.parse(req.headers.cookie) : {};
-  const isOpenIdUser = req.user?.openidId != null && req.user?.provider === 'openid';
-
-  let refreshToken;
-  let idToken;
-  let sessionRefreshToken;
-  if (isOpenIdUser && req.session?.openidTokens) {
-    sessionRefreshToken = req.session.openidTokens.refreshToken;
-    idToken = req.session.openidTokens.idToken;
-  }
-  /** Both can name distinct durable sessions when an older browser request races rotation. */
-  refreshToken = parsedCookies.refreshToken || sessionRefreshToken;
-  idToken =
-    idToken ||
-    (isOpenIdUser ? req.session?.openidLogoutIdToken : undefined) ||
-    parsedCookies.openid_id_token;
-  const logoutTokens = isOpenIdUser
-    ? [...new Set([parsedCookies.refreshToken, sessionRefreshToken].filter(Boolean))]
-    : [refreshToken];
+  const { isOpenIdUser, idToken, logoutTokens, identityContext } = getOpenIDLogoutContext(req);
 
   try {
     if (isOpenIdUser) {
       const userId = req.user?.id ?? req.user?._id?.toString?.();
-      const refreshIdentity = {
-        appUserId: userId,
-        openidSubject: req.session?.openidTokens?.openidSubject ?? req.user?.openidId,
-        tenantId: req.session?.openidTokens?.tenantId ?? req.user?.tenantId,
-        openidIssuer: req.session?.openidTokens?.openidIssuer ?? req.user?.openidIssuer,
-      };
       const revokedRefreshTokens = await revokeOpenIDRefreshTokenChain({
         req,
         user: req.user,
-        identityContext: refreshIdentity,
+        identityContext,
         refreshTokens: [...logoutTokens],
-        publicationKeys: [req.session?.openidTokens?.publicationFlightKey].filter(Boolean),
+        publicationKeys: getOpenIDLogoutPublicationKeys(req),
         ttl: math(process.env.REFRESH_TOKEN_EXPIRY, DEFAULT_REFRESH_TOKEN_EXPIRY),
       });
       logoutTokens.push(...revokedRefreshTokens);
-      await deleteAllRefreshTokenBridges({
-        userId,
-        tenantId: req.user?.tenantId,
-      });
+      await cleanupLogoutBridges(req, { userId, tenantId: req.user?.tenantId });
       if (req.session) {
         delete req.session.openidTokens;
         delete req.session.openidLogoutIdToken;
@@ -86,7 +74,7 @@ const logoutController = async (req, res) => {
         logout = result;
       }
     }
-    const { status, message } = logout;
+    const { status, message, cleanup_pending } = await finalizeLogout(req, logout);
 
     res.clearCookie('refreshToken');
     res.clearCookie('openid_access_token');
@@ -98,7 +86,7 @@ const logoutController = async (req, res) => {
       userId: req.user?.id ?? req.user?._id?.toString?.(),
       tenantId: req.user?.tenantId,
     });
-    const response = { message };
+    const response = { message, cleanup_pending };
     if (
       isOpenIdUser &&
       isEnabled(process.env.OPENID_USE_END_SESSION_ENDPOINT) &&
@@ -184,8 +172,11 @@ const logoutController = async (req, res) => {
     }
     return res.status(status).send(response);
   } catch (err) {
-    logger.error('[logoutController]', err);
-    return res.status(500).json({ message: err.message });
+    logger.error('[logoutController]', getSafeErrorMetadata(err));
+    return respondAuthenticationFailure(err, res, {
+      status: 503,
+      body: { message: 'Unable to complete logout.' },
+    });
   }
 };
 

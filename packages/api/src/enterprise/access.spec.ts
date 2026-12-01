@@ -106,3 +106,66 @@ it('supports authenticated bearer-only requests without a session token snapshot
     ),
   );
 });
+
+describe('request-bound enterprise credentials', () => {
+  const settings = { url: 'https://mt.example/capabilities', skills: { a: 'allowed' } };
+  function request(id: string) {
+    return {
+      user: { id, provider: 'openid', federatedTokens: { access_token: 'expired-snapshot' } },
+      headers: { authorization: 'Bearer inbound-id-token' },
+    } as unknown as Parameters<ReturnType<typeof createEnterpriseAccess>['runRequest']>[0];
+  }
+  it('refreshes before downstream authorization without modifying a cached user', async () => {
+    const upstream = jest.fn(async (_url: string, options: RequestInit) => {
+      expect(new Headers(options.headers).get('Authorization')).toBe('Bearer current-access');
+      return new Response('{"resource_ids":["allowed"]}');
+    });
+    const access = createEnterpriseAccess(upstream);
+    access.configure(settings);
+    const req = request('alice');
+    const cachedUser = req.user;
+    await new Promise<void>((resolve, reject) => {
+      void access.runRequest(
+        req,
+        (error?: unknown) => {
+          if (error) return reject(error);
+          access.allows('skill', 'a', 'alice').then((allowed) => {
+            expect(allowed).toBe(true);
+            resolve();
+          }, reject);
+        },
+        async () => ({ access_token: 'current-access', expires_at: 9999999999 }),
+      );
+    });
+    expect(cachedUser?.federatedTokens?.access_token).toBe('expired-snapshot');
+    expect(req.user).not.toBe(cachedUser);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+  it('never falls back to old credentials when the provider has no access token', async () => {
+    const upstream = jest.fn();
+    const access = createEnterpriseAccess(upstream);
+    access.configure(settings);
+    const next = jest.fn();
+    await access.runRequest(request('alice'), next, async () => null);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ status: 401 }));
+    expect(upstream).not.toHaveBeenCalled();
+  });
+  it('preserves native credential failures for the owning error boundary', async () => {
+    const access = createEnterpriseAccess(jest.fn());
+    access.configure(settings);
+    const failure = new Error('fixture credential failure');
+    const next = jest.fn();
+    await access.runRequest(request('alice'), next, async () => {
+      throw failure;
+    });
+    expect(next).toHaveBeenCalledWith(failure);
+  });
+  it('does not acquire credentials when enterprise authorization is unconfigured', async () => {
+    const access = createEnterpriseAccess();
+    const provider = jest.fn(async () => null);
+    const next = jest.fn();
+    await access.runRequest(request('alice'), next, provider);
+    expect(next).toHaveBeenCalledWith();
+    expect(provider).not.toHaveBeenCalled();
+  });
+});

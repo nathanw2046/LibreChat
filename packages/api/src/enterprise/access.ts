@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Constants, normalizeServerName } from 'librechat-data-provider';
+import type { IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction } from 'express';
-import type { IUser } from '@librechat/data-schemas';
 type SkillRequest = Request<Record<string, string>> & { user?: Partial<IUser> };
 import { extractOpenIDTokenInfo } from '~/utils/oidc';
 
@@ -37,6 +37,11 @@ export interface EnterpriseAccess {
     config: T | null | undefined,
   ): T | Record<string, never>;
   run(user: Partial<IUser> | undefined, next: NextFunction, authorization?: string): void;
+  runRequest(
+    req: SkillRequest,
+    next: NextFunction,
+    getAccessCredential: () => Promise<OIDCTokens | null>,
+  ): Promise<void>;
   allows(kind: 'mcp' | 'skill', id: string, userId?: string): Promise<boolean>;
   filterIds<T>(kind: 'mcp' | 'skill', ids: T[], userId?: string): Promise<T[]>;
   filterServers<T>(servers: Record<string, T>, userId: string): Promise<Record<string, T>>;
@@ -74,6 +79,36 @@ export function createEnterpriseAccess(
     // MT still verifies the issuer, audience and access-token purpose; LC tokens cannot grant access.
     const token = extractOpenIDTokenInfo(user)?.accessToken ?? candidate;
     return storage.run({ userId: id, token }, next);
+  }
+  async function runRequest(
+    req: SkillRequest,
+    next: NextFunction,
+    getAccessCredential: () => Promise<OIDCTokens | null>,
+  ): Promise<void> {
+    const user = req.user;
+    if (!settings || !user?.id || (user.provider !== 'openid' && !user.openidId)) {
+      run(user, next, req.headers.authorization);
+      return;
+    }
+    try {
+      // The host supplies the native request-bound provider with access_token preference.
+      // Never recover with an ID token, raw Authorization header, or captured user snapshot.
+      const credential = await getAccessCredential();
+      if (!credential?.access_token) {
+        throw new EnterpriseAccessError(401);
+      }
+      const source = user as Partial<IUser> & { toObject?: () => Partial<IUser> };
+      // Auth-cache records may be shared. A refreshed request must not mutate another request.
+      const currentUser = {
+        ...(typeof source.toObject === 'function' ? source.toObject() : source),
+        id: user.id,
+        federatedTokens: { ...credential },
+      };
+      req.user = currentUser;
+      run(currentUser, next);
+    } catch (error) {
+      next(error);
+    }
   }
   async function read(scope: Scope): Promise<ReadonlySet<string>> {
     if (!settings || !scope.token) throw new EnterpriseAccessError(401);
@@ -154,6 +189,7 @@ export function createEnterpriseAccess(
     configure,
     loadConfig,
     run,
+    runRequest,
     allows,
     filterIds,
     filterServers,

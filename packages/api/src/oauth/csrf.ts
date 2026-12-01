@@ -128,6 +128,8 @@ export function clearSessionHintCookie(res: Response): void {
 }
 
 export interface OpenIDMarkerCookieOptions {
+  familyId?: string;
+  lifecycleRevision?: number;
   userId?: string | null;
   /** Names the session's owner in the readable session hint alongside `userId`. */
   tenantId?: string | null;
@@ -147,6 +149,8 @@ export function setOpenIDMarkerCookies(
     refreshExpiryMs,
     reuseTokens = isEnabled(process.env.OPENID_REUSE_TOKENS),
     refreshToken,
+    familyId,
+    lifecycleRevision,
   }: OpenIDMarkerCookieOptions,
 ): void {
   const cookieOptions = {
@@ -179,7 +183,12 @@ export function setOpenIDMarkerCookies(
     ? crypto.createHash('sha256').update(refreshToken).digest('base64url')
     : undefined;
   const signedUserId = jwt.sign(
-    { id: userId, issuedAtMs: Date.now(), ...(refreshTokenHash ? { refreshTokenHash } : {}) },
+    {
+      id: userId,
+      issuedAtMs: Date.now(),
+      ...(refreshTokenHash ? { refreshTokenHash } : {}),
+      ...(familyId && lifecycleRevision != null ? { familyId, lifecycleRevision } : {}),
+    },
     secret,
     { expiresIn: refreshExpirySeconds },
   );
