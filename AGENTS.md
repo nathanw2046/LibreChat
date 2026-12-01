@@ -248,7 +248,8 @@ the component's colocated `__tests__` and `test/layout-test-utils` where applica
 
 - This fork is part of the Metactic AI project. MT = Metactic AI, CD = Casdoor, LC = LibreChat.
 - Development and runtime use WSL2 ubuntu02. Keep repositories under /home/alex/projects and run every Git operation with Linux Git inside ubuntu02, never Windows Git or a Windows-drive checkout.
-- All model requests must use existing services confirmed to belong to ubuntu02, preferably its existing llama.cpp. Verify actual process, distribution and endpoint; do not silently use another distribution/Windows/Ollama or install/start/load a model for testing.
+- Standing user instruction (2026-12-01): default project model calls, including LC integration/development tests, use MT model `deepseek` (DeepSeek Flash), service `deepseek-official`, upstream `deepseek-flash`, at `https://api.deepseek.com`. This explicitly supersedes the former ubuntu02-only inference/llama.cpp default; development, deployment, client runtime and Git remain in ubuntu02.
+- Use the existing MT model configuration/gateway and server-side credentials; never expose API keys in prompts, source, AGENTS.md or logs. Respect explicitly requested alternatives. If DeepSeek is unavailable or rejects a request, report it without silently switching to Qwen/llama.cpp, Ollama, Windows or ubuntu01. For an explicitly selected local model, verify actual process/distribution/endpoint; localhost reachability alone is insufficient. Do not install/start/load another local model solely for a test without explicit authorization.
 - Preserve repository-specific development rules. Remind the user to commit/push accepted independent features, but do not commit or push without the user's instruction.
 
 # Authoritative design documentation
