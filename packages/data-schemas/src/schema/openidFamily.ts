@@ -1,7 +1,7 @@
 import { Schema } from 'mongoose';
 import type { OpenIDFamilyRecord } from '~/types/openidFamily';
 
-const schema = new Schema<OpenIDFamilyRecord>(
+const schema: Schema<OpenIDFamilyRecord> = new Schema<OpenIDFamilyRecord>(
   {
     applicationId: { type: String, required: true },
     familyId: { type: String, required: true },
