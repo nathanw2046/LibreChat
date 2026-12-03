@@ -1232,6 +1232,8 @@
   "com_nav_ui_scale": "UI scale",
   "com_nav_ui_scale_decrease": "Decrease UI scale",
   "com_nav_ui_scale_increase": "Increase UI scale",
+  "com_nav_account_name_unavailable": "Name unavailable",
+  "com_nav_account_email_unavailable": "Email unavailable",
   "com_nav_account_user_id": "User ID: {{id}}",
   "com_nav_account_id_unavailable": "ID unavailable",
   "com_nav_user": "USER",
