@@ -629,6 +629,8 @@
   "com_nav_tool_dialog_description": "必须保存助手才能保留工具选择。",
   "com_nav_tool_remove": "移除",
   "com_nav_tool_search": "搜索工具",
+  "com_nav_account_user_id": "用户 ID：{{id}}",
+  "com_nav_account_id_unavailable": "ID暂不可用",
   "com_nav_user": "默认用户",
   "com_nav_user_msg_markdown": "以 Markdown 格式显示用户消息",
   "com_nav_user_name_display": "在消息中显示用户名",
