@@ -32,6 +32,7 @@ export class EnterpriseAccessError extends Error {
 
 type Handler = (req: SkillRequest, res: Response, next: NextFunction) => void;
 export interface EnterpriseAccess {
+  employeeAppContext(): { origin: string; token: string } | null;
   configure(value?: Settings): void;
   loadConfig<T extends { enterpriseAccess?: Settings }>(
     config: T | null | undefined,
@@ -151,6 +152,12 @@ export function createEnterpriseAccess(
     return kind === 'skill' ? filterIds('skill', ids, userId) : ids;
   }
   return {
+    employeeAppContext() {
+      if (!settings) return null;
+      const token = storage.getStore()?.token;
+      if (!token) throw new EnterpriseAccessError(401);
+      return { origin: new URL(settings.url).origin, token };
+    },
     configure,
     loadConfig,
     run,

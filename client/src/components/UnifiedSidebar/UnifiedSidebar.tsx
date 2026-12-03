@@ -1,3 +1,5 @@
+import EmployeeDirectoryPanel from '~/components/Nav/EmployeeDirectoryPanel';
+import { useEmployeePageActive } from '~/hooks/useEmployeeApp';
 import { useCallback, useState, useEffect, useRef, memo } from 'react';
 import { useAtom } from 'jotai';
 import { useForm } from 'react-hook-form';
@@ -19,6 +21,7 @@ import {
 } from './constants';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
 import { MobileHeader, MobileBottomBar, MobileShortcutTargets } from './mobile';
+import EmployeeAppButton from '~/components/Nav/EmployeeAppButton';
 import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { MyFilesModal } from '~/components/Chat/Input/Files/MyFilesModal';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
@@ -75,6 +78,7 @@ function UnifiedSidebar({
   const resizeHandlers = useRef<{ move: (e: MouseEvent) => void; up: () => void } | null>(null);
 
   const links = useUnifiedSidebarLinks();
+  const employeePage = useEmployeePageActive();
   const isInsightsRoute = location.pathname.startsWith('/insights');
   const panelExpanded = expanded && !isInsightsRoute;
 
@@ -103,6 +107,10 @@ function UnifiedSidebar({
   const handleExpand = useCallback(() => {
     setSidebarOpen(true);
   }, [setSidebarOpen]);
+
+  useEffect(() => {
+    if (location.pathname === '/employees') setSidebarOpen(true);
+  }, [location.pathname, setSidebarOpen]);
 
   const handleLeaveInsights = useCallback(() => {
     navigate('/c/new');
@@ -264,8 +272,10 @@ function UnifiedSidebar({
             onClose={handleCollapse}
             onNewChat={handleCollapse}
             switchToHistory={switchToHistory}
-            onLeaveInsights={handleLeaveInsights}
-            routeActiveId={isInsightsRoute ? 'insights' : undefined}
+            onLeaveInsights={isInsightsRoute || employeePage ? handleLeaveInsights : undefined}
+            routeActiveId={
+              employeePage ? 'employee-directory' : isInsightsRoute ? 'insights' : undefined
+            }
           />
           {/* Above the panel rather than inside it: the marketplace is a
               destination like the panels themselves, not a row of whichever
@@ -273,14 +283,21 @@ function UnifiedSidebar({
               does not scroll away with the chats. */}
           <div className="shrink-0 px-3 pt-2 empty:hidden">
             <AgentMarketplaceButton layout="row" onNavigate={handleCollapse} />
+            <EmployeeAppButton row onNavigate={handleCollapse} />
           </div>
           <nav id="chat-history-nav" className="bg-surface-sidebar min-h-0 flex-1 overflow-hidden">
-            <SidePanelNav links={links} />
+            {employeePage ? (
+              <EmployeeDirectoryPanel onSelect={handleCollapse} />
+            ) : (
+              <SidePanelNav links={links} />
+            )}
           </nav>
           <MobileShortcutTargets
             links={links}
-            onLeaveInsights={handleLeaveInsights}
-            routeActiveId={isInsightsRoute ? 'insights' : undefined}
+            onLeaveInsights={isInsightsRoute || employeePage ? handleLeaveInsights : undefined}
+            routeActiveId={
+              employeePage ? 'employee-directory' : isInsightsRoute ? 'insights' : undefined
+            }
           />
           <MobileBottomBar links={links} />
         </ActivePanelProvider>

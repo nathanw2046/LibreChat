@@ -1,3 +1,4 @@
+import { useEmployeePageActive } from '~/hooks/useEmployeeApp';
 import { memo, useCallback, Suspense } from 'react';
 import { SquarePen } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
@@ -5,6 +6,7 @@ import { Skeleton, Sidebar, Button, TooltipAnchor } from '@librechat/client';
 import type { NavLink } from '~/common';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import { useActivePanel, resolveActivePanel, DEFAULT_PANEL } from '~/Providers';
+import EmployeeAppButton from '~/components/Nav/EmployeeAppButton';
 import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
@@ -63,7 +65,9 @@ const NavIconButton = memo(function NavIconButton({
   onCollapse,
   onNavigate,
   onLeaveInsights,
+  suppressSelection,
 }: {
+  suppressSelection: boolean;
   link: NavLink;
   isActive: boolean;
   expanded: boolean;
@@ -83,7 +87,7 @@ const NavIconButton = memo(function NavIconButton({
         onNavigate?.();
         return;
       }
-      if (isActive && expanded) {
+      if (isActive && expanded && !suppressSelection) {
         onCollapse?.();
         return;
       }
@@ -91,12 +95,23 @@ const NavIconButton = memo(function NavIconButton({
         setActive(link.id);
       }
       if (!expanded) {
+        if (suppressSelection) onLeaveInsights?.();
         onExpand?.();
       } else {
         onLeaveInsights?.();
       }
     },
-    [link, isActive, setActive, expanded, onExpand, onCollapse, onNavigate, onLeaveInsights],
+    [
+      link,
+      isActive,
+      setActive,
+      expanded,
+      onExpand,
+      onCollapse,
+      onNavigate,
+      onLeaveInsights,
+      suppressSelection,
+    ],
   );
 
   return (
@@ -108,7 +123,7 @@ const NavIconButton = memo(function NavIconButton({
           size="icon"
           variant="nav"
           aria-label={localize(link.title)}
-          aria-pressed={isActive}
+          aria-pressed={isActive && !suppressSelection}
           disabled={link.disabled}
           data-testid={`nav-panel-${link.id}`}
           className="h-9 w-9 rounded-lg"
@@ -143,6 +158,7 @@ function ExpandedPanel({
   const location = useLocation();
   const { active, setActive } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
+  const employeePage = useEmployeePageActive();
   const isInsightsRoute = location.pathname.startsWith('/insights');
 
   const toggleLabel = expanded ? 'com_nav_close_sidebar' : 'com_nav_open_sidebar';
@@ -173,12 +189,14 @@ function ExpandedPanel({
       />
       <NewChatButton setActive={setActive} switchToHistory={switchToHistory} />
       <AgentMarketplaceButton />
+      <EmployeeAppButton onEmployeeNavigate={onExpand} />
       <div className="border-border-inset mx-2 border-b" />
       <div className="flex flex-col gap-1 overflow-y-auto">
         {links.map((link) => (
           <NavIconButton
             key={link.id}
             link={link}
+            suppressSelection={employeePage}
             isActive={
               link.id === 'insights'
                 ? isInsightsRoute
@@ -189,7 +207,7 @@ function ExpandedPanel({
             onExpand={onExpand}
             onCollapse={onCollapse}
             onNavigate={onNavigate}
-            onLeaveInsights={isInsightsRoute ? onLeaveInsights : undefined}
+            onLeaveInsights={isInsightsRoute || employeePage ? onLeaveInsights : undefined}
           />
         ))}
       </div>

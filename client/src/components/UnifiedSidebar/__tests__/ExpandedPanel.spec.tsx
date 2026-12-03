@@ -36,6 +36,8 @@ jest.mock('~/store', () => {
   };
 });
 
+jest.mock('~/components/Nav/EmployeeAppButton', () => () => null);
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useNewConvo: () => ({ newConversation: mockNewConversation }),

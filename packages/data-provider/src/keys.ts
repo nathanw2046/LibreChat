@@ -1,4 +1,7 @@
 export enum QueryKeys {
+  employeeApps = 'employeeApps',
+  employeeDirectory = 'employeeDirectory',
+  employeeMessages = 'employeeMessages',
   slackApps = 'slackApps',
   slackWorkspaces = 'slackWorkspaces',
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
@@ -151,6 +154,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  sendEmployeeMessage = 'sendEmployeeMessage',
   slackApps = 'slackApps',
   slackWorkspaces = 'slackWorkspaces',
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
