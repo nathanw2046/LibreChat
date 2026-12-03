@@ -1,21 +1,32 @@
 import { z } from 'zod';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Constants, normalizeServerName } from 'librechat-data-provider';
+import type { IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction } from 'express';
-import type { IUser } from '@librechat/data-schemas';
 type SkillRequest = Request<Record<string, string>> & { user?: Partial<IUser> };
 import { extractOpenIDTokenInfo } from '~/utils/oidc';
+import { AutomaticMCPError, selectAutomaticMCP } from './automatic';
+import type { AutomaticSettings, AutomaticPlan } from './automatic';
 
 interface Settings {
   url: string;
   timeoutMs?: number;
   mcpServers?: Record<string, string>;
   skills?: Record<string, string>;
+  autoMcp?: AutomaticSettings;
 }
 interface Scope {
   userId: string;
   token?: string;
   decision?: Promise<ReadonlySet<string>>;
+  credential?: () => Promise<OIDCTokens | null>;
+  automatic?: {
+    plan: AutomaticPlan;
+    calls: number;
+    deadline: number;
+    native: () => Promise<string[]>;
+    resources: ReadonlyMap<string, string>;
+  };
 }
 const decisionSchema = z.object({ resource_ids: z.array(z.string().min(1).max(160)).max(10000) });
 
@@ -37,10 +48,23 @@ export interface EnterpriseAccess {
     config: T | null | undefined,
   ): T | Record<string, never>;
   run(user: Partial<IUser> | undefined, next: NextFunction, authorization?: string): void;
+  runRequest(
+    req: SkillRequest,
+    next: NextFunction,
+    getAccessCredential: () => Promise<OIDCTokens | null>,
+  ): Promise<void>;
   allows(kind: 'mcp' | 'skill', id: string, userId?: string): Promise<boolean>;
   filterIds<T>(kind: 'mcp' | 'skill', ids: T[], userId?: string): Promise<T[]>;
   filterServers<T>(servers: Record<string, T>, userId: string): Promise<Record<string, T>>;
   assertTool(name: string): Promise<void>;
+  assertResult(name: string): Promise<void>;
+  executionSignal(signal?: AbortSignal): AbortSignal | undefined;
+  automatic(
+    question: string,
+    native: () => Promise<string[]>,
+    signal?: AbortSignal,
+  ): Promise<AutomaticPlan>;
+
   skillGate(
     handler: Handler,
     param?: string,
@@ -75,11 +99,55 @@ export function createEnterpriseAccess(
     const token = extractOpenIDTokenInfo(user)?.accessToken ?? candidate;
     return storage.run({ userId: id, token }, next);
   }
+  async function runRequest(
+    req: SkillRequest,
+    next: NextFunction,
+    getAccessCredential: () => Promise<OIDCTokens | null>,
+  ): Promise<void> {
+    const user = req.user;
+    if (!settings || !user?.id || (user.provider !== 'openid' && !user.openidId)) {
+      run(user, next, req.headers.authorization);
+      return;
+    }
+    try {
+      // The host supplies the native request-bound provider with access_token preference.
+      // Never recover with an ID token, raw Authorization header, or captured user snapshot.
+      const credential = await getAccessCredential();
+      if (!credential?.access_token) {
+        throw new EnterpriseAccessError(401);
+      }
+      const source = user as Partial<IUser> & { toObject?: () => Partial<IUser> };
+      // Auth-cache records may be shared. A refreshed request must not mutate another request.
+      const currentUser = {
+        ...(typeof source.toObject === 'function' ? source.toObject() : source),
+        id: user.id,
+        federatedTokens: { ...credential },
+      };
+      req.user = currentUser;
+      storage.run(
+        { userId: user.id, token: credential.access_token, credential: getAccessCredential },
+        next,
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+  async function currentToken(scope: Scope): Promise<string> {
+    if (scope.credential) {
+      const credential = await scope.credential();
+      if (!credential?.access_token) throw new EnterpriseAccessError(401);
+      return credential.access_token;
+    }
+    if (!scope.token) throw new EnterpriseAccessError(401);
+    return scope.token;
+  }
   async function read(scope: Scope): Promise<ReadonlySet<string>> {
-    if (!settings || !scope.token) throw new EnterpriseAccessError(401);
+    if (!settings) throw new EnterpriseAccessError(401);
+    // Native family/refresh failures must reach their original error boundary.
+    const token = await currentToken(scope);
     try {
       const response = await request(settings.url, {
-        headers: { Authorization: `Bearer ${scope.token}` },
+        headers: { Authorization: `Bearer ${token}` },
         redirect: 'error',
         signal: AbortSignal.timeout(settings.timeoutMs ?? 3000),
       });
@@ -115,15 +183,110 @@ export function createEnterpriseAccess(
     const names = await filterIds('mcp', Object.keys(servers), userId);
     return Object.fromEntries(names.map((name) => [name, servers[name]]));
   }
+  async function automatic(
+    question: string,
+    native: () => Promise<string[]>,
+    signal?: AbortSignal,
+  ) {
+    const scope = storage.getStore();
+    const config = settings;
+    if (!scope || !config?.autoMcp || !scope.token) throw new AutomaticMCPError();
+    const [names, grants] = await Promise.all([native(), read(scope)]);
+    const mapped = new Set(
+      Object.entries(config.mcpServers ?? {})
+        .filter(([, id]) => grants.has(id))
+        .map(([name]) => name),
+    );
+    const token = await currentToken(scope);
+    const plan = await selectAutomaticMCP({
+      question,
+      native: names,
+      mapped,
+      settings: config.autoMcp,
+      signal,
+      // Fixed same-origin MT gateway: the model cannot supply a target or credentials.
+      invoke: (body, signal) =>
+        request(new URL('/v1/chat/completions', config.url).href, {
+          method: 'POST',
+          redirect: 'error',
+          signal,
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+    }).catch((error: unknown) => {
+      if (
+        error instanceof AutomaticMCPError &&
+        (error.statusCode === 401 || error.statusCode === 403)
+      ) {
+        throw new EnterpriseAccessError(error.statusCode);
+      }
+      throw error;
+    });
+    scope.automatic = {
+      plan,
+      calls: 0,
+      deadline: Date.now() + plan.settings.durationMs,
+      native,
+      resources: new Map(Object.entries(config.mcpServers ?? {})),
+    };
+    return plan;
+  }
+  function executionSignal(signal?: AbortSignal): AbortSignal | undefined {
+    const state = storage.getStore()?.automatic;
+    if (!state) return signal;
+    const deadline = AbortSignal.timeout(Math.max(0, state.deadline - Date.now()));
+    return signal ? AbortSignal.any([signal, deadline]) : deadline;
+  }
+  async function assertResult(name: string): Promise<void> {
+    const scope = storage.getStore();
+    if (!scope?.automatic || !name.includes(Constants.mcp_delimiter)) return;
+    if (Date.now() >= scope.automatic.deadline) throw new AutomaticMCPError();
+    const names = await scope.automatic.native();
+    const grants = await read(scope);
+    const server = Object.keys(settings?.mcpServers ?? {}).find((id) =>
+      name.endsWith(Constants.mcp_delimiter + normalizeServerName(id)),
+    );
+    const reviewed = server ? scope.automatic.plan.settings.cards[server] : undefined;
+    const current = server ? settings?.autoMcp?.cards[server] : undefined;
+    if (
+      !server ||
+      !names.includes(server) ||
+      names.filter((id) => normalizeServerName(id) === normalizeServerName(server)).length !== 1 ||
+      scope.automatic.resources.get(server) !== settings?.mcpServers?.[server] ||
+      !reviewed ||
+      !current ||
+      current.readOnly !== true ||
+      current.revision !== reviewed.revision ||
+      current.tools[name] !== scope.automatic.plan.tools.get(name) ||
+      !grants.has(settings!.mcpServers![server])
+    )
+      throw new EnterpriseAccessError();
+  }
   async function assertTool(name: string): Promise<void> {
+    const scope = storage.getStore();
+    if (scope?.automatic && name.includes(Constants.mcp_delimiter)) {
+      const state = scope.automatic;
+      if (!state.plan.tools.has(name)) throw new EnterpriseAccessError();
+      await assertResult(name);
+      // Check after awaited authorization: concurrent calls cannot overrun the budget.
+      if (Date.now() >= state.deadline || state.calls >= state.plan.settings.maxCalls)
+        throw new AutomaticMCPError();
+      state.calls++;
+      return;
+    }
     for (const server of Object.keys(settings?.mcpServers ?? {})) {
       if (
         name.endsWith(Constants.mcp_delimiter + normalizeServerName(server)) &&
-        !(await allows('mcp', server))
+        !(await fresh(server))
       ) {
         throw new EnterpriseAccessError();
       }
     }
+  }
+  async function fresh(server: string): Promise<boolean> {
+    const scope = storage.getStore();
+    if (!scope) return false;
+    return (await read(scope)).has(settings!.mcpServers![server]);
   }
   function skillGate(
     handler: (req: SkillRequest, res: Response, next: NextFunction) => void,
@@ -154,10 +317,14 @@ export function createEnterpriseAccess(
     configure,
     loadConfig,
     run,
+    runRequest,
     allows,
     filterIds,
     filterServers,
     assertTool,
+    assertResult,
+    executionSignal,
+    automatic,
     skillGate,
     checkResource,
     filterResources,

@@ -674,3 +674,26 @@ describe('DB-backed server mutation fencing', () => {
     expect(res.status).toHaveBeenCalledWith(500);
   });
 });
+
+describe('trusted authentication failures at the MCP server catalog boundary', () => {
+  it.each([
+    [401, 'AUTH_ACCESS_TOKEN_REQUIRED', 'refresh'],
+    [403, 'AUTH_ACCESS_DENIED', 'none'],
+    [503, 'AUTH_DEPENDENCY_UNAVAILABLE', 'manual_retry'],
+  ])('preserves trusted status %i and its recovery action', async (status, code, recovery) => {
+    const { EnterpriseAccessError } = jest.requireActual('@librechat/api');
+    mockResolveAllMcpConfigs.mockRejectedValue(new EnterpriseAccessError(status));
+    const res = createRes();
+    await getMCPServersList({ user: { id: 'verified-user' } }, res);
+    expect(res.status).toHaveBeenCalledWith(status);
+    expect(res.json).toHaveBeenCalledWith({
+      error: {
+        code,
+        origin: 'mt_admission',
+        credential_target: 'mt',
+        recovery,
+        operation_state: 'unknown',
+      },
+    });
+  });
+});

@@ -14,6 +14,8 @@ const {
   createAuthIdentityContext,
   MCPConnection,
   MCPCatalogCapacityError,
+  rethrowAuthenticationFailure,
+  respondAuthenticationFailure,
   splitMCPToolKey,
   normalizeServerName,
   findShadowedServerNames,
@@ -23,6 +25,7 @@ const {
   createMCPServerAuditor,
   settleMCPCommit,
   getMCPErrorResponse,
+  getSafeErrorMetadata,
   prepareMCPServerOAuthDeletion,
   cleanupDeletedMCPServerOAuthUsers,
 } = require('@librechat/api');
@@ -276,18 +279,23 @@ const getMCPTools = async (req, res) => {
           mcpServers[serverName] = server;
         }
       } catch (error) {
-        logger.error(`[getMCPTools] Error loading tools for server ${serverName}:`, error);
+        rethrowAuthenticationFailure(error);
+        logger.error(
+          `[getMCPTools] Error loading tools for server ${serverName}:`,
+          getSafeErrorMetadata(error),
+        );
       }
     }
 
     res.status(200).json({ servers: mcpServers });
   } catch (error) {
-    logger.error('[getMCPTools]', error);
-    if (res.destroyed || res.headersSent) {
-      return;
-    }
-    const status = error instanceof MCPCatalogCapacityError ? 503 : 500;
-    res.status(status).json({ message: error.message });
+    logger.error('[getMCPTools]', getSafeErrorMetadata(error));
+    return respondAuthenticationFailure(error, res, {
+      status: 500,
+      body: { message: 'Failed to load MCP tools' },
+      capacityError: MCPCatalogCapacityError,
+      capacityBody: { message: 'MCP catalog capacity is temporarily exhausted' },
+    });
   }
 };
 /**
@@ -364,8 +372,11 @@ const getMCPServersList = async (req, res) => {
     });
     return res.json(redactAllServerSecrets(serverConfigs, { canEditByServer }));
   } catch (error) {
-    logger.error('[getMCPServersList]', error);
-    res.status(500).json({ error: error.message });
+    logger.error('[getMCPServersList]', getSafeErrorMetadata(error));
+    return respondAuthenticationFailure(error, res, {
+      status: 500,
+      body: { error: 'Failed to load MCP servers' },
+    });
   }
 };
 
