@@ -186,3 +186,6 @@ export * from './channels/artifactStorage';
 export * from './channels/cleanup';
 export * from './channels/summary';
 export * from './enterprise/access';
+export { schemaHash } from './enterprise/automatic';
+
+export { applyFinalAnswerGuard } from './enterprise/finalAnswer';

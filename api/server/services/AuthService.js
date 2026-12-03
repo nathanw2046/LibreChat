@@ -40,6 +40,7 @@ const {
   PASSWORD_RESET_REQUEST_MESSAGE,
   getOpenIDAppAccessToken,
   getOpenIDBearerAudiences,
+  getOpenIDFamilyFields,
 } = require('@librechat/api');
 const {
   findUser,
@@ -794,8 +795,16 @@ const setOpenIDAuthTokens = (
   tenantIdArg,
 ) => {
   try {
-    const { userId, existingRefreshToken, tenantId, openidSubject, openidIssuer } =
-      resolveOpenIDAuthTokenOptions(optionsOrUserId, existingRefreshTokenArg, tenantIdArg);
+    const {
+      userId,
+      existingRefreshToken,
+      tenantId,
+      openidSubject,
+      openidIssuer,
+      familyId,
+      lifecycleRevision,
+      credentialGeneration,
+    } = resolveOpenIDAuthTokenOptions(optionsOrUserId, existingRefreshTokenArg, tenantIdArg);
 
     if (!tokenset) {
       logger.error('[setOpenIDAuthTokens] No tokenset found in request');
@@ -842,6 +851,10 @@ const setOpenIDAuthTokens = (
       tenantId,
       openidIssuer: openidIssuer ?? getStringClaim(claims, 'iss'),
     });
+    Object.assign(
+      sessionIdentity,
+      getOpenIDFamilyFields({ familyId, lifecycleRevision, credentialGeneration }),
+    );
 
     /**
      * Always set refresh token cookie so it survives express session expiry.
@@ -865,6 +878,7 @@ const setOpenIDAuthTokens = (
         lastRefreshedAt: Date.now(),
       };
       applyOpenIDSessionIdentity(sessionOpenidTokens, sessionIdentity);
+      Object.assign(sessionOpenidTokens, getOpenIDFamilyFields(sessionIdentity));
       /**
        * Capture the access-token's own expiry (unix seconds) when the IdP
        * advertises one. Lets downstream consumers — notably the OBO inline-
@@ -904,6 +918,7 @@ const setOpenIDAuthTokens = (
       expires: expirationDate,
       refreshExpiryMs: expiryInMilliseconds,
       refreshToken,
+      ...getOpenIDFamilyFields(sessionIdentity),
     });
 
     setCloudFrontAuthCookies(req, res, req.user, { userId, tenantId });

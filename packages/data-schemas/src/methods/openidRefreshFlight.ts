@@ -31,6 +31,12 @@ function isDuplicateKeyError(error: unknown): boolean {
 }
 
 export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoose')): {
+  setOpenIDRefreshFlightGrantPhase: (data: {
+    key: string;
+    ownerId: string;
+    phase: 'acquired' | 'grant_started';
+    expiresAt: Date;
+  }) => Promise<IOpenIDRefreshFlight | null>;
   acquireOpenIDRefreshFlight: (
     data: OpenIDRefreshFlightCreateData,
   ) => Promise<OpenIDRefreshFlightAcquireResult>;
@@ -70,6 +76,26 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
     return indexesPromise;
   }
 
+  async function setOpenIDRefreshFlightGrantPhase(data: {
+    key: string;
+    ownerId: string;
+    phase: 'acquired' | 'grant_started';
+    expiresAt: Date;
+  }): Promise<IOpenIDRefreshFlight | null> {
+    const model = mongoose.models.OpenIDRefreshFlight as Model<IOpenIDRefreshFlight>;
+    return model
+      .findOneAndUpdate(
+        { key: data.key, ownerId: data.ownerId, status: 'pending' },
+        {
+          $set: { grantPhase: data.phase, updatedAt: new Date() },
+          $max: { expiresAt: data.expiresAt },
+        },
+        { new: true, writeConcern: { w: 1, j: true } },
+      )
+      .lean<IOpenIDRefreshFlight>()
+      .exec();
+  }
+
   async function acquireOpenIDRefreshFlight(
     data: OpenIDRefreshFlightCreateData,
   ): Promise<OpenIDRefreshFlightAcquireResult> {
@@ -97,6 +123,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
       const reclaimed = await OpenIDRefreshFlight.findOneAndUpdate(
         {
           key: data.key,
+          grantPhase: { $nin: ['grant_started', 'uncertain'] },
           $or: [
             { status: 'failed' },
             { expiresAt: { $lte: now } },
@@ -107,6 +134,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
           $set: {
             ownerId: data.ownerId,
             status: 'pending',
+            grantPhase: 'acquired',
             createdAt: now,
             lockExpiresAt: data.lockExpiresAt,
             expiresAt: data.expiresAt,
@@ -156,6 +184,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
         {
           $set: {
             status: 'completed',
+            grantPhase: 'published',
             encryptedResult: data.encryptedResult,
             expiresAt: data.expiresAt,
             updatedAt: new Date(),
@@ -454,6 +483,7 @@ export function createOpenIDRefreshFlightMethods(mongoose: typeof import('mongoo
   }
 
   return {
+    setOpenIDRefreshFlightGrantPhase,
     acquireOpenIDRefreshFlight,
     claimOpenIDRefreshFlightDelivery,
     renewOpenIDRefreshFlight,

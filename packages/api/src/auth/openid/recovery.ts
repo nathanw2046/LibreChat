@@ -18,6 +18,7 @@ import type {
   SharedOpenIDRefreshResult,
   TokenPreference,
 } from './types';
+import type { OpenIDFamilyService } from './family';
 import type { TokenResult } from './flight';
 import {
   createOpenIDSessionRetiredError,
@@ -27,6 +28,7 @@ import {
   toOpenIDLogArgument,
 } from './errors';
 import { isOpenIDSessionRetired } from './reuseCredential';
+import { OpenIDFamilyError } from './familyErrors';
 
 type FindUser = (...args: Array<string | object | undefined>) => Promise<OpenIDUser | null>;
 
@@ -109,6 +111,8 @@ interface SendOpenIDAuthResponseInput {
    * races and must not republish that stale set in place of the tokens the IdP just issued.
    */
   discardSessionTokens?: boolean;
+  /** Only the verified authorization-code callback may request a new application family. */
+  freshLogin?: boolean;
 }
 
 export interface OpenIDRefreshRecoveryService {
@@ -128,6 +132,7 @@ export interface OpenIDRefreshRecoveryService {
 }
 
 export interface OpenIDRefreshRecoveryDeps {
+  family?: OpenIDFamilyService;
   jwt: { decode: (token: string) => OpenIDClaims | string | null };
   cookies: { parse: (header: string) => Record<string, string> };
   /** Verifies the signed identity cookie that dates a session. */
@@ -174,6 +179,9 @@ export interface OpenIDRefreshRecoveryDeps {
       tenantId?: string;
       openidSubject?: string;
       openidIssuer?: string;
+      familyId?: string;
+      lifecycleRevision?: number;
+      credentialGeneration?: number;
     },
   ) => string | undefined;
   getOpenIDAppAuthToken: (tokens: OpenIDTokenSet, sessionIdToken?: string) => string | undefined;
@@ -569,7 +577,7 @@ export function createOpenIDRefreshRecoveryService(
                 { cookieUserId: userId, resolvedUserId },
               );
             }
-            throw new Error('Invalid OpenID refresh token');
+            throw new OpenIDFamilyError('OPENID_FAMILY_IDENTITY_MISMATCH');
           }
 
           await assertLeaseOwned();
@@ -732,6 +740,7 @@ export function createOpenIDRefreshRecoveryService(
     commitPublication,
     preparePublication = true,
     discardSessionTokens = false,
+    freshLogin = false,
   }: SendOpenIDAuthResponseInput): Promise<string | undefined> {
     const userId = user._id.toString();
     const publicationIdentity = predecessorIdentity ?? {
@@ -774,6 +783,7 @@ export function createOpenIDRefreshRecoveryService(
             commitPublication: async () => {},
             preparePublication: false,
             discardSessionTokens,
+            freshLogin,
           });
         }
         let completionStarted = false;
@@ -800,6 +810,7 @@ export function createOpenIDRefreshRecoveryService(
                   : Date.now(),
               },
               discardSessionTokens,
+              freshLogin,
               commitPublication: async (appAuthToken, publishedTokenset, metadata) => {
                 const completed = await completeOpenIDRefreshFlight({
                   key,
@@ -947,6 +958,26 @@ export function createOpenIDRefreshRecoveryService(
         expires_in: Math.max(0, Math.floor((effectiveExpiresAt as number) - Date.now() / 1000)),
       };
     }
+    if (deps.family && (await deps.family.isEnabled())) {
+      if (freshLogin) {
+        await deps.family.establishFreshLogin({
+          req,
+          user,
+          tokens: authTokenset,
+          identityContext: acceptedSessionIdentity,
+        });
+      } else {
+        if (effectiveSessionGeneration)
+          await deps.family.recoverCommittedResult({
+            req,
+            user,
+            tokens: authTokenset,
+            assertPublication: () => assertOpenIDRefreshFlightAvailable(effectiveSessionGeneration),
+          });
+        const current = await deps.family.hydrateRequest({ req, user, requireBearer: false });
+        if (current) authTokenset = { ...authTokenset, ...current.tokens };
+      }
+    }
     const preparedAppAuthToken = getOpenIDAppAuthToken(
       authTokenset,
       req.session?.openidTokens?.idToken,
@@ -1014,6 +1045,7 @@ export function createOpenIDRefreshRecoveryService(
         acceptedIdentity: acceptedSessionIdentity,
       });
       await assertSettledPublicationAvailable();
+      if (deps.family) await deps.family.assertRequestCurrent({ req, user });
 
       const publishedAppAuthToken = setOpenIDAuthTokens(authTokenset, req, res, {
         userId: acceptedSessionIdentity.appUserId ?? userId,
@@ -1021,6 +1053,9 @@ export function createOpenIDRefreshRecoveryService(
         tenantId: acceptedSessionIdentity.tenantId,
         openidSubject: acceptedSessionIdentity.openidSubject,
         openidIssuer: acceptedSessionIdentity.openidIssuer,
+        familyId: req.session?.openidTokens?.familyId,
+        lifecycleRevision: req.session?.openidTokens?.lifecycleRevision,
+        credentialGeneration: req.session?.openidTokens?.credentialGeneration,
       });
       if (req.session?.openidTokens && effectiveSessionGeneration) {
         req.session.openidTokens.publicationFlightKey = effectiveSessionGeneration.key;

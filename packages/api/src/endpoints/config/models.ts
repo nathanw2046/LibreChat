@@ -51,6 +51,7 @@ export function configuredModelList(
 }
 import { resolveConfigSecret } from '~/admin/secrets';
 import { validateEndpointURL } from '~/auth';
+import { rethrowAuthenticationFailure } from '~/auth/failure';
 import { tokenConfigCache } from '~/cache';
 import { getSafeErrorMetadata, isUserProvided } from '~/utils';
 
@@ -329,6 +330,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
       const settled = settledResults[i];
       const associatedNames = uniqueKeyToEndpointsMap[currentKey];
       if (settled.status === 'rejected') {
+        rethrowAuthenticationFailure(settled.reason);
         logger.warn(
           `[loadConfigModels] Model fetch failed for "${associatedNames.join('", "')}":`,
           getSafeErrorMetadata(settled.reason),

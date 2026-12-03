@@ -24,6 +24,7 @@ import {
 } from '~/utils';
 import { getModelCacheTokenConfigKey, isScopedTokenConfigKey } from '~/endpoints/keys';
 import { createSSRFSafeAgents, validateEndpointURL } from '~/auth';
+import { rethrowAuthenticationFailure } from '~/auth/failure';
 import { standardCache, tokenConfigCache } from '~/cache';
 
 type SSRFSafeAgents = ReturnType<typeof createSSRFSafeAgents>;
@@ -380,6 +381,7 @@ export async function fetchModels({
   } catch (error) {
     const logMessage = `Failed to fetch models from ${azure ? 'Azure ' : ''}${name} API`;
     logAxiosError({ message: logMessage, error: error as Error });
+    rethrowAuthenticationFailure(error);
     if (strict) {
       throw new Error('Model catalog unavailable');
     }

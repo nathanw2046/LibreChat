@@ -74,6 +74,7 @@
     "@babel/preset-typescript": "^7.21.0",
     "@langchain/langgraph": "^1.4.5",
     "@types/bun": "^1.2.15",
+    "@types/cookie": "^0.6.0",
     "@types/express": "^5.0.0",
     "@types/express-session": "^1.18.2",
     "@types/jest": "^29.5.2",
@@ -182,6 +183,7 @@
   "dependencies": {
     "@langchain/langgraph-checkpoint": "^1.1.2",
     "@langchain/langgraph-checkpoint-mongodb": "^1.4.0",
+    "@librechat/code": "file:../../vendor/code",
     "@simplewebauthn/server": "^13.3.2",
     "cluster-key-slot": "^1.1.2",
     "croner": "^10.0.1",
@@ -190,7 +192,6 @@
     "protobufjs": "^7.6.5",
     "proxy-from-env": "^2.1.0",
     "re2js": "^2.9.1",
-    "@librechat/code": "file:../../vendor/code",
     "ws": "^8.21.0"
   }
 }

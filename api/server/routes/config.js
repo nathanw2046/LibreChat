@@ -41,7 +41,10 @@ const { getLdapConfig } = require('~/server/services/Config/ldap');
 const { getRumConfig } = require('~/server/services/Config/rum');
 const { getAppConfig } = require('~/server/services/Config/app');
 
+const { readAccountMenu } = require('~/server/services/Config/accountMenu');
+
 const router = express.Router();
+
 const emailLoginEnabled =
   process.env.ALLOW_EMAIL_LOGIN === undefined || isEnabled(process.env.ALLOW_EMAIL_LOGIN);
 const passwordResetEnabled = isEnabled(process.env.ALLOW_PASSWORD_RESET);
@@ -231,7 +234,8 @@ function buildCloudFrontStartupConfig() {
 
 router.get('/', async function (req, res) {
   try {
-    const preLoginPayload = buildPreLoginPayload();
+    res.set('Cache-Control', 'no-store');
+    const preLoginPayload = { ...buildPreLoginPayload(), accountMenu: await readAccountMenu() };
     const publicSharePayload = buildPublicSharePayload();
 
     if (!req.user) {
