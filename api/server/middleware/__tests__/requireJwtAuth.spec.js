@@ -81,6 +81,7 @@ jest.mock('@librechat/api', () => {
     normalizeContextValue(req.headers?.['x-correlation-id']);
   return {
     isEnabled: jest.fn(() => false),
+    enterpriseAccess: actualApi.enterpriseAccess,
     createRequiredTwoFactorGate: actualApi.createRequiredTwoFactorGate,
     createTermsAcceptanceGate: actualApi.createTermsAcceptanceGate,
     createTermsRouteGate: actualApi.createTermsRouteGate,
