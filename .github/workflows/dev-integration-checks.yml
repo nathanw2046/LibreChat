@@ -15,5 +15,6 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --legacy-peer-deps
+      - run: npm run build:data-provider && npm run build:data-schemas
       - working-directory: packages/api
         run: ../../node_modules/.bin/jest --runInBand --runTestsByPath src/enterprise/finalAnswer.spec.ts src/enterprise/automatic.spec.ts src/enterprise/automatic.access.spec.ts src/auth/refreshFailure.spec.ts
