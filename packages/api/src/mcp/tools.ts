@@ -49,11 +49,13 @@ export function createMCPStructuredTool(
       };
       const approvalInvocation = await assertToolApprovalExecution(tool, invocation);
       const childConfig = patchConfig(config, { callbacks: runManager?.getChild() });
+      childConfig.signal = enterpriseAccess.executionSignal(config?.signal);
       const result = await AsyncLocalStorageProviderSingleton.runWithConfig(
         pickRunnableConfigKeys(childConfig),
         () =>
           withToolApprovalTransport(invocation, () => func(input, childConfig), approvalInvocation),
       );
+      await enterpriseAccess.assertResult(fields.name);
       if (Array.isArray(result) && result.length === 2 && isMCPToolResultError(result)) {
         return [
           new ToolMessage({

@@ -37,7 +37,12 @@ jest.mock('~/server/services/AuthService', () => ({
   registerUser: jest.fn(),
 }));
 jest.mock('~/strategies', () => ({ getOpenIdConfig: jest.fn(), getOpenIdEmail: jest.fn() }));
-jest.mock('openid-client', () => ({ refreshTokenGrant: jest.fn() }));
+jest.mock('openid-client', () => ({
+  ...jest.requireActual(
+    require.resolve('openid-client/package.json').replace(/package\.json$/, 'build/index.js'),
+  ),
+  refreshTokenGrant: jest.fn(),
+}));
 jest.mock('~/models', () => ({
   deleteSession: jest.fn(),
   deleteAllUserSessions: jest.fn(),
@@ -69,6 +74,16 @@ jest.mock('~/server/services/OpenIDRefreshFlight', () => ({
   revokeOpenIDRefreshFlights: jest.fn(),
   waitForOpenIDRefreshFlight: jest.fn(),
   withOpenIDRefreshFlightLease: jest.fn(),
+}));
+jest.mock('~/server/services/OpenIDFamily', () => ({
+  // Most native-controller cases use disabled binding; the enabled response cases below
+  // explicitly mock the family boundary. Durable CAS semantics use real Mongo separately.
+  isEnabled: jest.fn().mockResolvedValue(false),
+  assertRequestCurrent: jest.fn().mockResolvedValue(null),
+  recoverCommittedResult: jest.fn().mockResolvedValue(null),
+  hydrateRequest: jest.fn().mockResolvedValue(null),
+  retireForReauth: jest.fn().mockResolvedValue(null),
+  retireForIdentityFailure: jest.fn().mockResolvedValue(true),
 }));
 jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
   refreshOpenIDSession: jest.fn(),
@@ -129,6 +144,16 @@ jest.mock('@librechat/api', () => ({
 const http = require('node:http');
 const { createHash } = require('node:crypto');
 const openIdClient = require('openid-client');
+const OpenIDFamily = require('~/server/services/OpenIDFamily');
+const makeInvalidGrantError = () =>
+  new openIdClient.ResponseBodyError('server rejected the grant', {
+    cause: { error: 'invalid_grant' },
+    response: new Response('{"error":"invalid_grant"}', {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    }),
+  });
+
 const jwt = require('jsonwebtoken');
 const { logger } = require('@librechat/data-schemas');
 const {
@@ -353,6 +378,7 @@ describe('graphTokenController', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         appUserId: 'user-1',
         tenantId: 'tenant-1',
         publicationFlightKey: 'publication-key',
@@ -413,6 +439,7 @@ describe('graphTokenController', () => {
       req.session = {
         openidTokens: {
           accessToken: 'session-access-token',
+          accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
           appUserId: 'user-1',
           tenantId: 'tenant-1',
           publicationFlightKey: 'publication-key',
@@ -463,6 +490,7 @@ describe('graphTokenController', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         appUserId: 'user-1',
         tenantId: 'tenant-1',
         publicationFlightKey: 'publication-key',
@@ -495,6 +523,7 @@ describe('graphTokenController', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         appUserId: 'user-1',
         tenantId: 'tenant-1',
         publicationFlightKey: 'publication-key',
@@ -809,7 +838,7 @@ describe('refreshController – OpenID path', () => {
       }),
     };
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockResolvedValueOnce(mockTokenset);
 
     await refreshController(req, res);
@@ -864,6 +893,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: reusableIdToken,
         refreshToken: 'rt-session-stale',
         browserRefreshToken: 'rt-browser-stale',
@@ -972,7 +1002,8 @@ describe('refreshController – OpenID path', () => {
       ttl: 60 * 1000,
     });
     expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
   });
 
   it('refreshes with the cookie token when the persisted session expired', async () => {
@@ -992,7 +1023,8 @@ describe('refreshController – OpenID path', () => {
     await refreshController(req, res);
 
     expect(clearOpenIDAuthTokens).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
     expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
   });
 
@@ -1044,6 +1076,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: reusableIdToken,
         refreshToken: 'stored-refresh',
         lastRefreshedAt: Date.now(),
@@ -1103,6 +1136,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: makeSessionToken(),
         refreshToken: 'stored-refresh',
         lastRefreshedAt: Date.now(),
@@ -1135,6 +1169,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: makeSessionToken(),
         refreshToken: 'stored-refresh',
         lastRefreshedAt: Date.now(),
@@ -1177,6 +1212,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: makeSessionToken(),
         refreshToken: 'stored-refresh',
         lastRefreshedAt: Date.now(),
@@ -1338,6 +1374,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: makeSessionToken(),
         refreshToken: 'stored-refresh',
         lastRefreshedAt: Date.now(),
@@ -1356,6 +1393,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: makeSessionToken(),
         refreshToken: 'stored-refresh',
         lastRefreshedAt: Date.now(),
@@ -1379,6 +1417,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: makeSessionToken(),
         refreshToken: 'stored-refresh',
         lastRefreshedAt: Date.now(),
@@ -1428,6 +1467,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: makeSessionToken(),
         refreshToken: 'stored-refresh',
         lastRefreshedAt: Date.now() - 16 * 60 * 1000,
@@ -1513,6 +1553,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: makeSessionToken(),
         refreshToken: 'stored-refresh',
         lastRefreshedAt: Date.now() - 16 * 60 * 1000,
@@ -1530,6 +1571,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: makeSessionToken(),
         refreshToken: 'stored-refresh',
         lastRefreshedAt: Date.now() + 60 * 1000,
@@ -1547,6 +1589,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: makeSessionToken(),
         refreshToken: 'stored-refresh',
       },
@@ -1564,6 +1607,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {
       openidTokens: {
         accessToken: 'session-access-token',
+        accessTokenExpiresAt: Math.floor(Date.now() / 1000) + 3600,
         idToken: reusableIdToken,
         refreshToken: 'stored-refresh',
         lastRefreshedAt: Date.now(),
@@ -1785,8 +1829,177 @@ describe('refreshController – OpenID path', () => {
     expect(res.redirect).toHaveBeenCalledWith('/login');
   });
 
+  describe('enabled family refresh identity outcomes', () => {
+    beforeEach(() => {
+      OpenIDFamily.isEnabled.mockResolvedValue(true);
+    });
+    afterEach(() => {
+      OpenIDFamily.isEnabled.mockResolvedValue(false);
+    });
+
+    it('returns200 JSON for a matching refreshed identity without a terminal retirement', async () => {
+      await refreshController(req, res);
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(res.redirect).not.toHaveBeenCalled();
+      expect(OpenIDFamily.recoverCommittedResult).toHaveBeenCalled();
+      expect(OpenIDFamily.hydrateRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ req, requireBearer: false }),
+      );
+      expect(OpenIDFamily.retireForIdentityFailure).not.toHaveBeenCalled();
+      expect(setOpenIDAuthTokens).toHaveBeenCalledTimes(1);
+    });
+    it.each([
+      { user: null, error: null, migration: false },
+      { user: null, error: 'AUTH_FAILED', migration: false },
+    ])(
+      'returns a real typed401 for a confirmed unresolved identity after fenced retirement',
+      async (result) => {
+        findOpenIDUser.mockResolvedValue(result);
+        await refreshController(req, res);
+        expect(OpenIDFamily.retireForIdentityFailure).toHaveBeenCalledTimes(1);
+        expect(res.status).toHaveBeenCalledWith(401);
+        expect(res.redirect).not.toHaveBeenCalled();
+        expect(res.send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            error: expect.objectContaining({
+              code: 'OPENID_FAMILY_REAUTH_REQUIRED',
+              origin: 'openid_session',
+              recovery: 'reauthenticate',
+            }),
+          }),
+        );
+        expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
+      },
+    );
+    it('retires only the original bound owner when refreshed lookup resolves another user', async () => {
+      findOpenIDUser.mockResolvedValue({
+        user: { ...defaultUser, _id: 'different-user-id' },
+        error: null,
+        migration: false,
+      });
+      await refreshController(req, res);
+      expect(OpenIDFamily.retireForIdentityFailure).toHaveBeenCalledWith(
+        expect.objectContaining({
+          req,
+          user: expect.objectContaining({ _id: defaultUser._id }),
+        }),
+      );
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.redirect).not.toHaveBeenCalled();
+      expect(res.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: expect.objectContaining({
+            code: 'OPENID_FAMILY_IDENTITY_MISMATCH',
+            recovery: 'reauthenticate',
+          }),
+        }),
+      );
+      expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
+    });
+    it('keeps a stale terminal receipt as503 without redirect or token publication', async () => {
+      findOpenIDUser.mockResolvedValue({ user: null, error: null, migration: false });
+      OpenIDFamily.retireForIdentityFailure.mockResolvedValueOnce(false);
+      await refreshController(req, res);
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.redirect).not.toHaveBeenCalled();
+      expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
+    });
+    it('keeps a lookup dependency exception as503 without retiring an already committed result', async () => {
+      findOpenIDUser.mockRejectedValueOnce(new Error('private-store-failure'));
+      await refreshController(req, res);
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.redirect).not.toHaveBeenCalled();
+      expect(OpenIDFamily.retireForIdentityFailure).not.toHaveBeenCalled();
+      expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(1);
+      expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
+    });
+  });
+
+  it('does not reuse a live ID token while the API access token is expired', async () => {
+    setOpenIDReuseCookies();
+    req.session = {
+      openidTokens: {
+        accessToken: makeSessionToken({ exp: Math.floor(Date.now() / 1000) - 60 }),
+        idToken: makeSessionToken(),
+        refreshToken: 'stored-refresh',
+        lastRefreshedAt: Date.now(),
+        appUserId: 'user-db-id',
+        openidSubject: baseClaims.sub,
+        tenantId: 'tenant-1',
+        openidIssuer: baseClaims.iss,
+      },
+    };
+    await refreshController(req, res);
+    expectOpenIDRefreshGrant();
+    expect(setCloudFrontAuthCookies).not.toHaveBeenCalled();
+  });
+
+  it('keeps a plain invalid_grant-looking exception as an unavailable failure', async () => {
+    openIdClient.refreshTokenGrant.mockRejectedValue(
+      new Error('invalid_grant private-token-marker'),
+    );
+    await refreshController(req, res);
+    expect(getRefreshTokenBridge).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
+    expect(JSON.stringify(res.send.mock.calls)).not.toContain('private-token-marker');
+  });
+
+  it('preserves the session hint and recovery state for fixed-SDK 503 responses', async () => {
+    openIdClient.refreshTokenGrant.mockRejectedValue(
+      new openIdClient.ClientError('unexpected status', {
+        cause: new Response('{"error":"temporarily_unavailable"}', { status: 503 }),
+      }),
+    );
+    await refreshController(req, res);
+    expect(getRefreshTokenBridge).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
+    expect(clearOpenIDAuthTokens).not.toHaveBeenCalled();
+  });
+
+  it('does not recover a permission-denied grant through a refresh bridge', async () => {
+    openIdClient.refreshTokenGrant.mockRejectedValue(
+      new openIdClient.ResponseBodyError('denied', {
+        cause: {
+          error: 'invalid_grant',
+          metactic_error: { code: 'MT_ADMISSION_DENIED', origin: 'mt_admission' },
+        },
+        response: new Response('{"error":"invalid_grant"}', { status: 400 }),
+      }),
+    );
+    await refreshController(req, res);
+    expect(getRefreshTokenBridge).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.send).toHaveBeenCalledWith(
+      expect.objectContaining({ error: expect.objectContaining({ code: 'AUTH_ACCESS_DENIED' }) }),
+    );
+    expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
+  });
+
+  it('retires the bound family only after trusted grant recovery is exhausted', async () => {
+    openIdClient.refreshTokenGrant.mockRejectedValueOnce(makeInvalidGrantError());
+    OpenIDFamily.retireForReauth.mockImplementationOnce(async (input) => {
+      expect(input.req).toBe(req);
+      expect(res.status).not.toHaveBeenCalled();
+      return null;
+    });
+    await refreshController(req, res);
+    expect(OpenIDFamily.retireForReauth).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(403);
+  });
+
+  it('does not claim final reauthentication when family retirement storage is unavailable', async () => {
+    openIdClient.refreshTokenGrant.mockRejectedValueOnce(makeInvalidGrantError());
+    OpenIDFamily.retireForReauth.mockRejectedValueOnce(new Error('private-store-details'));
+    await refreshController(req, res);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
+    expect(JSON.stringify(res.send.mock.calls)).not.toContain('private-store-details');
+  });
+
   it('should preserve invalid OpenID refresh token behavior', async () => {
-    openIdClient.refreshTokenGrant.mockRejectedValue(new Error('invalid_grant'));
+    openIdClient.refreshTokenGrant.mockRejectedValue(makeInvalidGrantError());
 
     await refreshController(req, res);
 
@@ -1796,7 +2009,7 @@ describe('refreshController – OpenID path', () => {
   });
 
   it('retires the readable session hint when the IdP rejects the refresh token', async () => {
-    openIdClient.refreshTokenGrant.mockRejectedValue(new Error('invalid_grant'));
+    openIdClient.refreshTokenGrant.mockRejectedValue(makeInvalidGrantError());
 
     await refreshController(req, res);
 
@@ -1835,7 +2048,7 @@ describe('refreshController – OpenID path', () => {
 
   it('does not use the bridge when signed user-id cookie payload is invalid', async () => {
     setOpenIDReuseCookies(jwt.sign({ id: 123 }, process.env.JWT_REFRESH_SECRET));
-    openIdClient.refreshTokenGrant.mockRejectedValue(new Error('invalid_grant'));
+    openIdClient.refreshTokenGrant.mockRejectedValue(makeInvalidGrantError());
 
     await refreshController(req, res);
 
@@ -1846,7 +2059,7 @@ describe('refreshController – OpenID path', () => {
 
   it('does not use the bridge when the signed marker belongs to another refresh token', async () => {
     setOpenIDReuseCookies(makeSignedUserId('user-db-id', { expiresIn: '1h' }, 'different-refresh'));
-    openIdClient.refreshTokenGrant.mockRejectedValue(new Error('invalid_grant'));
+    openIdClient.refreshTokenGrant.mockRejectedValue(makeInvalidGrantError());
 
     await refreshController(req, res);
 
@@ -1859,7 +2072,7 @@ describe('refreshController – OpenID path', () => {
     setOpenIDReuseCookies(
       jwt.sign({ id: 'user-db-id' }, process.env.JWT_REFRESH_SECRET, { expiresIn: '1h' }),
     );
-    openIdClient.refreshTokenGrant.mockRejectedValue(new Error('invalid_grant'));
+    openIdClient.refreshTokenGrant.mockRejectedValue(makeInvalidGrantError());
 
     await refreshController(req, res);
 
@@ -1881,7 +2094,7 @@ describe('refreshController – OpenID path', () => {
     getUserById
       .mockResolvedValueOnce(bridgeUser)
       .mockResolvedValueOnce({ ...bridgeUser, credentialsChangedAt: new Date() });
-    openIdClient.refreshTokenGrant.mockRejectedValueOnce(new Error('invalid_grant'));
+    openIdClient.refreshTokenGrant.mockRejectedValueOnce(makeInvalidGrantError());
     getRefreshTokenBridge.mockResolvedValueOnce('bridged-refresh');
 
     await refreshController(req, res);
@@ -1913,7 +2126,7 @@ describe('refreshController – OpenID path', () => {
     const nonRotatingTokenset = { ...mockTokenset };
     delete nonRotatingTokenset.refresh_token;
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockResolvedValueOnce(nonRotatingTokenset);
 
     await refreshController(req, res);
@@ -1951,7 +2164,7 @@ describe('refreshController – OpenID path', () => {
     refreshOpenIDSession.mockImplementation(async () => {
       refreshCall += 1;
       if (refreshCall === 1) {
-        throw new Error('invalid_grant');
+        throw makeInvalidGrantError();
       }
       const stripped = {
         access_token: 'new-access',
@@ -1991,7 +2204,7 @@ describe('refreshController – OpenID path', () => {
     getUserById.mockResolvedValue(bridgeUser);
     getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockResolvedValueOnce(mockTokenset);
 
     await refreshController(req, res);
@@ -2084,7 +2297,7 @@ describe('refreshController – OpenID path', () => {
     };
     getUserById.mockResolvedValue(bridgeUser);
     getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
-    openIdClient.refreshTokenGrant.mockRejectedValueOnce(new Error('invalid_grant'));
+    openIdClient.refreshTokenGrant.mockRejectedValueOnce(makeInvalidGrantError());
     acquireOpenIDRefreshFlight.mockResolvedValue({ acquired: false, ownerId: 'other-owner' });
     waitForOpenIDRefreshFlight.mockResolvedValue({
       appAuthToken: 'shared-app-token',
@@ -2318,14 +2531,12 @@ describe('refreshController – OpenID path', () => {
     setOpenIDReuseCookies();
     req.session = {};
     getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
-    refreshOpenIDSession
-      .mockRejectedValueOnce(Object.assign(new Error('invalid_grant'), { error: 'invalid_grant' }))
-      .mockResolvedValueOnce({
-        access_token: 'new-access',
-        refresh_token: 'new-refresh',
-        expires_at: Math.floor(Date.now() / 1000) + 3600,
-        __identityClaims: baseClaims,
-      });
+    refreshOpenIDSession.mockRejectedValueOnce(makeInvalidGrantError()).mockResolvedValueOnce({
+      access_token: 'new-access',
+      refresh_token: 'new-refresh',
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      __identityClaims: baseClaims,
+    });
 
     await refreshController(req, res);
 
@@ -2364,7 +2575,7 @@ describe('refreshController – OpenID path', () => {
       migration: false,
     });
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockResolvedValueOnce(mockTokenset);
 
     await refreshController(req, res);
@@ -2379,8 +2590,27 @@ describe('refreshController – OpenID path', () => {
         resolvedUserId: 'different-user-id',
       },
     );
-    expect(res.status).toHaveBeenCalledWith(403);
-    expect(res.send).toHaveBeenCalledWith('Invalid OpenID refresh token');
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.send).toHaveBeenCalledWith({
+      error: expect.objectContaining({
+        code: 'OPENID_FAMILY_IDENTITY_MISMATCH',
+        origin: 'openid_session',
+        credential_target: 'lc',
+        recovery: 'reauthenticate',
+      }),
+    });
+    expect(res.clearCookie).toHaveBeenCalledWith('session_hint');
+  });
+
+  it('preserves recovery state when the bridge lookup store is unavailable', async () => {
+    setOpenIDReuseCookies();
+    openIdClient.refreshTokenGrant.mockRejectedValueOnce(makeInvalidGrantError());
+    getRefreshTokenBridge.mockRejectedValueOnce(new Error('private-store-details'));
+    await refreshController(req, res);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
+    expect(JSON.stringify(res.send.mock.calls)).not.toContain('private-store-details');
+    expect(storeRefreshTokenBridge).not.toHaveBeenCalled();
   });
 
   it('does not re-store the bridge when bridged refresh retry fails', async () => {
@@ -2393,14 +2623,15 @@ describe('refreshController – OpenID path', () => {
     });
     getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockRejectedValueOnce(new Error('temporarily unavailable'));
 
     await refreshController(req, res);
 
     expect(getRefreshTokenBridge).toHaveBeenCalled();
     expect(storeRefreshTokenBridge).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
   });
 
   it('returns success when bridge grace-period storage fails after bridged refresh succeeds', async () => {
@@ -2416,7 +2647,7 @@ describe('refreshController – OpenID path', () => {
     getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
     storeRefreshTokenBridge.mockRejectedValueOnce(new Error('grace failed'));
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockResolvedValueOnce(mockTokenset);
 
     await refreshController(req, res);
@@ -2455,7 +2686,7 @@ describe('refreshController – OpenID path', () => {
     });
     getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockResolvedValueOnce(mockTokenset);
     const assertLeaseOwned = jest
       .fn()
@@ -2491,7 +2722,7 @@ describe('refreshController – OpenID path', () => {
     });
     getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockResolvedValueOnce(mockTokenset);
     const assertLeaseOwned = jest
       .fn()
@@ -2507,7 +2738,8 @@ describe('refreshController – OpenID path', () => {
     expect(deleteRefreshTokenBridges).not.toHaveBeenCalled();
     expect(completeOpenIDRefreshFlight).not.toHaveBeenCalled();
     expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
   });
 
   it('removes a prepared durable session when logout wins before publication commits', async () => {
@@ -2515,7 +2747,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {};
     getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockResolvedValueOnce(mockTokenset);
     const assertLeaseOwned = jest
       .fn()
@@ -2549,7 +2781,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {};
     getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockResolvedValueOnce(mockTokenset);
     completeOpenIDRefreshFlight.mockResolvedValueOnce(null);
 
@@ -2566,7 +2798,7 @@ describe('refreshController – OpenID path', () => {
     req.session = {};
     getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockResolvedValueOnce(mockTokenset);
     completeOpenIDRefreshFlight.mockRejectedValueOnce(new Error('mongo timeout'));
     assertOpenIDRefreshFlightAvailable.mockRejectedValueOnce(new Error('mongo read timeout'));
@@ -2590,7 +2822,8 @@ describe('refreshController – OpenID path', () => {
     expect(clearOpenIDAuthTokens).not.toHaveBeenCalled();
     expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
     expect(failOpenIDRefreshFlight).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
   });
 
   it('does not publish a nested bridge refresh after the outer logout fence is revoked', async () => {
@@ -2605,7 +2838,7 @@ describe('refreshController – OpenID path', () => {
     });
     getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
     openIdClient.refreshTokenGrant
-      .mockRejectedValueOnce(new Error('invalid_grant'))
+      .mockRejectedValueOnce(makeInvalidGrantError())
       .mockResolvedValueOnce(mockTokenset);
     const assertLeaseOwned = jest.fn().mockRejectedValueOnce(ownershipLost('revoked by logout'));
     withOpenIDRefreshFlightLease.mockImplementationOnce(({ operation }) =>
@@ -2643,7 +2876,8 @@ describe('refreshController – OpenID path', () => {
 
     expect(getRefreshTokenBridge).not.toHaveBeenCalled();
     expect(storeRefreshTokenBridge).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
   });
 
   it('should skip OpenID path when token_provider is not openid', async () => {

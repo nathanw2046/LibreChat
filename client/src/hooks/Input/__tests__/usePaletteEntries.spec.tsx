@@ -20,7 +20,7 @@ let mockContext: Record<string, unknown> | null;
 let mockSkills: Array<Record<string, unknown>>;
 let mockAgentsMap: Record<string, Record<string, unknown>>;
 let mockSkillsActive: boolean;
-let mockUser: { personalization?: { memories?: boolean } } | undefined;
+let mockUser: { id?: string; personalization?: { memories?: boolean } } | undefined;
 let mockSkillsQuery: Record<string, unknown>;
 let mockSkillsQueryEnabled: boolean | undefined;
 
@@ -197,6 +197,7 @@ describe('usePaletteEntries', () => {
 
   it('lists the built-in tools in a fixed order, servers last', () => {
     expect(keysOf(entries().result)).toEqual([
+      'builtin:auto-mcp',
       'builtin:web_search',
       'builtin:execute_code',
       'builtin:file_search',
@@ -206,6 +207,16 @@ describe('usePaletteEntries', () => {
       'mcp:github',
       'mcp:spotify',
     ]);
+  });
+
+  it('auto mode hides manual MCP choices and switching off restores them', () => {
+    mockUser = { id: 'auto-menu-test' };
+    const { result } = entries();
+    expect(result.current.find((item) => item.key === 'builtin:auto-mcp')?.active).toBe(false);
+    act(() => result.current.find((item) => item.key === 'builtin:auto-mcp')!.onSelect());
+    expect(result.current.filter((item) => item.section === 'mcp')).toHaveLength(0);
+    act(() => result.current.find((item) => item.key === 'builtin:auto-mcp')!.onSelect());
+    expect(result.current.filter((item) => item.section === 'mcp')).toHaveLength(2);
   });
 
   it('exposes an inactive built-in tool that is pinned to the prompt bar', () => {

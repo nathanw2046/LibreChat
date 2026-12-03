@@ -18,6 +18,7 @@ const openidRefreshFlightSchema: Schema<IOpenIDRefreshFlight> = new Schema<IOpen
     default: 'pending',
     index: true,
   },
+  grantPhase: { type: String, enum: ['acquired', 'grant_started', 'uncertain', 'published'] },
   encryptedResult: {
     type: String,
   },

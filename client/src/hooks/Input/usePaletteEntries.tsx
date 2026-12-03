@@ -41,6 +41,7 @@ import { useSkillsInfiniteQuery } from '~/data-provider';
 import { ephemeralAgentByConvoId } from '~/store';
 import { favoriteKey } from './useToolFavorites';
 import useLocalize from '~/hooks/useLocalize';
+import useAutoMcp from './useAutoMcp';
 
 export type PaletteSection = 'tool' | 'skill' | 'mcp';
 
@@ -208,6 +209,7 @@ export default function usePaletteEntries({
     permission: Permissions.USE,
   });
   const { user } = useAuthContext();
+  const { enabled: autoEnabled, setEnabled: setAutoEnabled } = useAutoMcp(conversationId, user?.id);
   /* Personalization is the user's own opt-out and the backend refuses to
      register the memory tools once it is off, so role access and the global
      capability are not enough to offer the toggle. */
@@ -303,6 +305,22 @@ export default function usePaletteEntries({
         modes,
       });
     };
+
+    if (toolsEnabled && canUseMcp && (!agentId || isEphemeralAgentId(agentId))) {
+      entries.push({
+        key: 'builtin:auto-mcp',
+        itemType: 'builtin',
+        itemId: 'auto-mcp',
+        label: localize('com_ui_auto_mcp'),
+        description: localize('com_ui_auto_mcp_description'),
+        icon: <MCPIcon className="h-4 w-4" aria-hidden="true" />,
+        section: 'tool',
+        active: autoEnabled,
+        pinned: false,
+        favoritable: false,
+        onSelect: () => setAutoEnabled(!autoEnabled),
+      });
+    }
 
     if (toolsEnabled && canUseWebSearch && webSearchEnabled) {
       /* Same rule the old tools menu used for its gear: only credentials the
@@ -504,7 +522,7 @@ export default function usePaletteEntries({
         tone: getStatusColor(serverName, connectionStatus, isInitializing, view),
       };
     };
-    if (toolsEnabled && canUseMcp && selectableServers) {
+    if (toolsEnabled && canUseMcp && selectableServers && !autoEnabled) {
       const selected = new Set(mcpValues ?? []);
       const syntheticClick = {
         stopPropagation: () => {},
@@ -605,6 +623,9 @@ export default function usePaletteEntries({
     return entries;
   }, [
     context,
+    autoEnabled,
+    setAutoEnabled,
+    agentId,
     enabled,
     toolsEnabled,
     localize,

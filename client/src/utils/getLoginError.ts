@@ -1,4 +1,5 @@
 import { ErrorTypes, TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE } from 'librechat-data-provider';
+import { isAuthIssueKey } from './logout';
 import { TranslationKeys } from '~/hooks';
 
 const getLoginError = (errorText: string): TranslationKeys => {
@@ -7,6 +8,7 @@ const getLoginError = (errorText: string): TranslationKeys => {
   if (!errorText) {
     return defaultError;
   }
+  if (isAuthIssueKey(errorText)) return errorText as TranslationKeys;
 
   switch (true) {
     case errorText === ErrorTypes.AUTH_CROSS_ORIGIN:

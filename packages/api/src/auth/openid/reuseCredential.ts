@@ -6,6 +6,8 @@ import { isTokenRetired } from '../twoFactor';
 
 export interface OpenIDReuseCredential extends TokenIssuance {
   userId: string;
+  familyId?: string;
+  lifecycleRevision?: number;
 }
 
 /** Verify the identity cookie and, when supplied, bind it to the source refresh token. */
@@ -34,6 +36,9 @@ export function getValidOpenIDReuseCredential(
     }
     return {
       userId: payload.id,
+      familyId: typeof payload.familyId === 'string' ? payload.familyId : undefined,
+      lifecycleRevision:
+        typeof payload.lifecycleRevision === 'number' ? payload.lifecycleRevision : undefined,
       issuedAt: payload.iat,
       issuedAtMs: typeof payload.issuedAtMs === 'number' ? payload.issuedAtMs : undefined,
     };

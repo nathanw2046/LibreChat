@@ -3,6 +3,8 @@ import type { TModelsConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
+import { EnterpriseAccessError } from '~/enterprise/access';
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { createModelsService } from './service';
 
 function request(endpoint?: unknown, config: AppConfig = { endpoints: {} } as AppConfig) {
@@ -431,4 +433,34 @@ describe('per-endpoint model loading', () => {
       expect(deps.loadDefaultEndpointModels).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('model controller authentication errors', () => {
+  it.each([
+    [new OpenIDReauthRequiredError('private-token'), 401],
+    [new EnterpriseAccessError(403), 403],
+    [new EnterpriseAccessError(503), 503],
+  ])('keeps a trusted failure and strips diagnostics', async (error, status) => {
+    const { deps, modelController } = setup();
+    deps.loadConfigModels.mockRejectedValue(error);
+    const { res, http } = response();
+    await modelController(request(), http);
+    expect(res.status).toHaveBeenCalledWith(status);
+    expect(res.send).toHaveBeenCalledWith({
+      error: expect.objectContaining({
+        origin: expect.any(String),
+        operation_state: 'unknown',
+      }),
+    });
+    expect(JSON.stringify(res.send.mock.calls)).not.toContain('private-token');
+  });
+
+  it('keeps arbitrary upstream 401 failures separate from app authentication', async () => {
+    const { deps, modelController } = setup();
+    deps.loadConfigModels.mockRejectedValue({ response: { status: 401 }, message: 'private-key' });
+    const { res, http } = response();
+    await modelController(request(), http);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.send).toHaveBeenCalledWith({ error: 'Failed to load models' });
+  });
 });

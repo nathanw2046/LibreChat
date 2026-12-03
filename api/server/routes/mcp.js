@@ -9,6 +9,8 @@ const {
 } = require('librechat-data-provider');
 const {
   getBasePath,
+  rethrowAuthenticationFailure,
+  respondAuthenticationFailure,
   createMCPReinitializeHandler,
   getSafeErrorMetadata,
   createSafeUser,
@@ -980,8 +982,9 @@ router.get('/connection/status', requireJwtAuth, configMiddleware, async (req, r
               );
             return [serverName, { ...status, authorizationGeneration }];
           } catch (error) {
+            rethrowAuthenticationFailure(error);
             const message = `Failed to get status for server "${serverName}"`;
-            logger.error(`[MCP Connection Status] ${message},`, error);
+            logger.error(`[MCP Connection Status] ${message},`, getSafeErrorMetadata(error));
             return [serverName, getMCPUnavailableStatus(config, oauthServers.has(serverName))];
           }
         }),
@@ -994,8 +997,14 @@ router.get('/connection/status', requireJwtAuth, configMiddleware, async (req, r
       oauthTimeout: mcpSettings.OAUTH_HANDLING_TIMEOUT,
     });
   } catch (error) {
-    logger.error('[MCP Connection Status] Failed to get connection status', error);
-    res.status(500).json({ error: 'Failed to get connection status' });
+    logger.error(
+      '[MCP Connection Status] Failed to get connection status',
+      getSafeErrorMetadata(error),
+    );
+    return respondAuthenticationFailure(error, res, {
+      status: 500,
+      body: { error: 'Failed to get connection status' },
+    });
   }
 });
 
@@ -1063,9 +1072,12 @@ router.get('/connection/status/:serverName', requireJwtAuth, configMiddleware, a
   } catch (error) {
     logger.error(
       `[MCP Per-Server Status] Failed to get connection status for ${req.params.serverName}`,
-      error,
+      getSafeErrorMetadata(error),
     );
-    res.status(500).json({ error: 'Failed to get connection status' });
+    return respondAuthenticationFailure(error, res, {
+      status: 500,
+      body: { error: 'Failed to get connection status' },
+    });
   }
 });
 

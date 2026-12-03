@@ -43,6 +43,8 @@ import type {
   ProjectFilesOptions,
 } from './file';
 import type { RoleMethods, RoleDeps } from './role';
+import type { OpenIDFamilyStorage } from '~/types/openidFamily';
+import { createOpenIDFamilyMethods } from './openidFamily';
 import {
   createOpenIDRefreshFlightMethods,
   type OpenIDRefreshFlightMethods,
@@ -328,6 +330,7 @@ export type AllMethods = PermissionPrincipalStorage &
   TokenListMethods &
   RefreshTokenBridgeMethods &
   OpenIDRefreshFlightMethods &
+  OpenIDFamilyStorage &
   ResourceLockMethods &
   PasskeyMethods &
   RoleMethods &
@@ -579,6 +582,7 @@ export function createMethods(
     ...createTokenListMethods(mongoose),
     ...createRefreshTokenBridgeMethods(mongoose),
     ...createOpenIDRefreshFlightMethods(mongoose),
+    ...createOpenIDFamilyMethods(mongoose),
     ...createResourceLockMethods(mongoose),
     ...createSubagentContentMethods(mongoose),
     ...createPasskeyMethods(mongoose),

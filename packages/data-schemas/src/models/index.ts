@@ -23,6 +23,7 @@ import { createCodeEnvironmentModel } from './codeEnvironment';
 import { createSkillDeletionModel } from './skillDeletion';
 import { createAgentCategoryModel } from './agentCategory';
 import { createResponseScopeModel } from './responseScope';
+import { createOpenIDFamilyModel } from './openidFamily';
 import { createChannelScopeModel } from './channelScope';
 import { createResourceLockModel } from './resourceLock';
 import { createStoredResponseModel } from './response';
@@ -131,6 +132,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ScheduleRun: ReturnType<typeof createScheduleRunModel>;
   RefreshTokenBridge: ReturnType<typeof createRefreshTokenBridgeModel>;
   OpenIDRefreshFlight: ReturnType<typeof createOpenIDRefreshFlightModel>;
+  OpenIDFamily: ReturnType<typeof createOpenIDFamilyModel>;
   ResourceLock: ReturnType<typeof createResourceLockModel>;
 } {
   const models = {
@@ -197,6 +199,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     ScheduleRun: createScheduleRunModel(mongoose),
     RefreshTokenBridge: createRefreshTokenBridgeModel(mongoose),
     OpenIDRefreshFlight: createOpenIDRefreshFlightModel(mongoose),
+    OpenIDFamily: createOpenIDFamilyModel(mongoose),
     ResourceLock: createResourceLockModel(mongoose),
   };
   /**

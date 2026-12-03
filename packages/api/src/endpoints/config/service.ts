@@ -10,6 +10,7 @@ import type { Response } from 'express';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { EndpointsConfigDeps } from './endpoints';
 import type { ServerRequest } from '~/types';
+import { respondAuthenticationFailure } from '~/auth/failure';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { createEndpointsConfigService } from './endpoints';
 import { loadDefaultEndpointModels } from './defaults';
@@ -179,7 +180,11 @@ export function createModelsService(deps: ModelsServiceDeps): {
       return res.send(result.modelsConfig);
     } catch (error) {
       logger.error('Error fetching models:', getSafeErrorMetadata(error));
-      return res.status(500).send({ error: 'Failed to load models' });
+      return respondAuthenticationFailure(error, res, {
+        status: 500,
+        body: { error: 'Failed to load models' },
+        format: 'send',
+      });
     }
   }
 

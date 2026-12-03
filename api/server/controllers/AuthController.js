@@ -1,4 +1,5 @@
 const cookies = require('cookie');
+const openIdClient = require('openid-client');
 const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const {
   math,
@@ -21,7 +22,10 @@ const {
   sanitizeUserForAuthResponse,
   clearSessionHintCookie,
   getOpenIDBearerAudiences,
-  selectReusableOpenIDBearer,
+  selectFreshOpenIDSessionBearer,
+  isTrustedInvalidGrantError,
+  createOpenIDRefreshFailureResponder,
+  createOpenIDRefreshIdentityFailureResponder,
 } = require('@librechat/api');
 const {
   requestPasswordReset,
@@ -49,6 +53,16 @@ const {
   sendOpenIDAuthResponse,
 } = require('~/server/services/OpenIDRefreshRecovery');
 const OpenIDRefreshFlight = require('~/server/services/OpenIDRefreshFlight');
+const OpenIDFamily = require('~/server/services/OpenIDFamily');
+const respondToOpenIDRefreshFailure = createOpenIDRefreshFailureResponder({
+  sdk: openIdClient,
+  family: OpenIDFamily,
+});
+
+const respondToOpenIDIdentityFailure = createOpenIDRefreshIdentityFailureResponder({
+  family: OpenIDFamily,
+  respondFailure: respondToOpenIDRefreshFailure,
+});
 
 const AUTH_REFRESH_USER_PROJECTION = '-password -__v -totpSecret -backupCodes -federatedTokens';
 /**
@@ -127,30 +141,6 @@ const selectOpenIDRefreshToken = (openidTokens, parsedCookies) => {
   };
 };
 
-const isRecentOpenIDSessionRefresh = (openidTokens) => {
-  const lastRefreshedAt = Number(openidTokens?.lastRefreshedAt);
-  const elapsed = Date.now() - lastRefreshedAt;
-  return (
-    Number.isFinite(lastRefreshedAt) && elapsed >= 0 && elapsed <= OPENID_REUSE_MAX_SESSION_AGE_MS
-  );
-};
-
-const isInvalidGrantError = (error) => {
-  const values = [
-    error?.message,
-    error?.error,
-    error?.code,
-    error?.response?.data?.error,
-    error?.response?.data?.error_description,
-    error?.body?.error,
-    error?.body?.error_description,
-  ];
-
-  return values.some(
-    (value) => typeof value === 'string' && value.toLowerCase().includes('invalid_grant'),
-  );
-};
-
 const getAuthIdentitySource = (user) =>
   typeof user?.toObject === 'function' ? user.toObject() : user;
 
@@ -169,16 +159,12 @@ const isReusableOpenIDSessionIdentity = (openidTokens, user) => {
   return matches;
 };
 
-const getReusableOpenIDSessionToken = (openidTokens) => {
-  if (!isRecentOpenIDSessionRefresh(openidTokens)) {
-    return null;
-  }
-
-  return selectReusableOpenIDBearer(openidTokens, {
+const getReusableOpenIDSessionToken = (openidTokens) =>
+  selectFreshOpenIDSessionBearer(openidTokens, {
     audiences: getOpenIDBearerAudiences(process.env.OPENID_CLIENT_ID, process.env.OPENID_AUDIENCE),
     expiryBufferSeconds: OPENID_EXPIRY_BUFFER_SECONDS,
+    maxSessionAgeMs: OPENID_REUSE_MAX_SESSION_AGE_MS,
   });
-};
 
 const withOpenIDResponseDelivery = createOpenIDResponseDelivery({
   flight: OpenIDRefreshFlight,
@@ -325,7 +311,7 @@ const refreshController = async (req, res) => {
             deferPublication: true,
           });
         } catch (error) {
-          if (!fallbackRefreshToken || !isInvalidGrantError(error)) {
+          if (!fallbackRefreshToken || !isTrustedInvalidGrantError(error, openIdClient)) {
             throw error;
           }
           logger.info(
@@ -345,11 +331,17 @@ const refreshController = async (req, res) => {
         const { tokenset, claims, openidIssuer, user, error, migration } = refreshResult;
 
         if (error || !user) {
-          logger.warn(
-            `[refreshController] Redirecting to /login: error=${error ?? 'null'}, user=${user ? 'exists' : 'null'}`,
-          );
-          clearSessionHintCookie(res);
-          return res.status(401).redirect('/login');
+          logger.warn('[refreshController] Refreshed identity resolution was rejected', {
+            error_present: Boolean(error),
+            user_exists: Boolean(user),
+          });
+          return respondToOpenIDIdentityFailure({
+            req,
+            res,
+            user: refreshUser,
+            tokens: tokenset,
+            code: 'OPENID_FAMILY_REAUTH_REQUIRED',
+          });
         }
 
         if (user._id.toString() !== refreshUser._id.toString()) {
@@ -360,8 +352,13 @@ const refreshController = async (req, res) => {
               resolvedUserId: user._id.toString(),
             },
           );
-          clearSessionHintCookie(res);
-          return res.status(401).redirect('/login');
+          return respondToOpenIDIdentityFailure({
+            req,
+            res,
+            user: refreshUser,
+            tokens: tokenset,
+            code: 'OPENID_FAMILY_IDENTITY_MISMATCH',
+          });
         }
 
         // Handle migration: update user with openidId if found by email without openidId
@@ -423,7 +420,7 @@ const refreshController = async (req, res) => {
         logger.warn('[refreshController] OpenID session missing; sign-in required');
         return res.status(401).send({ code: 'OPENID_SESSION_MISSING' });
       }
-      logger.error('[refreshController] OpenID token refresh error', error);
+      logger.error('[refreshController] OpenID token refresh error', getSafeErrorMetadata(error));
 
       /**
        * Detect and recover from stale refresh-token cookie after SSE-triggered rotation.
@@ -432,7 +429,7 @@ const refreshController = async (req, res) => {
        * but cannot set the browser cookie (headers already sent during SSE streaming).
        */
       const bridgeSourceToken = parsedCookies.refreshToken;
-      if (isInvalidGrantError(error) && bridgeSourceToken) {
+      if (isTrustedInvalidGrantError(error, openIdClient) && bridgeSourceToken) {
         // Bridge lookup uses the signed user-id cookie because /refresh is unauthenticated.
         const userId = getValidOpenIDReuseCredential(
           parsedCookies,
@@ -489,8 +486,11 @@ const refreshController = async (req, res) => {
                       ),
                   );
                 } catch (retryError) {
-                  logger.error('[refreshController] Bridge recovery retry failed', retryError);
-                  // Fall through to generic error response
+                  logger.error(
+                    '[refreshController] Bridge recovery retry failed',
+                    getSafeErrorMetadata(retryError),
+                  );
+                  return respondToOpenIDRefreshFailure(retryError, req, res);
                 }
               }
             });
@@ -498,15 +498,16 @@ const refreshController = async (req, res) => {
               return bridgeResponse;
             }
           } catch (bridgeError) {
-            logger.warn('[refreshController] Refresh-token bridge lookup failed', {
-              error: bridgeError instanceof Error ? bridgeError.message : bridgeError,
-            });
+            logger.warn(
+              '[refreshController] Refresh-token bridge lookup failed',
+              getSafeErrorMetadata(bridgeError),
+            );
+            return respondToOpenIDRefreshFailure(bridgeError, req, res);
           }
         }
       }
 
-      clearSessionHintCookie(res);
-      return res.status(403).send('Invalid OpenID refresh token');
+      return respondToOpenIDRefreshFailure(error, req, res);
     }
   }
 

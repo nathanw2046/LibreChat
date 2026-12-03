@@ -4,12 +4,20 @@ const crypto = require('node:crypto');
 const openIdClient = require('openid-client');
 const api = require('@librechat/api');
 const { logger, DEFAULT_REFRESH_TOKEN_EXPIRY } = require('@librechat/data-schemas');
-const { upsertSession, deleteSession } = require('~/models');
+const {
+  upsertSession,
+  deleteSession,
+  setOpenIDRefreshFlightGrantPhase,
+  findOpenIDRefreshFlight,
+} = require('~/models');
 const { getOpenIdConfig } = require('~/strategies/openidStrategy');
 const bridge = require('./RefreshTokenBridge');
 const flight = require('./OpenIDRefreshFlight');
 
 module.exports = api.createOpenIDSessionRefreshService({
+  family: require('./OpenIDFamily'),
+  handleProviderFailure: api.createOpenIDProviderFailureHandler({ sdk: openIdClient }),
+  findPublication: (key) => findOpenIDRefreshFlight({ key }),
   jwt,
   cookies,
   crypto,
@@ -30,6 +38,7 @@ module.exports = api.createOpenIDSessionRefreshService({
   normalizeExpiresIn: api.normalizeExpiresIn,
   upsertSession,
   deleteSession,
+  setNativeGrantPhase: setOpenIDRefreshFlightGrantPhase,
   getOpenIdConfig,
   OPENID_REFRESH_BRIDGE_GRACE_MS: bridge.OPENID_REFRESH_BRIDGE_GRACE_MS,
   storeRefreshTokenBridge: bridge.storeRefreshTokenBridge,

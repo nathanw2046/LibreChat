@@ -104,6 +104,12 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const username = user?.username?.trim();
   const email = user?.email?.trim();
   const { data: startupConfig } = useGetStartupConfig();
+  const fields = startupConfig?.accountMenu?.fields ?? ['id', 'email'];
+  const showId = fields.includes('id');
+  const showName = fields.includes('name');
+  const name = user?.name?.trim() || localize('com_nav_account_name_unavailable');
+  const id = username && username.toLowerCase() !== email?.toLowerCase() ? username : '';
+  const idLabel = id || localize('com_nav_account_id_unavailable');
   const { privacyPolicyUrl, termsOfServiceUrl } = policyUrls(startupConfig);
   const setShowSettings = useSetAtom(settingsOpenAtom);
   const setShowFiles = useSetAtom(showFilesDialogAtom);
@@ -148,12 +154,21 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
         }}
       >
         <div className="ms-3 me-2 space-y-0.5 py-2 [overflow-wrap:anywhere]" role="note">
-          <div className="text-text-primary text-sm font-medium">
-            {username && username.toLowerCase() !== email?.toLowerCase()
-              ? localize('com_nav_account_user_id', { id: username })
-              : localize('com_nav_account_id_unavailable')}
-          </div>
-          {email && <div className="text-text-secondary text-xs">{email}</div>}
+          {showName && (
+            <div className="text-text-primary text-sm font-medium">
+              {showId ? `${name}(${idLabel})` : name}
+            </div>
+          )}
+          {!showName && showId && (
+            <div className="text-text-primary text-sm font-medium">
+              {id ? localize('com_nav_account_user_id', { id }) : idLabel}
+            </div>
+          )}
+          {fields.includes('email') && (
+            <div className="text-text-secondary text-xs">
+              {email || localize('com_nav_account_email_unavailable')}
+            </div>
+          )}
         </div>
         <Menu.MenuSeparator className="bg-surface-hover -mx-1 my-1 h-px border-0" />
         <HelpSubmenu

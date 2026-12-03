@@ -120,6 +120,8 @@ export type TEndpointOption = Pick<
 };
 
 export type TEphemeralAgent = {
+  /** Per-turn MCP routing opt-in; not a server-side user preference. */
+  autoMcp?: boolean;
   mcp?: string[];
   web_search?: boolean;
   file_search?: boolean;

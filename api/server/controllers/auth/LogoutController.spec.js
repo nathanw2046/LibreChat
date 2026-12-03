@@ -6,10 +6,20 @@ const mockIsEnabled = jest.fn();
 const mockGetOpenIdConfig = jest.fn();
 const mockClearCloudFrontCookies = jest.fn();
 const mockDeleteAllRefreshTokenBridges = jest.fn();
+const mockDeleteRefreshTokenBridges = jest.fn();
+const mockMarkRetirementCleaned = jest.fn();
 const mockRevokeOpenIDRefreshTokenChain = jest.fn();
 
 jest.mock('cookie');
 jest.mock('@librechat/api', () => ({
+  getOpenIDLogoutContext: jest.requireActual('@librechat/api').getOpenIDLogoutContext,
+  getOpenIDLogoutPublicationKeys:
+    jest.requireActual('@librechat/api').getOpenIDLogoutPublicationKeys,
+  createOpenIDLogoutBridgeCleanup:
+    jest.requireActual('@librechat/api').createOpenIDLogoutBridgeCleanup,
+  createOpenIDLogoutFinalizer: jest.requireActual('@librechat/api').createOpenIDLogoutFinalizer,
+  getSafeErrorMetadata: jest.requireActual('@librechat/api').getSafeErrorMetadata,
+  respondAuthenticationFailure: jest.requireActual('@librechat/api').respondAuthenticationFailure,
   clearSessionHintCookie: (res) => res.clearCookie('session_hint'),
   isEnabled: (...args) => mockIsEnabled(...args),
   math: (_value, fallback) => fallback,
@@ -24,9 +34,13 @@ jest.mock('~/server/services/AuthService', () => ({
 }));
 jest.mock('~/server/services/RefreshTokenBridge', () => ({
   deleteAllRefreshTokenBridges: (...args) => mockDeleteAllRefreshTokenBridges(...args),
+  deleteRefreshTokenBridges: (...args) => mockDeleteRefreshTokenBridges(...args),
 }));
 jest.mock('~/server/services/OpenIDRefreshRecovery', () => ({
   revokeOpenIDRefreshTokenChain: (...args) => mockRevokeOpenIDRefreshTokenChain(...args),
+}));
+jest.mock('~/server/services/OpenIDFamily', () => ({
+  markRetirementCleaned: (...args) => mockMarkRetirementCleaned(...args),
 }));
 jest.mock('~/strategies', () => ({ getOpenIdConfig: () => mockGetOpenIdConfig() }));
 
@@ -253,15 +267,16 @@ describe('LogoutController', () => {
   });
 
   describe('error handling', () => {
-    it('returns 500 on logoutUser error', async () => {
+    it('returns sanitized 503 when native logout cannot be confirmed', async () => {
       mockLogoutUser.mockRejectedValue(new Error('session error'));
       const req = buildReq();
       const res = buildRes();
 
       await logoutController(req, res);
 
-      expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith({ message: 'session error' });
+      expect(res.status).toHaveBeenCalledWith(503);
+      expect(res.json).toHaveBeenCalledWith({ message: 'Unable to complete logout.' });
+      expect(JSON.stringify(res.json.mock.calls)).not.toContain('session error');
     });
   });
 
@@ -333,7 +348,7 @@ describe('LogoutController', () => {
 
       expect(mockLogoutUser).not.toHaveBeenCalled();
       expect(req.session.openidTokens).toBeDefined();
-      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.status).toHaveBeenCalledWith(503);
     });
 
     it('fails closed before deleting auth state when the refresh-flight fence fails', async () => {
@@ -346,7 +361,7 @@ describe('LogoutController', () => {
       expect(mockDeleteAllRefreshTokenBridges).not.toHaveBeenCalled();
       expect(mockLogoutUser).not.toHaveBeenCalled();
       expect(req.session.openidTokens).toBeDefined();
-      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.status).toHaveBeenCalledWith(503);
     });
   });
 
@@ -684,5 +699,84 @@ describe('LogoutController', () => {
       const body = res.send.mock.calls[0][0];
       expect(body.redirect).toContain('id_token_hint=small-id-token');
     });
+  });
+});
+
+describe('verified family logout integration', () => {
+  it('uses only the retired family identity and credentials through the native controller', async () => {
+    const { createOpenIDFamilyRequestAdapter } = jest.requireActual('@librechat/api');
+    cookies.parse.mockReturnValue({
+      token_provider: 'openid',
+      openid_user_id: 'signed-family-proof',
+      refreshToken: 'other-device-rt',
+    });
+    const family = {
+      isEnabled: async () => true,
+      retireRequest: async () => ({
+        binding: {
+          familyId: 'device-a',
+          lifecycleRevision: 2,
+          credentialGeneration: 3,
+          appUserId: 'alice',
+          openidSubject: 'cd-alice',
+          openidIssuer: 'https://cd.test',
+          tenantId: 'tenant-a',
+        },
+        tokens: { refresh_token: 'device-a-current', id_token: 'device-a-id' },
+        refreshTokens: ['device-a-old', 'device-a-current'],
+        publicationKeys: [],
+      }),
+    };
+    const adapter = createOpenIDFamilyRequestAdapter({
+      family,
+      nativeAuth: () => {
+        throw new Error('expired bearer must not be validated');
+      },
+      requireSameOrigin: (_req, _res, next) => next(),
+    });
+    const req = buildReq({
+      user: undefined,
+      session: {
+        openidTokens: {
+          openidSubject: 'other-account',
+          openidIssuer: 'https://other.test',
+          tenantId: 'other-tenant',
+          publicationFlightKey: 'other-device-key',
+          refreshToken: 'other-device-rt',
+        },
+      },
+    });
+    const res = buildRes();
+    mockRevokeOpenIDRefreshTokenChain.mockResolvedValue([]);
+    mockDeleteRefreshTokenBridges.mockResolvedValue({ acknowledged: true });
+    mockMarkRetirementCleaned.mockResolvedValue(true);
+    await adapter.authenticateLogout(req, res, async (error) => {
+      if (error) throw error;
+      await logoutController(req, res);
+    });
+    expect(mockRevokeOpenIDRefreshTokenChain).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identityContext: {
+          appUserId: 'alice',
+          openidSubject: 'cd-alice',
+          openidIssuer: 'https://cd.test',
+          tenantId: 'tenant-a',
+        },
+        refreshTokens: ['device-a-old', 'device-a-current'],
+        publicationKeys: [],
+      }),
+    );
+    expect(mockDeleteAllRefreshTokenBridges).not.toHaveBeenCalled();
+    expect(mockDeleteRefreshTokenBridges).toHaveBeenCalledWith({
+      userId: 'alice',
+      tenantId: 'tenant-a',
+      refreshTokens: ['device-a-old', 'device-a-current'],
+    });
+    expect(mockLogoutUser.mock.calls.map((call) => call[1])).toEqual([
+      'device-a-old',
+      'device-a-current',
+    ]);
+    expect(mockMarkRetirementCleaned).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 });

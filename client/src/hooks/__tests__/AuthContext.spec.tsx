@@ -5,7 +5,7 @@ import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { getDefaultStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
-import { render, act, waitFor } from '@testing-library/react';
+import { render, act, waitFor, fireEvent } from '@testing-library/react';
 import { useQuery, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   FileSources,
@@ -37,7 +37,14 @@ import {
 import { mcpConnectResultsAtom, mcpServerInitStatesAtom } from '~/store/mcp';
 import { AuthContextProvider, useAuthContext } from '../AuthContext';
 import { useGetRole as useRoleQuery } from '~/data-provider/roles';
+import { clearLogoutIntent } from '~/utils/logout';
 import store from '~/store';
+
+beforeEach(() => {
+  clearLogoutIntent();
+  mockLoginAttempts.length = 0;
+  mockLogoutAttempts.length = 0;
+});
 
 const mockNavigate = jest.fn();
 jest.mock('react-router-dom', () => ({
@@ -72,27 +79,53 @@ const mockClearTitleGenerationState = jest.fn();
 const mockRefreshMutate = jest.fn();
 const mockLoginMutate = jest.fn();
 const mockLogoutMutate = jest.fn();
-let capturedAuthContext: ReturnType<typeof useAuthContext> | undefined;
+let mockCapturedAuthContext: ReturnType<typeof useAuthContext> | undefined;
+type AttemptResult = { onSuccess: (data: unknown) => void; onError: (error: unknown) => void };
+const mockLoginAttempts: AttemptResult[] = [];
+const mockLogoutAttempts: AttemptResult[] = [];
 
 jest.mock('~/data-provider', () => ({
-  useLoginUserMutation: jest.fn(
-    (options: {
-      onSuccess: (...args: unknown[]) => void;
-      onError: (...args: unknown[]) => void;
-    }) => {
-      mockCapturedLoginOptions = options;
-      return { mutate: mockLoginMutate };
-    },
-  ),
-  useLogoutUserMutation: jest.fn(
-    (options: {
-      onSuccess: (...args: unknown[]) => void;
-      onError: (...args: unknown[]) => void;
-    }) => {
-      mockCapturedLogoutOptions = options;
-      return { mutate: mockLogoutMutate };
-    },
-  ),
+  useLoginUserMutation: jest.fn((options) => {
+    mockLoginMutate.mockImplementation((variables) => {
+      const context = options.onMutate?.(variables);
+      mockLoginAttempts.push({
+        onSuccess: (data) => options.onSuccess(data, variables, context),
+        onError: (error) => options.onError(error, variables, context),
+      });
+    });
+    // Existing handler tests create a real invocation before delivering its result.
+    mockCapturedLoginOptions = {
+      onSuccess: (data) => {
+        mockCapturedAuthContext?.login({ email: 'fixture@example.com', password: 'fixture' });
+        mockLoginAttempts.at(-1)?.onSuccess(data);
+      },
+      onError: (error) => {
+        mockCapturedAuthContext?.login({ email: 'fixture@example.com', password: 'fixture' });
+        mockLoginAttempts.at(-1)?.onError(error);
+      },
+    };
+    return { mutate: mockLoginMutate };
+  }),
+  useLogoutUserMutation: jest.fn((options) => {
+    mockLogoutMutate.mockImplementation((variables) => {
+      const context = options.onMutate?.(variables);
+      mockLogoutAttempts.push({
+        onSuccess: (data) => options.onSuccess(data, variables, context),
+        onError: (error) => options.onError(error, variables, context),
+      });
+    });
+    mockCapturedLogoutOptions = {
+      onSuccess: (data) => {
+        mockCapturedAuthContext?.logout();
+        mockLogoutAttempts.at(-1)?.onSuccess(data);
+      },
+      onError: (error) => {
+        mockCapturedAuthContext?.logout();
+        mockLogoutAttempts.at(-1)?.onError(error);
+      },
+    };
+    return { mutate: mockLogoutMutate };
+  }),
   useRefreshTokenMutation: jest.fn(() => ({ mutate: mockRefreshMutate })),
   useGetUserQuery: jest.fn(() => ({
     data: undefined,
@@ -110,7 +143,7 @@ const authConfig: TAuthConfig = { loginRedirect: '/login', test: true };
 
 function TestConsumer() {
   const ctx = useAuthContext();
-  capturedAuthContext = ctx;
+  mockCapturedAuthContext = ctx;
   return (
     <div
       data-testid="consumer"
@@ -193,13 +226,13 @@ describe('AuthContextProvider: test mode', () => {
 
   it('preserves auth context when mutation result objects change without an auth change', () => {
     const { rerenderProvider } = renderProvider();
-    const previousContext = capturedAuthContext;
+    const previousContext = mockCapturedAuthContext;
 
     rerenderProvider();
 
-    expect(capturedAuthContext?.login).toBe(previousContext?.login);
-    expect(capturedAuthContext?.logout).toBe(previousContext?.logout);
-    expect(capturedAuthContext).toBe(previousContext);
+    expect(mockCapturedAuthContext?.login).toBe(previousContext?.login);
+    expect(mockCapturedAuthContext?.logout).toBe(previousContext?.logout);
+    expect(mockCapturedAuthContext).toBe(previousContext);
   });
 });
 
@@ -207,7 +240,7 @@ describe('AuthContextProvider two-factor login handoff', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     sessionStorage.clear();
-    capturedAuthContext = undefined;
+    mockCapturedAuthContext = undefined;
     window.history.replaceState({}, '', '/login');
   });
 
@@ -254,7 +287,7 @@ describe('AuthContextProvider two-factor login handoff', () => {
     renderProvider();
 
     act(() => {
-      capturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
+      mockCapturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
     });
 
     expect(mockNavigate).toHaveBeenLastCalledWith('/c/redirect-lifecycle-proof?model=test', {
@@ -263,7 +296,7 @@ describe('AuthContextProvider two-factor login handoff', () => {
     expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
 
     act(() => {
-      capturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
+      mockCapturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
     });
     expect(mockNavigate).toHaveBeenLastCalledWith('/c/new', { replace: true });
   });
@@ -577,7 +610,7 @@ describe('AuthContextProvider — logout onSuccess/onError handling', () => {
     renderProvider();
 
     act(() => {
-      capturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
+      mockCapturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
     });
 
     expect(mockEndPullRequestSession).not.toHaveBeenCalled();
@@ -1134,7 +1167,7 @@ describe('AuthContextProvider: enrollment hand-off that keeps the document', () 
     jest.clearAllMocks();
     sessionStorage.clear();
     clearTwoFactorSetupToken();
-    capturedAuthContext = undefined;
+    mockCapturedAuthContext = undefined;
     window.history.replaceState({}, '', '/c/some-chat');
   });
 
@@ -1151,7 +1184,7 @@ describe('AuthContextProvider: enrollment hand-off that keeps the document', () 
     expect(getByTestId('consumer')).toHaveAttribute('data-auth-ready', 'false');
 
     act(() => {
-      capturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
+      mockCapturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
     });
     const deletion = {
       file_id: 'enrolled-user-file',
@@ -1183,7 +1216,7 @@ describe('AuthContextProvider: enrollment hand-off that keeps the document', () 
     const { getByTestId } = renderProvider();
 
     act(() => {
-      capturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
+      mockCapturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
     });
     expect(getByTestId('consumer').getAttribute('data-authenticated')).toBe('true');
     expect(lastUserQueryConfig()).toEqual(expect.objectContaining({ enabled: true }));
@@ -1201,7 +1234,7 @@ describe('AuthContextProvider: enrollment hand-off that keeps the document', () 
     const { getByTestId } = renderProvider();
 
     act(() => {
-      capturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
+      mockCapturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
     });
 
     dispatchHandoff(false);
@@ -1215,7 +1248,7 @@ describe('AuthContextProvider: enrollment hand-off that keeps the document', () 
     renderProvider();
 
     act(() => {
-      capturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
+      mockCapturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
     });
     persistTwoFactorSetupToken('setup-token');
 
@@ -1271,7 +1304,7 @@ describe('AuthContextProvider: read-aloud cache at every session end', () => {
 
   it('empties when the refresh token is rejected', () => {
     renderProviderLive();
-    act(() => refreshOptions().onError(new Error('401')));
+    act(() => refreshOptions().onError({ response: { status: 401 } }));
     expect(getCachedTTSAudio('departing')).toBeUndefined();
   });
 
@@ -1285,7 +1318,7 @@ describe('AuthContextProvider: read-aloud cache at every session end', () => {
     mockUseGetUserQuery.mockReturnValue({
       data: undefined,
       isError: true,
-      error: new Error('401'),
+      error: { response: { status: 401 } },
     });
     renderProvider();
     expect(getCachedTTSAudio('departing')).toBeUndefined();
@@ -1301,7 +1334,7 @@ describe('AuthContextProvider: read-aloud cache at every session end', () => {
     });
     cacheAudio();
     act(() => {
-      capturedAuthContext?.completeAuthentication('second-token', { id: 'second' } as never);
+      mockCapturedAuthContext?.completeAuthentication('second-token', { id: 'second' } as never);
     });
     expect(getCachedTTSAudio('departing')).toBeUndefined();
   });
@@ -1309,11 +1342,11 @@ describe('AuthContextProvider: read-aloud cache at every session end', () => {
   it('keeps the cache when the same account signs in again', () => {
     renderProvider();
     act(() => {
-      capturedAuthContext?.completeAuthentication('token', { id: 'same' } as never);
+      mockCapturedAuthContext?.completeAuthentication('token', { id: 'same' } as never);
     });
     cacheAudio();
     act(() => {
-      capturedAuthContext?.completeAuthentication('token-2', { id: 'same' } as never);
+      mockCapturedAuthContext?.completeAuthentication('token-2', { id: 'same' } as never);
     });
     expect(getCachedTTSAudio('departing')).toBeDefined();
   });
@@ -1328,7 +1361,7 @@ describe('AuthContextProvider: browser setup destination', () => {
     jest.useFakeTimers();
     sessionStorage.clear();
     clearTwoFactorSetupToken();
-    capturedAuthContext = undefined;
+    mockCapturedAuthContext = undefined;
     window.history.replaceState({}, '', `/login?redirect_to=${encodeURIComponent(destination)}`);
   });
 
@@ -1354,7 +1387,10 @@ describe('AuthContextProvider: browser setup destination', () => {
     expect(sessionStorage.getItem(SESSION_KEY)).toBe(destination);
     window.history.replaceState({}, '', '/login/2fa?tempToken=challenge');
     act(() =>
-      capturedAuthContext?.completeAuthentication(authenticated.token, authenticated.user as never),
+      mockCapturedAuthContext?.completeAuthentication(
+        authenticated.token,
+        authenticated.user as never,
+      ),
     );
     expect(mockNavigate).toHaveBeenLastCalledWith(destination, { replace: true });
     expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
@@ -1370,7 +1406,10 @@ describe('AuthContextProvider: browser setup destination', () => {
     window.history.replaceState({}, '', '/login/2fa/setup');
     renderProvider();
     act(() =>
-      capturedAuthContext?.completeAuthentication(authenticated.token, authenticated.user as never),
+      mockCapturedAuthContext?.completeAuthentication(
+        authenticated.token,
+        authenticated.user as never,
+      ),
     );
     expect(mockNavigate).toHaveBeenLastCalledWith(destination, { replace: true });
   });
@@ -1450,7 +1489,7 @@ describe('AuthContextProvider: role request priority', () => {
 
   function authenticate(role: string) {
     act(() => {
-      capturedAuthContext?.completeAuthentication('auth-token', {
+      mockCapturedAuthContext?.completeAuthentication('auth-token', {
         id: 'priority-user',
         role,
       } as TUser);
@@ -1461,7 +1500,7 @@ describe('AuthContextProvider: role request priority', () => {
     jest.useRealTimers();
     jest.clearAllMocks();
     sessionStorage.clear();
-    capturedAuthContext = undefined;
+    mockCapturedAuthContext = undefined;
     requests = [];
     resolveRoles = new Map();
     queryClient = new QueryClient({
@@ -1577,5 +1616,202 @@ describe('AuthContextProvider: role request priority', () => {
     });
     expect(dataService.getRole).toHaveBeenCalledTimes(3);
     expect(queryClient.getQueryData([QueryKeys.roles, 'USER'])).toEqual(roleData('USER'));
+  });
+});
+
+describe('AuthContextProvider: bounded recovery and explicit exit', () => {
+  const userResult = jest.requireMock('~/data-provider').useGetUserQuery;
+  const tokenHeader = jest.requireMock('librechat-data-provider').setTokenHeader;
+  const response = (status: number, data?: unknown) => ({ response: { status, data } });
+  const refreshOptions = () =>
+    mockRefreshMutate.mock.calls.at(-1)?.[1] as {
+      onSuccess: (data: unknown) => void;
+      onError: (error: unknown) => void;
+    };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.useFakeTimers();
+    sessionStorage.clear();
+    userResult.mockReturnValue({ data: undefined, isError: false, error: null });
+    window.history.replaceState({}, '', '/c/recovery');
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    clearLogoutIntent();
+    sessionStorage.clear();
+    userResult.mockReturnValue({ data: undefined, isError: false, error: null });
+    window.history.replaceState({}, '', '/');
+  });
+
+  it.each([
+    response(503, { error: { origin: 'openid_session', recovery: 'manual_retry' } }),
+    new Error('network'),
+  ])(
+    'keeps a cold transient refresh failure on a retry screen without navigation or automatic retries (%p)',
+    (failure) => {
+      const view = renderProviderLive();
+      act(() => refreshOptions().onError(failure));
+      expect(view.getByRole('alert')).toBeInTheDocument();
+      expect(view.queryByTestId('consumer')).not.toBeInTheDocument();
+      expect(mockNavigate).not.toHaveBeenCalled();
+      act(() => jest.advanceTimersByTime(5000));
+      expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+      act(() => fireEvent.click(view.getByRole('button')));
+      expect(mockRefreshMutate).toHaveBeenCalledTimes(2);
+      act(() => refreshOptions().onSuccess({ token: 'recovered', user: { id: 'same' } }));
+      act(() => jest.advanceTimersByTime(100));
+      expect(view.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
+      expect(view.queryByRole('alert')).not.toBeInTheDocument();
+    },
+  );
+
+  it('preserves a warm session and retained client data on transient user-query failure', () => {
+    const view = renderProvider();
+    act(() => mockCapturedAuthContext?.completeAuthentication('existing', { id: 'same' } as never));
+    sessionStorage.setItem('recovery-proof', 'keep');
+    mockEndPullRequestSession.mockClear();
+    userResult.mockReturnValue({ data: undefined, isError: true, error: response(503) });
+    mockNavigate.mockClear();
+    view.rerenderProvider();
+    expect(view.getByRole('alert')).toBeInTheDocument();
+    expect(view.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
+    expect(mockCapturedAuthContext?.token).toBe('existing');
+    expect(sessionStorage.getItem('recovery-proof')).toBe('keep');
+    expect(mockEndPullRequestSession).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    response(503, {
+      error: { origin: 'openid_session', credential_target: 'lc', recovery: 'reauthenticate' },
+    }),
+    response(401, { code: 'OPENID_SESSION_MISSING' }),
+  ])('offers manual sign-in for unrecoverable state without auto SSO (%p)', (failure) => {
+    const view = renderProviderLive();
+    act(() => refreshOptions().onError(failure));
+    expect(view.getByRole('alert')).toBeInTheDocument();
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    act(() => fireEvent.click(view.getByRole('button')));
+    act(() => jest.advanceTimersByTime(100));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/login?redirect=false&reauth=required', {
+      replace: true,
+    });
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a retry response that would replace the accepted user with another account', () => {
+    const view = renderProviderLive();
+    act(() => refreshOptions().onSuccess({ token: 'token-a', user: { id: 'a' } }));
+    act(() => jest.advanceTimersByTime(100));
+    userResult.mockReturnValue({ data: undefined, isError: true, error: response(503) });
+    act(() => mockCapturedAuthContext?.setError('rerender'));
+    act(() => fireEvent.click(view.getByRole('button')));
+    const retried = refreshOptions();
+    tokenHeader.mockClear();
+    act(() => retried.onSuccess({ token: 'token-b', user: { id: 'b' } }));
+    act(() => jest.advanceTimersByTime(100));
+    expect(view.getByRole('alert')).toBeInTheDocument();
+    expect(view.queryByTestId('consumer')).not.toBeInTheDocument();
+    expect(tokenHeader).not.toHaveBeenCalledWith('token-b');
+    expect(tokenHeader).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('does not replace a denied admission with a login loop', () => {
+    const view = renderProviderLive();
+    act(() =>
+      refreshOptions().onError(
+        response(403, { error: { origin: 'mt_admission', recovery: 'none' } }),
+      ),
+    );
+    expect(view.getByRole('alert')).toBeInTheDocument();
+    expect(mockNavigate).not.toHaveBeenCalled();
+    act(() => jest.advanceTimersByTime(5000));
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects late refresh/login/token events after failed logout and accepts a new explicit sign-in', () => {
+    const view = renderProviderLive();
+    const late = refreshOptions();
+    act(() => mockCapturedAuthContext?.login({ email: 'a@example.com', password: 'example' }));
+    const staleLogin = mockLoginAttempts.at(-1)!;
+    act(() => mockCapturedAuthContext?.logout());
+    act(() => mockLogoutAttempts.at(-1)?.onError(response(503)));
+    act(() => late.onSuccess({ token: 'stale-refresh', user: { id: 'old' } }));
+    act(() => staleLogin.onSuccess({ token: 'stale-login', user: { id: 'old' } }));
+    act(() => window.dispatchEvent(new CustomEvent('tokenUpdated', { detail: 'stale-event' })));
+    act(() => jest.advanceTimersByTime(100));
+    expect(view.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+    expect(view.getByTestId('consumer')).toHaveAttribute(
+      'data-error',
+      'com_auth_logout_unconfirmed',
+    );
+    expect(tokenHeader).toHaveBeenLastCalledWith(undefined);
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenLastCalledWith('/login?redirect=false&logout=unconfirmed', {
+      replace: true,
+    });
+    act(() => mockCapturedAuthContext?.login({ email: 'new@example.com', password: 'example' }));
+    act(() => mockLoginAttempts.at(-1)?.onSuccess({ token: 'fresh-login', user: { id: 'new' } }));
+    act(() => jest.advanceTimersByTime(100));
+    expect(view.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
+    expect(mockCapturedAuthContext?.token).toBe('fresh-login');
+  });
+
+  it('receives another tab logout intent and ignores its own in-flight refresh response', () => {
+    const view = renderProviderLive();
+    const late = refreshOptions();
+    act(() =>
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: 'lc:auth:logout-intent', newValue: 'exit-event' }),
+      ),
+    );
+    act(() => late.onSuccess({ token: 'late', user: { id: 'old' } }));
+    act(() =>
+      mockCapturedAuthContext?.completeAuthentication('stale-completion', { id: 'old' } as never),
+    );
+    act(() => jest.advanceTimersByTime(100));
+    expect(view.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+    expect(tokenHeader).toHaveBeenLastCalledWith(undefined);
+    expect(mockLogoutMutate).not.toHaveBeenCalled();
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds results to each attempt across logout and a newer pending or successful login', () => {
+    const view = renderProvider();
+    const oldComplete = mockCapturedAuthContext!.completeAuthentication;
+    act(() => mockCapturedAuthContext?.login({ email: 'a@example.com', password: 'example' }));
+    const loginA = mockLoginAttempts.at(-1)!;
+    act(() => mockCapturedAuthContext?.logout());
+    const logoutA = mockLogoutAttempts.at(-1)!;
+    act(() => mockCapturedAuthContext?.login({ email: 'b@example.com', password: 'example' }));
+    const loginB = mockLoginAttempts.at(-1)!;
+    act(() => loginA.onSuccess({ token: 'token-a', user: { id: 'a' } }));
+    act(() => loginA.onError(response(401)));
+    act(() => jest.advanceTimersByTime(100));
+    expect(tokenHeader).not.toHaveBeenCalledWith('token-a');
+    expect(mockNavigate).not.toHaveBeenCalled();
+    act(() => loginB.onSuccess({ token: 'token-b', user: { id: 'b' } }));
+    act(() => jest.advanceTimersByTime(100));
+    const afterFreshLogin = mockNavigate.mock.calls.length;
+    act(() => logoutA.onSuccess({ message: 'Signed out' }));
+    act(() => logoutA.onError(response(503)));
+    act(() => oldComplete('old-completion', { id: 'a' } as never));
+    act(() => jest.advanceTimersByTime(100));
+    expect(view.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
+    expect(mockCapturedAuthContext?.token).toBe('token-b');
+    expect(mockNavigate).toHaveBeenCalledTimes(afterFreshLogin);
+    expect(tokenHeader).not.toHaveBeenCalledWith('old-completion');
+  });
+
+  it('does not bootstrap authentication after reload of a failed exit', () => {
+    window.history.replaceState({}, '', '/login?logout=unconfirmed');
+    const view = renderProviderLive();
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(view.getByTestId('consumer')).toHaveAttribute(
+      'data-error',
+      'com_auth_logout_unconfirmed',
+    );
   });
 });

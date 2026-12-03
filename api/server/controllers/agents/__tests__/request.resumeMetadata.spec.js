@@ -260,6 +260,8 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  applyFinalAnswerGuard: (...args) =>
+    jest.requireActual('@librechat/api').applyFinalAnswerGuard(...args),
   getTrustedNewConversationId: (...args) =>
     jest.requireActual('@librechat/api').getTrustedNewConversationId(...args),
   buildGenerationStartedResponse: (...args) =>
@@ -7598,6 +7600,35 @@ describe('ResumableAgentController resume metadata', () => {
       const published = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1);
       expect(published).toBeDefined();
       expect(JSON.stringify(published)).toContain(Constants.TOOL_CALL_LIMIT_FINISH_REASON);
+    });
+
+    it('saves and publishes a tool-only answer as incomplete with a visible notice', async () => {
+      await runFirstTurn({
+        responseContent: [
+          { type: 'text', text: 'Checking data' },
+          { type: 'tool_call', tool_call: { id: 'call-1' } },
+          { type: 'think', think: 'private' },
+        ],
+      });
+      const saved = savedResponseRow();
+      expect(saved.unfinished).toBe(true);
+      expect(saved.finish_reason).toBe('missing_final_answer');
+      expect(saved.content[saved.content.length - 1]).toMatchObject({ type: 'text' });
+      const published = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1)[1];
+      expect(published.responseMessage.unfinished).toBe(true);
+      expect(published.responseMessage.finish_reason).toBe('missing_final_answer');
+      expect(published.responseMessage.content).toEqual(saved.content);
+    });
+
+    it('does not mistake a final limitation statement after tools for missing output', async () => {
+      await runFirstTurn({
+        responseContent: [
+          { type: 'tool_call', tool_call: { id: 'call-1' } },
+          { type: 'text', text: 'Source unavailable; no result can be verified.' },
+        ],
+      });
+      expect(savedResponseRow().unfinished).toBe(false);
+      expect(savedResponseRow().finish_reason).toBeUndefined();
     });
 
     it('leaves an ordinary completed turn finished and unstamped', async () => {

@@ -94,8 +94,8 @@ export async function loadEphemeralAgent(
   );
   const mcpServers = new Set<string>(
     await resolveEphemeralMCPServers({
-      selected: ephemeralAgent?.mcp,
-      specServers: modelSpec?.mcpServers,
+      selected: requestAgent?.autoMcp === true ? [] : ephemeralAgent?.mcp,
+      specServers: requestAgent?.autoMcp === true ? [] : modelSpec?.mcpServers,
       userId,
       role: req.user?.role,
       getAccessibleMCPServers: deps.getAccessibleMCPServers,

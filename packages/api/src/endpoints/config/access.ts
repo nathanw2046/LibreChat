@@ -1,10 +1,11 @@
 import axios from 'axios';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { Response } from 'express';
-import type { ServerRequest } from '~/types';
 import type { ModelsServiceDeps } from './service';
-import { getAppConfigOptionsFromUser } from '~/app/service';
+import type { ServerRequest } from '~/types';
 import { resolveServedCustomEndpoints } from '~/endpoints/custom/config';
+import { respondAuthenticationFailure } from '~/auth/failure';
+import { getAppConfigOptionsFromUser } from '~/app/service';
 import { resolveHeaders } from '~/utils';
 
 /** A server-only same-origin metadata bridge for permission-aware gateways. */
@@ -63,8 +64,11 @@ export function createModelAccessController(deps: Pick<ModelsServiceDeps, 'getAp
         checked_at: body.checked_at,
         quota: { status: body.quota?.status === 'not_configured' ? 'not_configured' : 'unknown' },
       });
-    } catch {
-      return res.status(503).json({ error: 'Model metadata unavailable' });
+    } catch (error) {
+      return respondAuthenticationFailure(error, res, {
+        status: 503,
+        body: { error: 'Model metadata unavailable' },
+      });
     }
   };
 }
