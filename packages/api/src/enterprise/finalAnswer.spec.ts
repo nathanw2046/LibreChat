@@ -1,0 +1,76 @@
+import { applyFinalAnswerGuard } from './finalAnswer';
+
+it('marks tool evidence and trailing reasoning incomplete and appends a visible explanation', () => {
+  const content = [
+    { type: 'text', text: '正在查询' },
+    { type: 'tool_call' },
+    { type: 'think', think: 'private' },
+  ];
+  const response = { content, unfinished: false };
+  expect(
+    applyFinalAnswerGuard(response, { interrupted: false, question: '2025年1月完工数量' }),
+  ).toBe(true);
+  expect(response.unfinished).toBe(true);
+  expect(response.content.slice(0, 3)).toEqual(content);
+  expect(response.content[response.content.length - 1]?.text).toContain('未完成');
+  expect(applyFinalAnswerGuard(response, { interrupted: false })).toBe(false);
+});
+it.each([
+  [{ type: 'tool_call' }, { type: 'text', text: 'Confirmed report' }],
+  [
+    { type: 'tool_call' },
+    { type: 'text', text: 'Source is unavailable; result cannot be verified' },
+  ],
+  [{ type: 'tool_call' }, { type: 'image_url' }],
+  [{ type: 'text', text: 'Hello' }],
+])('preserves visible answers and explicit limitations', (...parts) => {
+  const response = { content: parts };
+  expect(applyFinalAnswerGuard(response, { interrupted: false })).toBe(false);
+});
+it('preserves cancellation, step limit, and paused states', () => {
+  const response = { content: [{ type: 'think' }] };
+  expect(applyFinalAnswerGuard(response, { interrupted: true })).toBe(false);
+  expect(response).toEqual({ content: [{ type: 'think' }] });
+  expect(applyFinalAnswerGuard({ ...response, unfinished: true }, { interrupted: false })).toBe(
+    false,
+  );
+});
+it('handles null content slots and reasoning-only output without disclosing it in the notice', () => {
+  const response = { content: [null, { type: 'think', think: 'private' }] };
+  expect(applyFinalAnswerGuard(response, { interrupted: false })).toBe(true);
+  expect(response.content[response.content.length - 1]).toMatchObject({ type: 'text' });
+  expect(JSON.stringify(response.content[response.content.length - 1])).not.toContain('private');
+});
+
+it('keeps a real upstream finish reason when one was retained', () => {
+  const response = { content: [{ type: 'think' }], finish_reason: 'length' };
+  expect(applyFinalAnswerGuard(response, { interrupted: false })).toBe(true);
+  expect(response.finish_reason).toBe('length');
+});
+
+describe('MT attachment and quota errors', () => {
+  it.each([
+    [422, '图片附件编码无效', '附件'],
+    [429, '模型额度不足', '额度'],
+  ])('renders the MT rejection without a statistical fallback (%s)', (status, message, word) => {
+    const response = {
+      content: [
+        {
+          type: 'error',
+          error:
+            'Upstream\\n' +
+            JSON.stringify({
+              type: 'upstream_model_error',
+              status,
+              message,
+            }),
+        },
+      ],
+    } as Parameters<typeof applyFinalAnswerGuard>[0];
+    expect(applyFinalAnswerGuard(response, { interrupted: false, question: '读一下附件' })).toBe(
+      true,
+    );
+    expect(response?.content?.at(-1)?.text).toContain(word);
+    expect(response?.content?.at(-1)?.text).not.toContain('统计口径');
+  });
+});

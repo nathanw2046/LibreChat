@@ -8,6 +8,7 @@ const {
   isEphemeralAgentId,
 } = require('librechat-data-provider');
 const {
+  applyFinalAnswerGuard,
   persistedReasoningOverrideFields,
   getViolationInfo,
   applyForcedTemporaryRequest,
@@ -2243,6 +2244,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
      *  honest `unfinished` outcome rather than an error: the partial turn is real
      *  work and the user is offered a way to carry on. */
     let stepLimitReached = false;
+    let missingFinalAnswer = false;
     /** A pause-row write failure is terminalized through the exact action/epoch
      * barrier. Once that path starts, neither generic background error handler
      * may call completeJob: the pause may already have been replaced by a newer
@@ -2264,7 +2266,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
      * response write. A lost claim returns false, and BaseClient skips that
      * stale `unfinished:false` write entirely. The fallback invocation below
      * supports test/custom clients that do not derive from BaseClient. */
-    const claimBeforeResponsePersistence = async () => {
+    const claimBeforeResponsePersistence = async (responseMessage) => {
       if (terminalPersistenceChecked) {
         return terminalClaim != null;
       }
@@ -2289,6 +2291,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         jobCreatedAt,
         { persistencePending: true },
       );
+      missingFinalAnswer ||= applyFinalAnswerGuard(responseMessage, {
+        interrupted:
+          terminalWasAborted || preemptIncomplete || stepLimitReached || terminalClaim == null,
+        question: req.body.text,
+      });
       return terminalClaim != null;
     };
     const disposeBackgroundClient = () => {
@@ -3003,7 +3010,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         // BaseClient invokes this before starting its response write. Custom
         // clients/tests may return a database promise directly, so keep the
         // controller-side fallback before awaiting that promise.
-        await claimBeforeResponsePersistence();
+        await claimBeforeResponsePersistence(response);
 
         const endpoint = endpointOption.endpoint;
         response.endpoint = endpoint;
@@ -3128,7 +3135,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         /** BaseClient can add the id to savedMessageIds even when its model-layer
          * save resolved falsy. Re-save the terminal row idempotently and require
          * the returned durable row before publishing the normal FINAL. */
-        const responseIsUnfinished = terminalWasAborted || preemptIncomplete || stepLimitReached;
+        const responseIsUnfinished =
+          terminalWasAborted || preemptIncomplete || stepLimitReached || missingFinalAnswer;
         const savedResponseMessage = await saveMessage(
           reqCtx,
           {
