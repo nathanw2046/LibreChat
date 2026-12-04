@@ -4920,6 +4920,29 @@ export const configSchema = z.object({
                 ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
           );
         }, 'Use HTTPS or a loopback HTTP endpoint without credentials'),
+      autoMcp: z
+        .object({
+          model: z.string().min(1).max(160).default('deepseek'),
+          timeoutMs: z.number().int().min(100).max(30000).default(5000),
+          maxServers: z.number().int().min(1).max(10).default(2),
+          maxTools: z.number().int().min(1).max(100).default(12),
+          maxCalls: z.number().int().min(1).max(100).default(12),
+          durationMs: z.number().int().min(1000).max(300000).default(90000),
+          maxSchemaBytes: z.number().int().min(1024).max(131072).default(32000),
+          cards: z
+            .record(
+              z.string().min(1),
+              z.object({
+                description: z.string().min(1).max(1000),
+                revision: z.string().min(1).max(160),
+                readOnly: z.literal(true),
+                // Exact reviewed names and SHA-256 of each canonical tool input schema.
+                tools: z.record(z.string().min(1).max(200), z.string().regex(/^[a-f0-9]{64}$/)),
+              }),
+            )
+            .refine((cards) => Object.keys(cards).length <= 2000),
+        })
+        .optional(),
       timeoutMs: z.number().int().min(100).max(30000).default(3000),
       mcpServers: z.record(z.string(), z.string().min(1)).default({}),
       skills: z.record(z.string().regex(/^[a-f0-9]{24}$/), z.string().min(1)).default({}),
@@ -5926,6 +5949,7 @@ export enum ErrorTypes {
   /**
    * Required CodeAPI resources could not be restored before model invocation.
    */
+  AUTO_MCP_UNAVAILABLE = 'auto_mcp_unavailable',
   RESOURCE_RECOVERY_REQUIRED = 'resource_recovery_required',
   /**
    * Agent selected a stateful Code API workspace scope disabled by the deployment.

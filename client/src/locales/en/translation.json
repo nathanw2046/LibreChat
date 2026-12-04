@@ -1,4 +1,7 @@
 {
+  "com_error_auto_mcp": "Automatic MCP selection could not complete. Retry or turn it off and select MCPs manually.",
+  "com_ui_auto_mcp": "Automatically select MCP",
+  "com_ui_auto_mcp_description": "Select authorized MCPs for this question. Turn off to select servers manually.",
   "com_ui_agent_actions": "Agent actions",
   "com_ui_chat_target_failed": "Unable to load this chat’s model or agent.",
   "com_ui_remove": "Remove",

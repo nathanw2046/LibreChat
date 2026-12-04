@@ -25,3 +25,12 @@ jobs:
       - name: Employee attachments
         working-directory: api
         run: ../node_modules/.bin/jest --runInBand --runTestsByPath server/services/Files/employeeAttachments.spec.js
+      - name: Automatic MCP composer and user preference
+        working-directory: client
+        run: ../node_modules/.bin/jest --runInBand --runTestsByPath src/hooks/Input/__tests__/useAutoMcp.spec.tsx src/hooks/Input/__tests__/usePaletteEntries.spec.tsx
+      - name: Automatic MCP grants, execution and result checks
+        working-directory: packages/api
+        run: ../../node_modules/.bin/jest --runInBand --runTestsByPath src/agents/__tests__/initialize.test.ts src/agents/load.spec.ts src/enterprise/access.spec.ts src/enterprise/automatic.access.spec.ts src/enterprise/automatic.spec.ts
+      - name: Automatic MCP configuration
+        working-directory: packages/data-provider
+        run: ../../node_modules/.bin/jest --runInBand --runTestsByPath src/autoMcp.spec.ts

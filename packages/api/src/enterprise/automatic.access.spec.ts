@@ -1,0 +1,105 @@
+import type { IUser } from '@librechat/data-schemas';
+import { createEnterpriseAccess } from './access';
+import { schemaHash } from './automatic';
+
+const user = {
+  id: 'alice',
+  provider: 'openid',
+  openidTokens: { access_token: 'signed' },
+} as Partial<IUser>;
+const config = {
+  url: 'https://mt.example/api/v1/integrations/librechat/me/capabilities',
+  mcpServers: { sales: 'resource-sales' },
+  autoMcp: {
+    model: 'deepseek',
+    timeoutMs: 1000,
+    maxServers: 2,
+    maxTools: 12,
+    maxCalls: 1,
+    durationMs: 90000,
+    maxSchemaBytes: 32000,
+    cards: {
+      sales: {
+        description: 'Sales',
+        revision: '1',
+        readOnly: true as const,
+        tools: { query_mcp_sales: schemaHash({}) },
+      },
+    },
+  },
+};
+function setup() {
+  let granted = true;
+  const request = jest.fn(async (url: string, options: RequestInit) => {
+    expect(new Headers(options.headers).get('Authorization')).toBe('Bearer signed');
+    if (url.endsWith('/v1/chat/completions'))
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: '{"servers":["sales"]}' } }] }),
+      );
+    return new Response(JSON.stringify({ resource_ids: granted ? ['resource-sales'] : [] }));
+  });
+  const access = createEnterpriseAccess(request);
+  access.configure(config);
+  const run = (work: () => Promise<void>) =>
+    new Promise<void>((resolve, reject) =>
+      access.run(user, () => {
+        work().then(resolve, reject);
+      }),
+    );
+  return {
+    access,
+    run,
+    request,
+    revoke: () => {
+      granted = false;
+    },
+  };
+}
+it('rechecks execution after cached catalog authorization and blocks revoked results', async () => {
+  const { access, run, revoke } = setup();
+  await run(async () => {
+    await access.automatic('Sales', async () => ['sales']);
+    await access.assertTool('query_mcp_sales');
+    revoke();
+    await expect(access.assertResult('query_mcp_sales')).rejects.toMatchObject({ status: 403 });
+    await expect(access.assertTool('query_mcp_sales')).rejects.toMatchObject({ status: 403 });
+  });
+});
+it('rejects unauthorized injected tools and reserves budget atomically under concurrency', async () => {
+  const { access, run } = setup();
+  await run(async () => {
+    await access.automatic('Sales', async () => ['sales']);
+    await expect(access.assertTool('write_mcp_sales')).rejects.toMatchObject({ status: 403 });
+    const results = await Promise.allSettled([
+      access.assertTool('query_mcp_sales'),
+      access.assertTool('query_mcp_sales'),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  });
+});
+it('manual calls do not reuse the request catalog decision', async () => {
+  const { access, run, revoke } = setup();
+  await run(async () => {
+    expect(await access.allows('mcp', 'sales')).toBe(true);
+    revoke();
+    await expect(access.assertTool('query_mcp_sales')).rejects.toMatchObject({ status: 403 });
+  });
+});
+it('missing authenticated scope cannot start automatic selection', async () => {
+  await expect(setup().access.automatic('Sales', async () => ['sales'])).rejects.toThrow();
+});
+
+it('invalidates an in-flight plan after a reviewed publication changes', async () => {
+  const { access, run } = setup();
+  await run(async () => {
+    await access.automatic('Sales', async () => ['sales']);
+    access.configure({
+      ...config,
+      autoMcp: {
+        ...config.autoMcp,
+        cards: { sales: { ...config.autoMcp.cards.sales, revision: '2' } },
+      },
+    });
+    await expect(access.assertTool('query_mcp_sales')).rejects.toMatchObject({ status: 403 });
+  });
+});

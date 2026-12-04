@@ -8,7 +8,9 @@ import {
   EToolResources,
   canToolResourceConsume,
   paramEndpoints,
+  PermissionTypes,
   isAgentsEndpoint,
+  isEphemeralAgentId,
   AgentCapabilities,
   resolveAllowedStatefulCodeEnvironments,
   hasActivePiiFields,
@@ -68,6 +70,7 @@ import type { TextContentFragment } from '../protection/types';
 import type { CheckAccessParams } from '../middleware/access';
 import type { GetProjectFiles } from '../projects/resources';
 import type { CodeContextEntry } from '~/files/code/priming';
+import type { AutomaticPlan } from '~/enterprise/automatic';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { CodeExecutionContext } from './execution';
 import type { AgentExecutionContext } from './runtime';
@@ -127,7 +130,9 @@ import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from 
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
+import { resolveToolRoleGrants, checkToolRolePermission } from '~/tools/rolePermissions';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
+import { AutomaticMCPError, assertAutomaticDefinitions } from '~/enterprise/automatic';
 import { narrowScheduledMCPTools } from '~/schedules/authorization/execution';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -139,7 +144,6 @@ import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { getGoogleInputTokenLimit } from '~/endpoints/google/llm';
 import { ContentFilterError } from '../middleware/contentFilter';
-import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
@@ -150,6 +154,7 @@ import { resolveAgentCodeExecution } from '~/code/agent';
 import { hasActiveFileFieldPolicy } from '~/protection';
 import { applyBackgroundToolCalls } from './background';
 import { admitCurrentFileBudget } from './files/budget';
+import { enterpriseAccess } from '~/enterprise/access';
 import { allowsFileResource } from '~/files/consumers';
 import { applyDeferredToolLoading } from './deferral';
 import { applyTurnDelivery } from './files/delivery';
@@ -1574,7 +1579,21 @@ export async function initializeAgent(
 
   const effectiveToolNames =
     extraAllowedToolNames.length > 0 ? [...baseToolNames, ...extraAllowedToolNames] : baseToolNames;
-  const requestedToolNames = effectiveToolNames;
+  // Skill guidance cannot add a different MCP in manual mode.
+  const manualServers = new Set(
+    baseToolNames
+      .filter((name) => name.includes(Constants.mcp_delimiter))
+      .map((name) => name.slice(name.indexOf(Constants.mcp_delimiter))),
+  );
+  let requestedToolNames =
+    isInitialAgent && isEphemeralAgentId(agent.id)
+      ? effectiveToolNames.filter(
+          (name) =>
+            !name.includes(Constants.mcp_delimiter) ||
+            manualServers.has(name.slice(name.indexOf(Constants.mcp_delimiter))),
+        )
+      : effectiveToolNames;
+  let automaticPlan: AutomaticPlan | undefined;
   const provider = agent.provider;
   agent.endpoint = provider;
 
@@ -1614,6 +1633,47 @@ export async function initializeAgent(
     inferenceParameters: inference.customParameters,
     db,
   });
+
+  if (
+    isInitialAgent &&
+    isEphemeralAgentId(agent.id) &&
+    runtime.requestBody.ephemeralAgent?.autoMcp === true
+  ) {
+    const spec = appConfig?.modelSpecs?.list?.find((item) => item.name === endpointOption?.spec);
+    if (
+      !user?.id ||
+      !db.getAccessibleMcpServerNames ||
+      spec?.hideBadgeRow ||
+      spec?.showInMenu === false
+    )
+      throw new AutomaticMCPError();
+    automaticPlan = await enterpriseAccess.automatic(
+      runtime.requestBody.text ?? '',
+      async () => {
+        if (
+          !db.getRoleByName ||
+          !(await checkToolRolePermission({
+            user,
+            permissionType: PermissionTypes.MCP_SERVERS,
+            getRoleByName: db.getRoleByName,
+            context: 'automaticMCP',
+          }))
+        )
+          return [];
+        return db.getAccessibleMcpServerNames!(user.id, user.role);
+      },
+      params.signal,
+    );
+    const availability =
+      automaticPlan.status === 'no_eligible_resources'
+        ? 'Automatic MCP is enabled, but this account has no currently authorized AND reviewed automatic MCP sources. For a request requiring internal data, explicitly explain that the automatic source set is empty; suggest turning automatic mode off to inspect manually available MCPs or asking an administrator to review the automatic catalog. Do not claim that the whole system has no MCPs or that no sales system exists.'
+        : 'Only use the tools supplied for this turn. If no suitable source was selected, ask for the missing business context or explain that no matching automatic source was selected.';
+    agent.instructions = `${agent.instructions ?? ''}\nAutomatic MCP mode: ${availability} Never claim a tool was called unless its actual result is available.`;
+    requestedToolNames = [
+      ...effectiveToolNames.filter((name) => !name.includes(Constants.mcp_delimiter)),
+      ...automaticPlan.tools.keys(),
+    ];
+  }
 
   const llmConfig = options.llmConfig as Record<string, unknown>;
   const webSearchDenied =
@@ -2378,6 +2438,15 @@ export async function initializeAgent(
   let toolDefinitions = loadedToolDefinitions;
   let toolRegistry = loadedToolRegistry;
   let hasDeferredTools = loadedHasDeferredTools;
+  if (automaticPlan) {
+    assertAutomaticDefinitions(automaticPlan, toolDefinitions ?? []);
+    logger.info('[automaticMCP] Selected reviewed tools', {
+      userId: user?.id,
+      conversationId,
+      messageId: runtime.requestBody.messageId,
+      tools: [...automaticPlan.tools.keys()],
+    });
+  }
 
   /**
    * Tolerant filter: anything `loadTools` couldn't resolve (capability

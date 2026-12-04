@@ -3,7 +3,7 @@ import { useStore } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { launchedConversationFamily } from '@librechat/chat/react';
-import { QueryKeys, isForcedTemporaryRetention } from 'librechat-data-provider';
+import { Constants, QueryKeys, isForcedTemporaryRetention } from 'librechat-data-provider';
 import type { ChatTurnsParams, TurnServices } from '@librechat/chat/react';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import {
@@ -15,6 +15,7 @@ import {
   isTemporaryConversation,
 } from '~/utils';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
+import { autoMcpConversation, autoMcpPreference } from '~/store/autoMcp';
 import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
 import useCodeApprovalMode from '~/hooks/Agents/useCodeApprovalMode';
 import useSetFilesToDelete from '~/hooks/Files/useSetFilesToDelete';
@@ -82,8 +83,20 @@ export default function useTurnServices({
    *  write. */
   useEffect(() => {
     const launched = launchedConversationFamily(index);
-    return store.sub(launched, () => bindComposerLaunch(store.get(launched), index));
-  }, [store, index]);
+    return store.sub(launched, () => {
+      const target = store.get(launched);
+      const id = auth.user?.id;
+      if (id && target && 'conversationId' in target && typeof target.conversationId === 'string') {
+        const source = autoMcpConversation(
+          `${id}:${conversation?.conversationId ?? Constants.NEW_CONVO}`,
+        );
+        const next = autoMcpConversation(`${id}:${target.conversationId}`);
+        if (store.get(next) === null)
+          store.set(next, (store.get(source) ?? store.get(autoMcpPreference(id))) === true);
+      }
+      bindComposerLaunch(target, index);
+    });
+  }, [store, index, auth.user?.id, conversation?.conversationId]);
 
   return {
     logger,
