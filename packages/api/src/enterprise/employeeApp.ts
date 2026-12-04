@@ -2,6 +2,8 @@ import type { Request, Response } from 'express';
 import { enterpriseAccess, EnterpriseAccessError } from './access';
 
 type Operation =
+  | 'conversations'
+  | 'memory'
   | 'me'
   | 'employees'
   | 'messages'
@@ -13,6 +15,50 @@ type Operation =
   | 'plans'
   | 'manage';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function upstreamBody(operation: Operation, req: Request, res: Response) {
+  const body = req.body;
+  switch (operation) {
+    case 'memory':
+      return {
+        content: body.content,
+        revision: body.revision,
+        original_entry: body.original_entry,
+      };
+    case 'conversations':
+      return {
+        request_id: body.request_id,
+        id: body.id,
+        title: body.title,
+        archived: body.archived,
+      };
+    case 'watch':
+      return {
+        active: body.active,
+        expected_id: body.expected_id,
+        revision: body.revision,
+        conversation_id: body.conversation_id,
+      };
+    case 'schedule-confirm':
+      return {
+        conversation_id: body.conversation_id,
+        token: body.token,
+        cancel: body.cancel === true,
+      };
+    case 'manage':
+      return { action: body.action, revision: body.revision };
+    case 'read':
+      return {};
+    default:
+      return {
+        conversation_id: body.conversation_id,
+        ...(operation === 'messages' ? { report_id: body.report_id } : {}),
+        text: body.text,
+        request_id: body.request_id,
+        ...res.locals?.employeeAttachments,
+      };
+  }
+}
 
 /** Proxy only the allowlisted employee operations, in the authenticated request scope. */
 export function employeeAppHandler(
@@ -27,9 +73,16 @@ export function employeeAppHandler(
       }
       const id = req.params.id;
       if (
-        ['messages', 'watch', 'read', 'manage', 'schedule-draft', 'schedule-confirm'].includes(
-          operation,
-        ) &&
+        [
+          'memory',
+          'conversations',
+          'messages',
+          'watch',
+          'read',
+          'manage',
+          'schedule-draft',
+          'schedule-confirm',
+        ].includes(operation) &&
         (typeof id !== 'string' || !uuid.test(id))
       ) {
         return res.sendStatus(404);
@@ -39,16 +92,35 @@ export function employeeAppHandler(
           ? 'plans/' + id + '/manage'
           : operation === 'read'
             ? 'inbox/' + id + '/read'
-            : ['watch', 'messages', 'schedule-draft', 'schedule-confirm'].includes(operation)
+            : [
+                  'conversations',
+                  'memory',
+                  'watch',
+                  'messages',
+                  'schedule-draft',
+                  'schedule-confirm',
+                ].includes(operation)
               ? 'employees/' + id + '/' + operation
               : operation;
       const url = new URL('/api/v1/lc-apps/' + path, context.origin);
-      if (['employees', 'inbox', 'plans'].includes(operation)) {
+      if (['employees', 'conversations', 'inbox', 'plans'].includes(operation)) {
         for (const param of ['q', 'offset', 'limit']) {
-          const value = req.query[param];
+          const value = req.query?.[param];
           if (typeof value === 'string') url.searchParams.set(param, value);
         }
       }
+      if (operation === 'messages' || operation === 'watch') {
+        for (const key of operation === 'messages'
+          ? ['conversation_id', 'before']
+          : ['conversation_id']) {
+          const value = req.query?.[key];
+          if (value === undefined) continue;
+          if (typeof value !== 'string' || !uuid.test(value)) return res.sendStatus(400);
+          url.searchParams.set(key, value);
+        }
+      }
+      if (operation === 'conversations' && req.query?.archived === 'true')
+        url.searchParams.set('archived', 'true');
       if (operation === 'plans' && req.query.employee_id !== undefined) {
         const employee = req.query.employee_id;
         if (typeof employee !== 'string' || !uuid.test(employee)) return res.sendStatus(400);
@@ -58,26 +130,7 @@ export function employeeAppHandler(
         method: req.method,
         redirect: 'error',
         headers: { Authorization: 'Bearer ' + context.token, 'Content-Type': 'application/json' },
-        body:
-          req.method === 'POST'
-            ? operation === 'watch'
-              ? JSON.stringify({
-                  active: req.body.active,
-                  expected_id: req.body.expected_id,
-                  revision: req.body.revision,
-                })
-              : operation === 'schedule-confirm'
-                ? JSON.stringify({ token: req.body.token, cancel: req.body.cancel === true })
-                : operation === 'manage'
-                  ? JSON.stringify({ action: req.body.action, revision: req.body.revision })
-                  : operation === 'read'
-                    ? '{}'
-                    : JSON.stringify({
-                        text: req.body.text,
-                        request_id: req.body.request_id,
-                        ...res.locals?.employeeAttachments,
-                      })
-            : undefined,
+        body: req.method === 'POST' ? JSON.stringify(upstreamBody(operation, req, res)) : undefined,
         signal: AbortSignal.timeout(req.method === 'POST' ? 195000 : 15000),
       });
       if (!upstream.ok)

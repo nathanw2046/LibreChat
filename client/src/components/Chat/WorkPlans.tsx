@@ -2,12 +2,16 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiBaseUrl, request } from 'librechat-data-provider';
 import { Button } from '@librechat/client';
+import { Link } from 'react-router-dom';
+import { employeeChatPath } from '~/hooks/useEmployeeApp';
 
 type Lifecycle = 'running' | 'paused' | 'ended';
 type Action = 'pause' | 'resume' | 'end';
 type Plan = {
   id: string;
   employee_id: string;
+  conversation_id?: string | null;
+  origin_available?: boolean;
   employee: string;
   name: string;
   frequency: string;
@@ -88,7 +92,7 @@ export default function WorkPlans({ viewer, employeeId }: { viewer: string; empl
         >
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="font-semibold">{plan.name}</h2>
-            <span>{status[plan.lifecycle]}</span>
+            <span>{plan.status === 'provisioning' ? '等待调度验证' : status[plan.lifecycle]}</span>
           </div>
           <p>{employeeId ? plan.frequency : plan.employee + ' · ' + plan.frequency}</p>
           {plan.kind === 'query' && (
@@ -103,24 +107,44 @@ export default function WorkPlans({ viewer, employeeId }: { viewer: string; empl
           <p className="text-text-secondary text-sm">
             最近检查：{plan.checked_at ? new Date(plan.checked_at).toLocaleString() : '尚未检查'}
           </p>
+          {plan.status === 'unknown' && (
+            <p>本轮缺少新鲜、完整的观测，未判断为恢复，也未发送报告。</p>
+          )}
+          {plan.status === 'provisioning' && <p>请回原确认卡重试，或在此结束。</p>}
+          {plan.employee_id && plan.origin_available !== false && (
+            <Link
+              className="text-text-secondary text-sm underline"
+              to={
+                employeeChatPath(plan.employee_id) +
+                (plan.conversation_id ? '?chat=' + plan.conversation_id : '')
+              }
+            >
+              打开委派会话
+            </Link>
+          )}
+          {plan.status === 'observed' && <p>已取得新观测，尚未达到通知条件。</p>}
+          {plan.status === 'matched' && <p>已达到通知条件。</p>}
+          {plan.status === 'unchanged' && <p>本轮没有新的观测时间，继续等待更新。</p>}
           {plan.status === 'access_denied' && <p>查询授权已变化，此轮未生成报告。</p>}
           {plan.status === 'source_error' && <p>此轮业务查询未完成，请检查数据源或模型额度。</p>}
           {plan.lifecycle !== 'ended' && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
               {ending !== plan.id ? (
                 <>
-                  <Button
-                    variant="outline"
-                    disabled={manage.isLoading}
-                    onClick={() =>
-                      manage.mutate({
-                        plan,
-                        action: plan.lifecycle === 'running' ? 'pause' : 'resume',
-                      })
-                    }
-                  >
-                    {plan.lifecycle === 'running' ? '暂停' : '恢复'}
-                  </Button>
+                  {plan.status !== 'provisioning' && (
+                    <Button
+                      variant="outline"
+                      disabled={manage.isLoading}
+                      onClick={() =>
+                        manage.mutate({
+                          plan,
+                          action: plan.lifecycle === 'running' ? 'pause' : 'resume',
+                        })
+                      }
+                    >
+                      {plan.lifecycle === 'running' ? '暂停' : '恢复'}
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     disabled={manage.isLoading}

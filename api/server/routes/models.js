@@ -5,12 +5,25 @@ const { configMiddleware, requireJwtAuth } = require('~/server/middleware/');
 const { employeeAppHandler } = require('@librechat/api');
 const { resolveEmployeeAttachments } = require('~/server/services/Files/employeeAttachments');
 const router = express.Router();
+for (const resource of ['conversations', 'memory']) {
+  const path = '/lc-apps/employees/:id/' + resource;
+  router.get(path, requireJwtAuth, employeeAppHandler(resource));
+  router.post(path, requireJwtAuth, employeeAppHandler(resource));
+}
 router.get('/lc-apps/plans', requireJwtAuth, employeeAppHandler('plans'));
 router.post('/lc-apps/plans/:id/manage', requireJwtAuth, employeeAppHandler('manage'));
 router.get('/lc-apps/inbox', requireJwtAuth, employeeAppHandler('inbox'));
 router.post('/lc-apps/inbox/:id/read', requireJwtAuth, employeeAppHandler('read'));
-router.post('/lc-apps/employees/:id/schedule-draft', requireJwtAuth, employeeAppHandler('schedule-draft'));
-router.post('/lc-apps/employees/:id/schedule-confirm', requireJwtAuth, employeeAppHandler('schedule-confirm'));
+router.post(
+  '/lc-apps/employees/:id/schedule-draft',
+  requireJwtAuth,
+  employeeAppHandler('schedule-draft'),
+);
+router.post(
+  '/lc-apps/employees/:id/schedule-confirm',
+  requireJwtAuth,
+  employeeAppHandler('schedule-confirm'),
+);
 router.get('/lc-apps/employees/:id/watch', requireJwtAuth, employeeAppHandler('watch'));
 router.post('/lc-apps/employees/:id/watch', requireJwtAuth, employeeAppHandler('watch'));
 router.get('/lc-apps/me', requireJwtAuth, employeeAppHandler('me'));

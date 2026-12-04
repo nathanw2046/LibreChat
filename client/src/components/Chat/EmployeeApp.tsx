@@ -12,10 +12,12 @@ import {
 import { chatDirectionAtom } from '~/store/chatDirection';
 import useComposerBindings from '~/hooks/Input/useComposerBindings';
 import store from '~/store';
+import EmployeeMemoryDialog from './EmployeeMemoryDialog';
+import WorkPlans from './WorkPlans';
 import { WatchCard } from './WorkInbox';
 import ChatHeaderBar from './ChatHeaderBar';
-import { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   request,
@@ -57,16 +59,42 @@ const label = (employee: AppEmployee) => employee.name + '(' + employee.username
 export default function EmployeeApp() {
   const t = useLocalize();
   const { employeeId } = useParams();
+  const [params] = useSearchParams();
+  const thread = params.get('chat') || undefined;
   const mobile = useDrawerViewport();
   const { viewer, available, discovery } = useEmployeeApp();
+  const drafts = useMemo(() => new Map<string, string>(), [viewer, available]);
   const client = useQueryClient();
   useEffect(() => {
     if (viewer && available) client.setQueryData(lastEmployeeKey(viewer), employeeId ?? null);
   }, [client, employeeId, viewer, available]);
   if (available && employeeId) {
     return (
-      <div className="bg-surface-canvas @container relative flex h-full min-w-0 flex-col overflow-hidden">
-        <EmployeeMessages key={viewer + employeeId} viewer={viewer} employeeId={employeeId} />
+      <div className="employee-chat-workspace bg-surface-canvas @container relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
+        {params.has('memory') && (
+          <EmployeeMemoryDialog
+            key={'memory:' + viewer + employeeId}
+            viewer={viewer}
+            employeeId={employeeId}
+          />
+        )}
+        {params.get('view') === 'plans' ? (
+          <main className="min-h-0 overflow-y-auto p-5">
+            <header className="mb-5 flex items-center gap-3">
+              {mobile && <OpenSidebar />}
+              <h1 className="text-xl font-semibold">定时任务</h1>
+            </header>
+            <WorkPlans key={viewer + employeeId} viewer={viewer} employeeId={employeeId} />
+          </main>
+        ) : (
+          <EmployeeMessages
+            key={viewer + employeeId + (thread ?? '') + (params.get('source') ?? '')}
+            thread={thread}
+            drafts={drafts}
+            viewer={viewer}
+            employeeId={employeeId}
+          />
+        )}
       </div>
     );
   }
@@ -93,19 +121,69 @@ export default function EmployeeApp() {
   );
 }
 
-function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: string }) {
+function EmployeeMessages({
+  viewer,
+  employeeId,
+  thread,
+  drafts,
+}: {
+  viewer: string;
+  employeeId: string;
+  thread?: string;
+  drafts: Map<string, string>;
+}) {
   const t = useLocalize();
   const client = useQueryClient();
-  const historyKey = [QueryKeys.employeeMessages, viewer, employeeId];
-  const history = useQuery(historyKey, () => employeeAppService.history(employeeId), {
-    retry: false,
-    cacheTime: 0,
-    refetchInterval: (data) => (data?.items.at(-1)?.status === 'pending' ? 2500 : false),
-  });
+  const [params, setParams] = useSearchParams();
+  const source = params.get('source');
+  const reportId = params.get('report');
+  const clearReport = () => {
+    const next = new URLSearchParams(params);
+    next.delete('report');
+    setParams(next, { replace: true });
+  };
+  const [before, setBefore] = useState<string>();
+  const historyKey = [
+    QueryKeys.employeeMessages,
+    viewer,
+    employeeId,
+    ...(thread ? [thread] : []),
+    ...(source ? ['source', source] : []),
+    ...(before ? ['before', before] : []),
+  ];
+  const history = useQuery(
+    historyKey,
+    async ({ signal }) => {
+      let page = before
+        ? await employeeAppService.history(employeeId, thread, before)
+        : thread
+          ? await employeeAppService.history(employeeId, thread)
+          : await employeeAppService.history(employeeId);
+      const visited = new Set<string>();
+      while (
+        source &&
+        !signal?.aborted &&
+        !page.items.some((turn) => turn.id === source) &&
+        page.has_more &&
+        page.next_before &&
+        !visited.has(page.next_before)
+      ) {
+        visited.add(page.next_before);
+        page = await employeeAppService.history(employeeId, thread, page.next_before);
+      }
+      return page;
+    },
+    {
+      retry: false,
+      cacheTime: 0,
+      refetchInterval: (data) => (data?.items.at(-1)?.status === 'pending' ? 2500 : false),
+    },
+  );
+  const readOnly = Boolean(source || before || history.data?.conversation?.archived);
   const mutation = useMutation({
     mutationKey: [MutationKeys.sendEmployeeMessage, viewer, employeeId],
     mutationFn: (body: Parameters<typeof employeeAppService.send>[1]) =>
-      employeeAppService.send(employeeId, body),
+      employeeAppService.send(employeeId, thread ? { ...body, conversation_id: thread } : body),
     onSettled: () => client.invalidateQueries(historyKey),
   });
   const mobile = useDrawerViewport();
@@ -137,20 +215,29 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
     setError('');
     try {
       const saved: { turn: DialogueTurn } = await request.post(scheduleUrl + 'confirm', {
+        ...(thread ? { conversation_id: thread } : {}),
         token: proposal.token,
         ...(cancel ? { cancel: true } : {}),
       });
       remember(saved.turn);
       void client.invalidateQueries(['employeeWorkPlans', viewer]);
     } catch {
-      setError('计划操作未完成。请刷新后重试；确认已过期时，可在对话中重新说明。');
+      void client.invalidateQueries(historyKey);
+      void client.invalidateQueries(['employeeWorkPlans', viewer]);
+      setError('计划操作未完成。请查看确认卡的最新状态，再重试或取消。');
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
   }
   const [confirming, setConfirming] = useState(false);
-  const [draft, setDraft] = useState('');
+  const draftKey = employeeId + '/' + (thread ?? 'history');
+  const [draft, setDraftValue] = useState(() => drafts.get(draftKey) ?? '');
+  function setDraft(text: string) {
+    if (text) drafts.set(draftKey, text);
+    else drafts.delete(draftKey);
+    setDraftValue(text);
+  }
   const [error, setError] = useState('');
   const [attachment, setAttachment] = useState<{ id: string; name: string } | null>(null);
   const upload = useRef<HTMLInputElement>(null);
@@ -197,11 +284,16 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
   const scroll = useRef<HTMLDivElement>(null);
   const last = history.data?.items.at(-1) as DialogueTurn | undefined;
   useEffect(() => {
+    if (source) {
+      document.getElementById('employee-source-' + source)?.scrollIntoView?.({ block: 'center' });
+      return;
+    }
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [last?.id, last?.status, last?.answer, outgoing, confirming]);
+  }, [source, last?.id, last?.status, last?.answer, outgoing, confirming]);
   async function send() {
-    if (inFlight.current || uploadLock.current || !draft.trim()) return;
+    if (readOnly || inFlight.current || uploadLock.current || !draft.trim()) return;
     if (
+      !reportId &&
       !attachment &&
       /^(?:请)?(?:帮我)?每(?:个)?小时(?:跟进|查看|检查|跟踪)(?:一下)?生产(?:的)?进度[，,、。\s]*(?:有变化(?:再|就)?(?:汇报|通知)(?:我)?)?[。！!]?$/u.test(
         draft.trim(),
@@ -219,8 +311,9 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
       token.current ||= crypto.randomUUID();
       setOutgoing(draft.trim());
       setDraft('');
-      if (!attachment) {
+      if (!attachment && !reportId) {
         const parsed: Proposal = await request.post(scheduleUrl + 'draft', {
+          ...(thread ? { conversation_id: thread } : {}),
           text: draft.trim(),
           request_id: token.current,
         });
@@ -235,25 +328,29 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
         .reverse()
         .flatMap((turn) => (turn.status === 'done' && turn.attachment ? [turn.attachment.id] : []));
       const result = await mutation.mutateAsync({
+        ...(reportId ? { report_id: reportId } : {}),
         text: draft.trim(),
         request_id: token.current,
         ...(attachment ? { file_id: attachment.id } : {}),
         ...(historyFiles.length ? { history_file_ids: historyFiles } : {}),
       });
       if (result.status === 'done') {
-        setDraft('');
         setAttachment(null);
         token.current = '';
       } else {
         setError(t(result.status === 'pending' ? 'com_ui_loading' : 'com_mt_employee_send_failed'));
-        setDraft(draft);
+        if (!drafts.has(draftKey)) setDraft(draft);
         if (result.status !== 'pending') token.current = '';
       }
     } catch (cause) {
-      setDraft(draft);
+      if (!drafts.has(draftKey)) setDraft(draft);
       const response = (cause as { response?: { status?: number; data?: { error?: string } } })
         ?.response;
-      setError(response?.data?.error || t('com_mt_employee_send_failed'));
+      setError(
+        reportId && response?.status === 404
+          ? '这份工作报告暂时无法访问，请从收件箱重新打开或取消引用。'
+          : response?.data?.error || t('com_mt_employee_send_failed'),
+      );
       if (response && response.status !== 409) token.current = '';
     } finally {
       inFlight.current = false;
@@ -263,7 +360,7 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
     }
   }
   const title = history.isSuccess ? label(history.data.employee) : t('com_mt_employee_app');
-  const empty = history.isSuccess && !last && !busy && !confirming;
+  const empty = history.isSuccess && !source && !last && !busy && !confirming;
   return (
     <ChatPane
       heading={title}
@@ -279,7 +376,9 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
               <ArrowLeft className="h-5 w-5" />
             </Link>
           </Button>
-          <span className="min-w-0 flex-1 truncate">{title}</span>
+          <span className="min-w-0 flex-1 truncate">
+            {history.data?.conversation?.title ?? title}
+          </span>
           <Button
             size="icon"
             variant="nav"
@@ -295,12 +394,46 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
       messages={
         <div
           ref={scroll}
-          className="min-h-0 flex-1 scrollbar-gutter-stable overflow-y-auto px-3 pt-16 pb-6"
+          role="region"
+          aria-label="对话消息"
+          tabIndex={0}
+          className="employee-message-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-16 pb-6"
         >
+          {source && (
+            <div className="mb-4 flex items-center justify-between">
+              <button
+                className="underline"
+                onClick={() => {
+                  const next = new URLSearchParams(params);
+                  next.delete('source');
+                  next.set('memory', '1');
+                  setParams(next);
+                }}
+              >
+                返回个人记忆
+              </button>
+              {history.isSuccess && !history.data.items.some((turn) => turn.id === source) && (
+                <span role="status">原消息不可用</span>
+              )}
+            </div>
+          )}
           {history.isError ? (
             <p role="alert">{t('com_ui_conversation_not_found')}</p>
           ) : (
             <div className="flex flex-col gap-6">
+              {!source && history.data?.has_more && history.data.next_before && (
+                <Button
+                  variant="nav"
+                  onClick={() => setBefore(history.data?.next_before ?? undefined)}
+                >
+                  更早消息
+                </Button>
+              )}
+              {before && (
+                <Button variant="nav" onClick={() => setBefore(undefined)}>
+                  返回最新消息
+                </Button>
+              )}
               {history.data?.items.map((turn) => (
                 <article key={turn.id} className="flex min-w-0 flex-col gap-4">
                   <MessageRow
@@ -310,7 +443,18 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
                     footer={null}
                     fullWidth={wide}
                   >
-                    <div className="break-words whitespace-pre-wrap">{turn.question}</div>
+                    <div
+                      id={'employee-source-' + turn.id}
+                      className="break-words whitespace-pre-wrap"
+                    >
+                      {source === turn.id ? (
+                        <mark className="rounded bg-amber-200 px-1 text-neutral-900">
+                          {turn.question}
+                        </mark>
+                      ) : (
+                        turn.question
+                      )}
+                    </div>
                     {turn.attachment && (
                       <span className="text-text-secondary text-sm">{turn.attachment.name}</span>
                     )}
@@ -331,7 +475,7 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
                         {t(turn.status === 'pending' ? 'com_ui_loading' : 'com_ui_error')}
                       </p>
                     )}
-                    {last?.id === turn.id && last.proposal && (
+                    {!readOnly && !reportId && last?.id === turn.id && last.proposal && (
                       <section
                         className="flex flex-wrap items-center gap-2"
                         aria-label="确认定时报表"
@@ -357,12 +501,15 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
                   </MessageRow>
                 </article>
               ))}
-              <WatchCard
-                viewer={viewer}
-                employeeId={employeeId}
-                confirming={confirming}
-                onDismiss={() => setConfirming(false)}
-              />
+              {!readOnly && !reportId && (
+                <WatchCard
+                  viewer={viewer}
+                  employeeId={employeeId}
+                  thread={thread}
+                  confirming={confirming}
+                  onDismiss={() => setConfirming(false)}
+                />
+              )}
               {outgoing && (
                 <MessageRow
                   isCreatedByUser
@@ -399,7 +546,20 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
             floating: empty,
           })}
           onFocusDraft={() => field.current?.focus()}
-          hints={<>{error && <p role="alert">{error}</p>}</>}
+          hints={
+            <>
+              {reportId && (
+                <div className="flex items-center gap-1 text-sm">
+                  <span>针对所选工作报告追问</span>
+                  <Button type="button" variant="nav" disabled={busy} onClick={clearReport}>
+                    取消引用
+                  </Button>
+                </div>
+              )}
+              {history.data?.conversation?.archived && <p>会话已归档，恢复后可以继续对话。</p>}
+              {error && <p role="alert">{error}</p>}
+            </>
+          }
         >
           <ComposerField
             textAreaRef={field}
@@ -410,7 +570,7 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
             locked={false}
             textareaProps={{
               value: draft,
-              disabled: busy || !history.isSuccess,
+              disabled: readOnly || busy || !history.isSuccess,
               maxLength: 8000,
               placeholder: history.isSuccess
                 ? t('com_endpoint_message_new', { 0: history.data.employee.name })
@@ -471,7 +631,7 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
               size="icon"
               variant="nav"
               aria-label="添加附件"
-              disabled={busy || uploading || !history.isSuccess}
+              disabled={readOnly || busy || uploading || !history.isSuccess}
               onClick={() => upload.current?.click()}
             >
               <Paperclip className="size-4" />
@@ -496,7 +656,10 @@ function EmployeeMessages({ viewer, employeeId }: { viewer: string; employeeId: 
               </>
             )}
             <div className="flex-1" />
-            <SendButton text={draft} disabled={busy || uploading || !history.isSuccess} />
+            <SendButton
+              text={draft}
+              disabled={readOnly || busy || uploading || !history.isSuccess}
+            />
           </div>
         </ComposerFrame>
       }

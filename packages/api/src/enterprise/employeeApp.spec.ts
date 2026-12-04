@@ -56,3 +56,81 @@ describe('employee application bridge', () => {
     expect(JSON.stringify((res.json as jest.Mock).mock.calls)).not.toContain('private');
   });
 });
+
+describe('employee workspace proxy', () => {
+  const employee = '10000000-0000-4000-8000-000000000000';
+  const thread = '20000000-0000-4000-8000-000000000000';
+  beforeEach(() => {
+    jest
+      .spyOn(enterpriseAccess, 'employeeAppContext')
+      .mockReturnValue({ origin: 'https://mt.example', token: 'visitor' });
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new globalThis.Response('{}'));
+  });
+  afterEach(() => jest.restoreAllMocks());
+  it('forwards validated conversation and pagination cursors while dropping extraneous params', async () => {
+    await employeeAppHandler('messages')(
+      {
+        params: { id: employee },
+        query: { conversation_id: thread, before: employee, viewer_id: 'bad' },
+        method: 'GET',
+      } as unknown as Request,
+      response(),
+    );
+    const [url] = (globalThis.fetch as jest.Mock).mock.calls[0];
+    expect(new URL(url).search).toBe('?conversation_id=' + thread + '&before=' + employee);
+  });
+  it('passes the watch conversation on reads and writes and report references only on message sends', async () => {
+    await employeeAppHandler('watch')(
+      {
+        params: { id: employee },
+        method: 'GET',
+        query: { conversation_id: thread, before: employee },
+      } as unknown as Request,
+      response(),
+    );
+    for (const operation of ['watch', 'messages', 'schedule-draft'] as const) {
+      await employeeAppHandler(operation)(
+        {
+          params: { id: employee },
+          method: 'POST',
+          body: { conversation_id: thread, report_id: employee, active: true },
+        } as unknown as Request,
+        response(),
+      );
+    }
+    const calls = (globalThis.fetch as jest.Mock).mock.calls;
+    expect(new URL(calls[0][0]).search).toBe('?conversation_id=' + thread);
+    expect(calls.slice(1).map(([, options]) => JSON.parse(options.body))).toEqual([
+      { conversation_id: thread, active: true },
+      { conversation_id: thread, report_id: employee },
+      { conversation_id: thread },
+    ]);
+  });
+  it('rejects malformed cursors', async () => {
+    const res = response();
+    await employeeAppHandler('messages')(
+      {
+        params: { id: employee },
+        query: { before: 'invalid' },
+        method: 'GET',
+      } as unknown as Request,
+      res,
+    );
+    expect(res.sendStatus).toHaveBeenCalledWith(400);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+  it('derives memory access from the authenticated scope and allowlists editable fields', async () => {
+    await employeeAppHandler('memory')(
+      {
+        params: { id: employee },
+        body: { content: '偏好', revision: 4, viewer_id: 'other', agreements: [] },
+        method: 'POST',
+      } as unknown as Request,
+      response(),
+    );
+    const [url, opts] = (globalThis.fetch as jest.Mock).mock.calls[0];
+    expect(String(url)).toBe('https://mt.example/api/v1/lc-apps/employees/' + employee + '/memory');
+    expect(JSON.parse(opts.body)).toEqual({ content: '偏好', revision: 4 });
+    expect(opts.headers.Authorization).toBe('Bearer visitor');
+  });
+});

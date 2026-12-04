@@ -1,0 +1,27 @@
+name: LC employee workspace checks
+on:
+  push:
+    branches: [feature/employee-workspace-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run frontend
+      - name: Employee workspace and inbox
+        working-directory: client
+        run: ../node_modules/.bin/jest --runInBand --runTestsByPath src/components/Chat/__tests__/EmployeeApp.spec.tsx
+      - name: Employee API proxy
+        working-directory: packages/api
+        run: ../../node_modules/.bin/jest --runInBand --runTestsByPath src/enterprise/employeeApp.spec.ts
+      - name: Employee attachments
+        working-directory: api
+        run: ../node_modules/.bin/jest --runInBand --runTestsByPath server/services/Files/employeeAttachments.spec.js

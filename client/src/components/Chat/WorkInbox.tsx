@@ -2,10 +2,10 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiBaseUrl, request } from 'librechat-data-provider';
 import { Button, Tabs, TabsList, TabsTrigger, TabsContent } from '@librechat/client';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import MarkdownLite from './Messages/Content/MarkdownLite';
 import WorkPlans from './WorkPlans';
-import useEmployeeApp from '~/hooks/useEmployeeApp';
+import useEmployeeApp, { employeeChatPath } from '~/hooks/useEmployeeApp';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import OpenSidebar from './Menus/OpenSidebar';
 
@@ -21,6 +21,10 @@ type Metrics = Record<keyof typeof labels, number> & { start: string; end: strin
 type Report = {
   id: string;
   employee: string;
+  employee_id?: string;
+  origin_available?: boolean;
+  conversation_id?: string | null;
+  plan_id?: string;
   read_at: string | null;
   created_at: string;
   evidence:
@@ -28,6 +32,18 @@ type Report = {
     | { before: Metrics & { acceptance_sample?: boolean }; after: Metrics; trace: string };
 };
 type Inbox = { unread: number; items: Report[]; more: boolean };
+function ReportSource({ report }: { report: Report }) {
+  if (!report.employee_id || report.origin_available === false)
+    return <p>此报告的来源会话暂时无法打开。</p>;
+  const query = new URLSearchParams({ report: report.id });
+  if (report.conversation_id) query.set('chat', report.conversation_id);
+  return (
+    <Link className="block" to={employeeChatPath(report.employee_id) + '?' + query}>
+      打开委派会话
+    </Link>
+  );
+}
+
 export const inboxPath = '/employees/inbox';
 export function useWorkInbox(viewer: string, available: boolean, offset = 0) {
   return useQuery(
@@ -47,18 +63,21 @@ type Watch = {
 export function WatchCard({
   viewer,
   employeeId,
+  thread,
   confirming,
   onDismiss,
 }: {
   viewer: string;
   employeeId: string;
+  thread?: string;
   confirming: boolean;
   onDismiss: () => void;
 }) {
   const url = base() + '/employees/' + encodeURIComponent(employeeId) + '/watch';
   const client = useQueryClient();
-  const key = ['productionWatch', viewer, employeeId];
-  const watch = useQuery(key, () => request.get<Watch>(url), {
+  const key = ['productionWatch', viewer, employeeId, thread ?? null];
+  const stateUrl = url + (thread ? '?conversation_id=' + encodeURIComponent(thread) : '');
+  const watch = useQuery(key, () => request.get<Watch>(stateUrl), {
     enabled: confirming,
     cacheTime: 0,
     retry: false,
@@ -66,6 +85,7 @@ export function WatchCard({
   const save = useMutation(
     (active: boolean): Promise<Watch> =>
       request.post(url, {
+        ...(thread ? { conversation_id: thread } : {}),
         active,
         expected_id: watch.data?.id ?? null,
         revision: watch.data?.revision ?? null,
@@ -102,7 +122,13 @@ export function WatchCard({
           }
         </p>
       )}
-      {save.isError && <p role="alert">保存失败，请检查制造数据授权和调度服务后重试。</p>}
+      {save.isError && (
+        <p role="alert">
+          {(save.error as { response?: { status?: number } })?.response?.status === 409
+            ? '计划状态已变化或已在另一会话中开启，请从「我的定时计划」查看。'
+            : '保存失败，请检查制造数据授权和调度服务后重试。'}
+        </p>
+      )}
       <Button
         type="button"
         variant="outline"
@@ -146,7 +172,7 @@ export default function WorkInbox() {
         onValueChange={(value) => setParams(value === 'plans' ? { tab: 'plans' } : {})}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <TabsList aria-label="工作收件箱视图" className="mx-4 mt-2 self-start">
+        <TabsList aria-label="工作收件箱视图" className="work-inbox-tabs mx-4 mt-2 gap-1 self-start">
           <TabsTrigger value="reports">报告</TabsTrigger>
           <TabsTrigger value="plans">我的定时计划</TabsTrigger>
         </TabsList>
@@ -195,6 +221,7 @@ export default function WorkInbox() {
                         <div className="markdown prose dark:prose-invert mt-3">
                           <MarkdownLite content={report.text} codeExecution={false} />
                           <small>数据源 {report.source}</small>
+                          <ReportSource report={r} />
                         </div>
                       )}
                     </article>
@@ -238,6 +265,7 @@ export default function WorkInbox() {
                             </p>
                           ))}
                         <small>查询凭据 {r.evidence.trace}</small>
+                        <ReportSource report={r} />
                       </div>
                     )}
                   </article>
