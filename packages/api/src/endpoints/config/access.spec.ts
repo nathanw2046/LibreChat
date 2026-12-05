@@ -1,6 +1,7 @@
 import axios from 'axios';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { createModelAccessController } from './access';
 
 jest.mock('axios');
@@ -47,6 +48,22 @@ describe('permission-scoped model metadata bridge', () => {
       expect.any(String),
       expect.objectContaining({ maxRedirects: 0, headers: { Authorization: 'Bearer user-token' } }),
     );
+  });
+  it('preserves local credential failures without an upstream request', async () => {
+    const { req, res } = setup();
+    delete req.config;
+    const handler = createModelAccessController({
+      getAppConfig: jest.fn().mockRejectedValue(new OpenIDReauthRequiredError('private-token')),
+    });
+    await handler(req, res as unknown as Response);
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({
+      error: expect.objectContaining({
+        code: 'AUTH_ACCESS_TOKEN_REQUIRED',
+        origin: 'openid',
+      }),
+    });
+    expect(get).not.toHaveBeenCalled();
   });
   it('does not forward a user token to a different origin', async () => {
     const { req, res, handler } = setup('https://other.example/models');

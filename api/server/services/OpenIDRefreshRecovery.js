@@ -15,6 +15,7 @@ const flight = require('./OpenIDRefreshFlight');
 const { refreshOpenIDSession } = require('./OpenIDSessionRefresh');
 
 module.exports = api.createOpenIDRefreshRecoveryService({
+  family: require('./OpenIDFamily'),
   jwt,
   cookies,
   getJwtRefreshSecret: () => process.env.JWT_REFRESH_SECRET,

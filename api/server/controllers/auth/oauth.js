@@ -84,6 +84,7 @@ function createOAuthHandler(redirectUri = domains.client) {
           openidSubject: req.user.openidId,
           openidIssuer: req.user.openidIssuer,
           discardSessionTokens: true,
+          freshLogin: true,
           req,
           res,
         });

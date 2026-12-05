@@ -1,0 +1,80 @@
+/** Honest terminal state when a provider finishes with reasoning/tool records only. */
+interface ResponsePart {
+  type?: string;
+  text?: unknown;
+  [key: string]: unknown;
+}
+interface FinalResponse {
+  content?: (ResponsePart | null)[];
+  text?: string;
+  unfinished?: boolean;
+  finish_reason?: string;
+}
+
+function attachmentFailure(content: (ResponsePart | null)[], chinese: boolean): string | undefined {
+  for (const part of content) {
+    if (part?.type !== 'error' || typeof part.error !== 'string') continue;
+    const start = part.error.indexOf('{');
+    if (start < 0) continue;
+    try {
+      const detail = JSON.parse(part.error.slice(start));
+      if (detail?.type !== 'upstream_model_error' || typeof detail.message !== 'string') continue;
+      if (detail.status === 429 && detail.message.includes('模型额度不足')) {
+        return chinese
+          ? '模型额度不足，请降低单次输出上限或申请额度。'
+          : 'Model quota is insufficient. Reduce the output limit or request more quota.';
+      }
+      if (
+        detail.status === 422 &&
+        /图片附件|当前模型额度规则不支持此附件类型|已配置额度的调用当前仅支持文本与工具消息/.test(
+          detail.message,
+        )
+      ) {
+        return chinese
+          ? '当前模型无法处理这个附件，请检查文件格式和大小。'
+          : 'This model cannot process the attachment. Check its format and size.';
+      }
+    } catch {
+      continue;
+    }
+  }
+}
+
+/** Mutates the same response that BaseClient is about to persist. No I/O or retries. */
+export function applyFinalAnswerGuard(
+  response: FinalResponse | null | undefined,
+  options: { interrupted: boolean; question?: string },
+): boolean {
+  if (!response || options.interrupted || response.unfinished === true) return false;
+  const content = response.content ?? [];
+  const lastTool = content.reduce(
+    (last, part, index) => (part?.type === 'tool_call' ? index : last),
+    -1,
+  );
+  const hasVisible = content.some((part, index) => {
+    if (!part || index <= lastTool) return false;
+    if (part.type === 'text') return typeof part.text === 'string' && part.text.trim().length > 0;
+    // Non-text deliverables are valid outcomes; do not fabricate a failure for them.
+    return ['image_url', 'image_file', 'file', 'artifact', 'audio', 'video'].includes(
+      part.type ?? '',
+    );
+  });
+  if (
+    hasVisible ||
+    (lastTool < 0 && response.text?.trim() && !content.some((p) => p?.type === 'think'))
+  ) {
+    return false;
+  }
+  const chinese = /[\u3400-\u9fff]/.test(options.question ?? '');
+  const failure = attachmentFailure(content, chinese);
+  const message =
+    failure ??
+    (chinese
+      ? '本次回答未完成：模型未生成最终答复。已有查询记录已保留，但不能据此确认完整统计结果。请重试并明确日期和统计口径；系统不会估算或编造缺失数据。'
+      : 'This response is incomplete: the model did not produce a final answer. Existing query records were preserved, but they do not establish a complete result. Please retry with explicit dates and metric definitions. Missing data has not been estimated.');
+  response.content = [...content, { type: 'text', text: message }];
+  response.unfinished = true;
+  // This describes observed missing content, not an invented upstream finish reason.
+  response.finish_reason ??= failure ? 'request_rejected' : 'missing_final_answer';
+  return true;
+}

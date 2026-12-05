@@ -8,9 +8,11 @@ import { clearAllConversationStorage } from '~/utils';
 import store from '~/store';
 
 /* login/logout */
-export const useLogoutUserMutation = (
-  options?: t.LogoutOptions,
-): UseMutationResult<t.TLogoutResponse, unknown, undefined, unknown> => {
+type AuthResultGuard = { shouldHandleResult?: (context: unknown) => boolean };
+
+export const useLogoutUserMutation = <TVariables = undefined>(
+  options?: UseMutationOptions<t.TLogoutResponse, unknown, TVariables, unknown> & AuthResultGuard,
+): UseMutationResult<t.TLogoutResponse, unknown, TVariables, unknown> => {
   const queryClient = useQueryClient();
   const clearStates = useClearStates();
   const resetDefaultPreset = useResetRecoilState(store.defaultPreset);
@@ -20,17 +22,22 @@ export const useLogoutUserMutation = (
     mutationFn: () => dataService.logout(),
     ...(options || {}),
     onSuccess: (...args) => {
+      if (options?.shouldHandleResult?.(args[2]) === false) return;
       setQueriesEnabled(false);
       resetDefaultPreset();
       clearStates();
       queryClient.removeQueries();
       options?.onSuccess?.(...args);
     },
+    onError: (...args) => {
+      if (options?.shouldHandleResult?.(args[2]) === false) return;
+      options?.onError?.(...args);
+    },
   });
 };
 
 export const useLoginUserMutation = (
-  options?: t.MutationOptions<t.TLoginResponse, t.TLoginUser, unknown, unknown>,
+  options?: UseMutationOptions<t.TLoginResponse, unknown, t.TLoginUser, unknown> & AuthResultGuard,
 ): UseMutationResult<t.TLoginResponse, unknown, t.TLoginUser, unknown> => {
   const queryClient = useQueryClient();
   const clearStates = useClearStates();
@@ -44,13 +51,15 @@ export const useLoginUserMutation = (
       resetDefaultPreset();
       clearStates();
       queryClient.removeQueries();
-      options?.onMutate?.(vars);
+      return options?.onMutate?.(vars);
     },
     // Queries re-enabled in setUserContext (AuthContext) after setTokenHeader runs
     onSuccess: (...args) => {
+      if (options?.shouldHandleResult?.(args[2]) === false) return;
       options?.onSuccess?.(...args);
     },
     onError: (...args) => {
+      if (options?.shouldHandleResult?.(args[2]) === false) return;
       setQueriesEnabled(true);
       options?.onError?.(...args);
     },

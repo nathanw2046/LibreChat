@@ -6,6 +6,7 @@ export interface IOpenIDRefreshFlight extends Document {
   key: string;
   ownerId: string;
   status: OpenIDRefreshFlightStatus;
+  grantPhase?: 'acquired' | 'grant_started' | 'uncertain' | 'published';
   encryptedResult?: string;
   errorMessage?: string;
   deliveryId?: string;

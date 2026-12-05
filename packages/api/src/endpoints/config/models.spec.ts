@@ -3,6 +3,7 @@ import { AuthType, PrincipalType, EModelEndpoint } from 'librechat-data-provider
 import type { TEndpoint } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
 
 const mockValidateEndpointURL = jest.fn().mockResolvedValue(undefined);
 jest.mock('~/auth', () => ({
@@ -736,6 +737,14 @@ describe('permission-scoped strict model discovery', () => {
       MT: [],
     });
     expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ strict: true }));
+  });
+  it('preserves the exact trusted authentication failure through allSettled', async () => {
+    const error = new OpenIDReauthRequiredError('private-token');
+    await expect(
+      load(jest.fn().mockRejectedValue(error))({
+        user: { id: 'alice' },
+      } as ServerRequest),
+    ).rejects.toBe(error);
   });
   it('reports failed discovery instead of exposing defaults', async () => {
     await expect(

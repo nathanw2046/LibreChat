@@ -83,6 +83,7 @@ jest.mock('@librechat/api', () => {
     isEnabled: jest.fn(() => false),
     enterpriseAccess: actualApi.enterpriseAccess,
     createRequiredTwoFactorGate: actualApi.createRequiredTwoFactorGate,
+    enterpriseAccess: actualApi.enterpriseAccess,
     createTermsAcceptanceGate: actualApi.createTermsAcceptanceGate,
     createTermsRouteGate: actualApi.createTermsRouteGate,
     afterTermsGate: actualApi.afterTermsGate,
@@ -123,9 +124,22 @@ jest.mock('@librechat/api', () => {
   };
 });
 
+// These policy/tenant cases exercise the default configuration (family binding disabled).
+// The real binding adapter and token provider are covered by their own suites.
+jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
+  createOpenIDSessionTokenProvider: () => async () => null,
+}));
+jest.mock('~/server/services/OpenIDRequestSession', () =>
+  jest.fn(() => ({
+    hydrate: (_req, _res, _next, onSuccess) => onSuccess(),
+  })),
+);
+
 // ── Helpers ─────────────────────────────────────────────────────────────
 
 const requireJwtAuth = require('../requireJwtAuth');
+const createOpenIDRequestSession = require('~/server/services/OpenIDRequestSession');
+const injectedNativeAuth = createOpenIDRequestSession.mock.calls[0][0];
 const { requireRumProxyAuth } = requireJwtAuth;
 const { getTenantId, getUserId, logger } = require('@librechat/data-schemas');
 const {
@@ -171,6 +185,10 @@ function runAuth(user) {
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
+
+it('injects the complete exported JWT middleware into the family adapter', () => {
+  expect(injectedNativeAuth).toBe(requireJwtAuth);
+});
 
 describe('requireJwtAuth tenant context chaining', () => {
   const originalJwtSecret = process.env.JWT_REFRESH_SECRET;

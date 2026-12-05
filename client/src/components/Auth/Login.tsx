@@ -4,6 +4,7 @@ import { ErrorTypes, registerPage } from 'librechat-data-provider';
 import { useOutletContext, useSearchParams, useLocation } from 'react-router-dom';
 import type { TLoginLayoutContext } from '~/common';
 import type { TranslationKeys } from '~/hooks';
+import { readLogoutIntent, isLogoutSuppressed } from '~/utils/logout';
 import { getLoginError, persistRedirectToSession } from '~/utils';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import SocialButton from '~/components/Auth/SocialButton';
@@ -30,7 +31,10 @@ function Login() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
-  const disableAutoRedirect = searchParams.get('redirect') === 'false';
+  const disableAutoRedirect =
+    searchParams.get('redirect') === 'false' ||
+    readLogoutIntent(searchParams.toString()) != null ||
+    isLogoutSuppressed();
 
   const [isAutoRedirectDisabled, setIsAutoRedirectDisabled] = useState(disableAutoRedirect);
 

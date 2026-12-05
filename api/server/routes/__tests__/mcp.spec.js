@@ -4583,7 +4583,8 @@ describe('MCP Routes', () => {
       const response = await request(app).get('/api/mcp/servers');
 
       expect(response.status).toBe(500);
-      expect(response.body).toEqual({ error: 'Database error' });
+      expect(response.body).toEqual({ error: 'Failed to load MCP servers' });
+      expect(JSON.stringify(response.body)).not.toContain('Database error');
     });
   });
 

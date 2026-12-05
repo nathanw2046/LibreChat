@@ -1,4 +1,5 @@
 import type { IUser } from '@librechat/data-schemas';
+import { OpenIDFamilyError } from '~/auth/openid/familyErrors';
 import { mockCommercialAdmission } from './commercial.helper';
 import { createEnterpriseAccess } from './access';
 
@@ -128,4 +129,106 @@ it('supports authenticated bearer-only requests without a session token snapshot
       'Bearer signed-access',
     ),
   );
+});
+
+describe('request-bound enterprise credentials', () => {
+  const settings = { url: 'https://mt.example/capabilities', skills: { a: 'allowed' } };
+  function request(id: string) {
+    return {
+      user: { id, provider: 'openid', federatedTokens: { access_token: 'expired-snapshot' } },
+      headers: { authorization: 'Bearer inbound-id-token' },
+    } as unknown as Parameters<ReturnType<typeof createEnterpriseAccess>['runRequest']>[0];
+  }
+  it('refreshes before downstream authorization without modifying a cached user', async () => {
+    const upstream = jest.fn(async (_url: string, options: RequestInit) => {
+      expect(new Headers(options.headers).get('Authorization')).toBe('Bearer current-access');
+      return new Response('{"resource_ids":["allowed"]}');
+    });
+    const access = createEnterpriseAccess(upstream);
+    access.configure(settings);
+    const req = request('alice');
+    const cachedUser = req.user;
+    await new Promise<void>((resolve, reject) => {
+      void access.runRequest(
+        req,
+        (error?: unknown) => {
+          if (error) return reject(error);
+          access.allows('skill', 'a', 'alice').then((allowed) => {
+            expect(allowed).toBe(true);
+            resolve();
+          }, reject);
+        },
+        async () => ({ access_token: 'current-access', expires_at: 9999999999 }),
+      );
+    });
+    expect(cachedUser?.federatedTokens?.access_token).toBe('expired-snapshot');
+    expect(req.user).not.toBe(cachedUser);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+  it('never falls back to old credentials when the provider has no access token', async () => {
+    const upstream = jest.fn();
+    const access = createEnterpriseAccess(upstream);
+    access.configure(settings);
+    const next = jest.fn();
+    await access.runRequest(request('alice'), next, async () => null);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ status: 401 }));
+    expect(upstream).not.toHaveBeenCalled();
+  });
+  it('preserves native credential failures for the owning error boundary', async () => {
+    const access = createEnterpriseAccess(jest.fn());
+    access.configure(settings);
+    const failure = new Error('fixture credential failure');
+    const next = jest.fn();
+    await access.runRequest(request('alice'), next, async () => {
+      throw failure;
+    });
+    expect(next).toHaveBeenCalledWith(failure);
+  });
+  it('does not acquire credentials when enterprise authorization is unconfigured', async () => {
+    const access = createEnterpriseAccess();
+    const provider = jest.fn(async () => null);
+    const next = jest.fn();
+    await access.runRequest(request('alice'), next, provider);
+    expect(next).toHaveBeenCalledWith();
+    expect(provider).not.toHaveBeenCalled();
+  });
+});
+
+it('uses current family credentials for later tool checks and preserves retirement failures', async () => {
+  let token = 'access-1';
+  let retired = false;
+  const seen: string[] = [];
+  const access = createEnterpriseAccess(async (_url, options) => {
+    seen.push(new Headers(options.headers).get('Authorization')!);
+    return new Response('{"resource_ids":["sales-resource"]}');
+  });
+  access.configure({
+    url: 'https://mt.example/capabilities',
+    mcpServers: { sales: 'sales-resource' },
+  });
+  const req = {
+    user: { id: 'alice', provider: 'openid', federatedTokens: { access_token: 'old-snapshot' } },
+    headers: {},
+  } as unknown as Parameters<typeof access.runRequest>[0];
+  const failure = new OpenIDFamilyError('OPENID_FAMILY_REVOKED');
+  await new Promise<void>((resolve, reject) => {
+    void access.runRequest(
+      req,
+      (error?: unknown) => {
+        if (error) return reject(error);
+        void (async () => {
+          await access.assertTool('query_mcp_sales');
+          token = 'access-2';
+          await access.assertTool('query_mcp_sales');
+          retired = true;
+          await expect(access.assertTool('query_mcp_sales')).rejects.toBe(failure);
+          expect(seen).toEqual(['Bearer access-1', 'Bearer access-2']);
+        })().then(resolve, reject);
+      },
+      async () => {
+        if (retired) throw failure;
+        return { access_token: token };
+      },
+    );
+  });
 });

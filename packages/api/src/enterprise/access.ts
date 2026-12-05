@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Constants, normalizeServerName } from 'librechat-data-provider';
+import type { IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction } from 'express';
-import type { IUser } from '@librechat/data-schemas';
 import { assertMetacticCommercial } from './commercial';
 type SkillRequest = Request<Record<string, string>> & { user?: Partial<IUser> };
 import { extractOpenIDTokenInfo } from '~/utils/oidc';
@@ -20,6 +20,7 @@ interface Scope {
   userId: string;
   token?: string;
   decision?: Promise<ReadonlySet<string>>;
+  credential?: () => Promise<OIDCTokens | null>;
   automatic?: {
     plan: AutomaticPlan;
     calls: number;
@@ -49,6 +50,11 @@ export interface EnterpriseAccess {
     config: T | null | undefined,
   ): T | Record<string, never>;
   run(user: Partial<IUser> | undefined, next: NextFunction, authorization?: string): void;
+  runRequest(
+    req: SkillRequest,
+    next: NextFunction,
+    getAccessCredential: () => Promise<OIDCTokens | null>,
+  ): Promise<void>;
   allows(kind: 'mcp' | 'skill', id: string, userId?: string): Promise<boolean>;
   filterIds<T>(kind: 'mcp' | 'skill', ids: T[], userId?: string): Promise<T[]>;
   filterServers<T>(servers: Record<string, T>, userId: string): Promise<Record<string, T>>;
@@ -95,11 +101,55 @@ export function createEnterpriseAccess(
     const token = extractOpenIDTokenInfo(user)?.accessToken ?? candidate;
     return storage.run({ userId: id, token }, next);
   }
+  async function runRequest(
+    req: SkillRequest,
+    next: NextFunction,
+    getAccessCredential: () => Promise<OIDCTokens | null>,
+  ): Promise<void> {
+    const user = req.user;
+    if (!settings || !user?.id || (user.provider !== 'openid' && !user.openidId)) {
+      run(user, next, req.headers.authorization);
+      return;
+    }
+    try {
+      // The host supplies the native request-bound provider with access_token preference.
+      // Never recover with an ID token, raw Authorization header, or captured user snapshot.
+      const credential = await getAccessCredential();
+      if (!credential?.access_token) {
+        throw new EnterpriseAccessError(401);
+      }
+      const source = user as Partial<IUser> & { toObject?: () => Partial<IUser> };
+      // Auth-cache records may be shared. A refreshed request must not mutate another request.
+      const currentUser = {
+        ...(typeof source.toObject === 'function' ? source.toObject() : source),
+        id: user.id,
+        federatedTokens: { ...credential },
+      };
+      req.user = currentUser;
+      storage.run(
+        { userId: user.id, token: credential.access_token, credential: getAccessCredential },
+        next,
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+  async function currentToken(scope: Scope): Promise<string> {
+    if (scope.credential) {
+      const credential = await scope.credential();
+      if (!credential?.access_token) throw new EnterpriseAccessError(401);
+      return credential.access_token;
+    }
+    if (!scope.token) throw new EnterpriseAccessError(401);
+    return scope.token;
+  }
   async function read(scope: Scope): Promise<ReadonlySet<string>> {
-    if (!settings || !scope.token) throw new EnterpriseAccessError(401);
+    if (!settings) throw new EnterpriseAccessError(401);
+    // Native family/refresh failures must reach their original error boundary.
+    const token = await currentToken(scope);
     try {
       const response = await request(settings.url, {
-        headers: { Authorization: `Bearer ${scope.token}` },
+        headers: { Authorization: `Bearer ${token}` },
         redirect: 'error',
         signal: AbortSignal.timeout(settings.timeoutMs ?? 3000),
       });
@@ -149,6 +199,7 @@ export function createEnterpriseAccess(
         .filter(([, id]) => grants.has(id))
         .map(([name]) => name),
     );
+    const token = await currentToken(scope);
     const plan = await selectAutomaticMCP({
       question,
       native: names,
@@ -161,9 +212,17 @@ export function createEnterpriseAccess(
           method: 'POST',
           redirect: 'error',
           signal,
-          headers: { Authorization: `Bearer ${scope.token}`, 'Content-Type': 'application/json' },
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         }),
+    }).catch((error: unknown) => {
+      if (
+        error instanceof AutomaticMCPError &&
+        (error.statusCode === 401 || error.statusCode === 403)
+      ) {
+        throw new EnterpriseAccessError(error.statusCode);
+      }
+      throw error;
     });
     scope.automatic = {
       plan,
@@ -267,6 +326,7 @@ export function createEnterpriseAccess(
     configure,
     loadConfig,
     run,
+    runRequest,
     allows,
     filterIds,
     filterServers,

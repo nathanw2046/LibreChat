@@ -4067,6 +4067,7 @@ export function supportsConversationTitleOwnership(config?: {
 }
 
 export type TStartupConfig = {
+  accountMenu?: { fields: ('name' | 'id' | 'email')[]; revision: string } | null;
   conversationTitleOwnershipVersion?: typeof CONVERSATION_TITLE_OWNERSHIP_VERSION;
   appTitle: string;
   socialLogins?: string[];
@@ -4903,6 +4904,16 @@ export const DEFAULT_CONFIG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 1000;
 
 export const configSchema = z.object({
+  /** Opt-in application-session lifecycle binding; upstream installations retain native behavior. */
+  openIdSessionBinding: z
+    .object({
+      enabled: z.boolean().default(false),
+      applicationId: z.string().trim().min(1).max(160),
+      waitTimeoutMs: z.number().int().min(100).max(30000).default(10000),
+      pollIntervalMs: z.number().int().min(10).max(1000).default(100),
+      maxRefreshHistory: z.number().int().min(1).max(4096).default(256),
+    })
+    .optional(),
   enterpriseAccess: z
     .object({
       url: z

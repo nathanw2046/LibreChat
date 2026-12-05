@@ -34,3 +34,9 @@ jobs:
       - name: Automatic MCP configuration
         working-directory: packages/data-provider
         run: ../../node_modules/.bin/jest --runInBand --runTestsByPath src/autoMcp.spec.ts
+      - name: Session recovery and commercial MCP transport
+        working-directory: packages/api
+        run: ../../node_modules/.bin/jest --runInBand --runTestsByPath src/enterprise/finalAnswer.spec.ts src/auth/refreshFailure.spec.ts src/auth/requestSession.spec.ts src/mcp/__tests__/commercialTransport.spec.ts
+      - name: Login and session UI
+        working-directory: client
+        run: ../node_modules/.bin/jest --runInBand --runTestsByPath src/components/Auth/__tests__/Login.spec.tsx src/hooks/__tests__/TokenFailureUX.spec.tsx

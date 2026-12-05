@@ -4,7 +4,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { MongoServerError, ValidationError, CustomError } from '~/types';
 import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from '~/mcp/errors';
 import { buildTenantIsolationErrorLogContext } from './auth';
-import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { getAuthenticationFailure } from '~/auth/failure';
 
 const handleDuplicateKeyError = (err: MongoServerError, res: Response) => {
   logger.warn('Duplicate key error', {
@@ -88,9 +88,10 @@ export const ErrorController = (
       return handleDuplicateKeyError(error, res);
     }
 
-    if (err instanceof OpenIDReauthRequiredError) {
-      logger.warn('OpenID re-authentication required: ' + err.message);
-      return res.status(401).send({ error: 'invalid_token', message: err.message });
+    const authentication = getAuthenticationFailure(err);
+    if (authentication) {
+      logger.warn('Authentication request refused', authentication.body.error);
+      return res.status(authentication.status).send(authentication.body);
     }
 
     if (err instanceof MCPAuthenticationRejectedError) {
