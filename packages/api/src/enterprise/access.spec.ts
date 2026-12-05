@@ -1,5 +1,11 @@
 import type { IUser } from '@librechat/data-schemas';
+import { mockCommercialAdmission } from './commercial.helper';
 import { createEnterpriseAccess } from './access';
+
+let commercialDecision: ReturnType<typeof mockCommercialAdmission>;
+beforeEach(() => {
+  commercialDecision = mockCommercialAdmission();
+});
 
 function user(id: string): Partial<IUser> {
   return { id, provider: 'openid', openidTokens: { access_token: id } } as Partial<IUser>;
@@ -48,6 +54,23 @@ describe('MT enterprise authorization', () => {
     expect(request).toHaveBeenCalledTimes(2);
     expect(await access.allows('mcp', 'equipment', 'alice')).toBe(false);
   });
+
+  it('checks commercial permission before consulting a granted MCP resource', async () => {
+    commercialDecision.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    const request = jest.fn(async () => Response.json({ resource_ids: ['m1'] }));
+    const access = createEnterpriseAccess(request);
+    access.configure(config);
+
+    const attempt = new Promise<void>((resolve, reject) =>
+      access.run(user('alice'), () => {
+        access.assertTool('query_mcp_equipment').then(resolve, reject);
+      }),
+    );
+    await expect(attempt).rejects.toMatchObject({ status: 403 });
+    expect(commercialDecision).toHaveBeenCalledTimes(1);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('blocks direct calls and Skill-added tools without permission', async () => {
     const access = createEnterpriseAccess(jest.fn(async () => new Response('{"resource_ids":[]}')));
     access.configure(config);

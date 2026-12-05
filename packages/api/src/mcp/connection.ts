@@ -51,6 +51,7 @@ import {
 import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { createSSRFSafeUndiciConnect, isSSRFTarget, resolveHostnameSSRF } from '~/auth';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
+import { assertMetacticCommercial } from '../enterprise/commercial';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
 import { runOutsideTracing } from '~/utils/tracing';
@@ -2523,6 +2524,7 @@ export class MCPConnection extends EventEmitter {
         }
       }
       if (method === 'tools/call') {
+        await assertMetacticCommercial();
         await assertToolApprovalTransportEpoch(
           this.serverName,
           this.oauthTokens?.credential_set_id ?? null,

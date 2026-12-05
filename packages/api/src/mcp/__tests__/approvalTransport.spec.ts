@@ -2,10 +2,12 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { withToolApprovalExecution, withToolApprovalTransport } from '~/tools/approval';
+import { mockCommercialAdmission } from '~/enterprise/commercial.helper';
 import { MCPConnection } from '../connection';
 
 /** The actual SDK recursively sends again after auth. Only external HTTP is replaced. */
 test('SDK-internal OAuth recovery cannot retry tools/call under a replacement account', async () => {
+  mockCommercialAdmission();
   const connection = new MCPConnection({
     serverName: 'db',
     userId: 'user-a',

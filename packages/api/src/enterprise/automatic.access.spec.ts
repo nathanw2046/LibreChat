@@ -1,6 +1,11 @@
 import type { IUser } from '@librechat/data-schemas';
+import { mockCommercialAdmission } from './commercial.helper';
 import { createEnterpriseAccess } from './access';
 import { schemaHash } from './automatic';
+
+beforeEach(() => {
+  mockCommercialAdmission();
+});
 
 const user = {
   id: 'alice',

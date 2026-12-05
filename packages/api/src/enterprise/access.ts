@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Constants, normalizeServerName } from 'librechat-data-provider';
 import type { Request, Response, NextFunction } from 'express';
 import type { IUser } from '@librechat/data-schemas';
+import { assertMetacticCommercial } from './commercial';
 type SkillRequest = Request<Record<string, string>> & { user?: Partial<IUser> };
 import { extractOpenIDTokenInfo } from '~/utils/oidc';
 import { AutomaticMCPError, selectAutomaticMCP } from './automatic';
@@ -205,6 +206,7 @@ export function createEnterpriseAccess(
       throw new EnterpriseAccessError();
   }
   async function assertTool(name: string): Promise<void> {
+    await assertMetacticCommercial();
     const scope = storage.getStore();
     if (scope?.automatic && name.includes(Constants.mcp_delimiter)) {
       const state = scope.automatic;
