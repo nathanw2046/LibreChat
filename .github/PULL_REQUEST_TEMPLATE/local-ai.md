@@ -2,7 +2,7 @@
 
 Related to owner/repo#编号
 
-Notion 有效设计链接：
+metactic-docs 有效设计链接：
 
 ## 问题与变更结果
 

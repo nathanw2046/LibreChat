@@ -1,4 +1,4 @@
-> 权威资料入口已切换：https://app.notion.com/p/4276cb1758e581d1af40c16111d3d2ce。先读取此根，再沿实际子页面检索；旧根已停用。
+> 权威资料入口已于 2026-12-06 切换到文档仓库 [metactic-docs](https://github.com/nathanw2046/metactic-docs)（ubuntu02：`/home/alex/projects/metactic-docs`）。先读其 README.md 与 AGENTS.md；Notion「metactic-ai」根冻结为只读归档。
 
 # Local AI 开发与缺陷管理
 
@@ -6,8 +6,8 @@ MT = Metactic AI；CD = Casdoor；LC = LibreChat。
 
 ## 信息归属
 
-- Notion metactic-ai 是有效需求、架构、设计和验收规则的权威来源。读取当前生效部分，不以更新时间代替有效性。
-- Issue 记录可执行任务、缺陷和技术验证；Project 汇总三个仓库的执行状态。不要在 Notion 复制每日任务状态。
+- metactic-docs 是有效需求、架构、设计和验收规则的权威来源；只有 `00-overview/`—`05-demo/` 中 `status: effective` 的文档是现行规则，`90-drafts/` 不作为需求。不以更新时间代替有效性。
+- Issue 记录可执行任务、缺陷和技术验证；Project 汇总三个仓库的执行状态。不要在 metactic-docs 复制每日任务状态。
 - 修改属于哪个仓库，Issue 就放在哪个仓库；跨仓库总任务放 MT，引用子任务及依赖。不要给上游项目创建本项目内部任务。
 - 每个任务包含有效设计链接、范围、依赖、验收标准和验证计划。优先使用 Local AI 模板。
 
@@ -25,7 +25,7 @@ MT = Metactic AI；CD = Casdoor；LC = LibreChat。
 
 ## Codex 执行约定
 
-收到执行指令后读取 Project、相关 Issue、仓库 AGENTS.md 和有效 Notion 设计。按优先级、依赖及实际代码选择无阻塞任务，不只按视觉排序执行。
+收到执行指令后读取 Project、相关 Issue、仓库 AGENTS.md 和 metactic-docs 有效设计。按优先级、依赖及实际代码选择无阻塞任务，不只按视觉排序执行。
 开工前更新开发中；完成后记录修改、PR/提交链接和验证证据并转待验收。需求不明时记录阻塞，不自行决定业务规则。用户未授权的其他任务不自动扩大范围。
 开发和运行使用 WSL2 ubuntu02。Git 仅使用 ubuntu02 Linux Git，仓库位于 /home/alex/projects/。不覆盖其他未提交修改。
 模型调用须确认实际进程、所属分发版和端点；仅使用 ubuntu02 既有服务，无法确认则报告，不自动启动、安装或切换模型。
@@ -33,9 +33,9 @@ MT = Metactic AI；CD = Casdoor；LC = LibreChat。
 
 ## 设计入口
 
-- [技术设计中心](https://app.notion.com/p/4276cb1758e5817bb65dcd48f362e6d4)
-- [管理模块当前基线](https://app.notion.com/p/4276cb1758e5819487cec02372b43592)
-- [账号与实时准入](https://app.notion.com/p/4276cb1758e58183af24d707472cb594)
+- [设计与实现](https://github.com/nathanw2046/metactic-docs/tree/main/02-design-and-impl)
+- [管理模块当前基线](https://github.com/nathanw2046/metactic-docs/blob/main/01-requirements/管理控制台-导航与总览.md)
+- [账号与实时准入](https://github.com/nathanw2046/metactic-docs/blob/main/02-design-and-impl/认证会话与实时准入.md)
 
 ## 日常整理
 
@@ -43,11 +43,11 @@ MT = Metactic AI；CD = Casdoor；LC = LibreChat。
 
 # Mandatory module development and bug-fix workflow
 
-- Standing user instruction (2026-11-29): every module/subfeature development and bug fix must proactively update GitHub and Notion as part of completion, without waiting for a reminder. Task authorization includes this necessary tracking and documentation maintenance.
-- Before coding, fetch the approved metactic-ai Notion root and relevant effective specifications. Reuse or create the appropriate GitHub Issue, add it to the Project, and record scope, acceptance criteria, priority and dependencies. Use parent/sub-issues for modules; bugs need environment/version, reproducible steps, expected versus actual behavior and impact.
-- For new or changed behavior, update effective Notion requirements/design before implementation. For a bug against an existing requirement, preserve that requirement; record unresolved conflicts or missing decisions rather than inventing business rules.
-- Set work to In progress when starting. Maintain meaningful progress, blockers, scope changes and cross-repository dependencies in GitHub; update Notion when requirements/design change, without duplicating daily board status across documents.
-- Before delivery, run appropriate checks and review; record implementation/version, results, evidence, unverified areas and remaining risks in Issue/PR. Update the necessary Notion specification, technical design, operating instructions or concise implementation/fix record. A bug with unchanged behavior requires a fix record, not an invented requirement change.
+- Standing user instruction (2026-11-29): every module/subfeature development and bug fix must proactively update GitHub and metactic-docs as part of completion, without waiting for a reminder. Task authorization includes this necessary tracking and documentation maintenance.
+- Before coding, read metactic-docs (`README.md`, `AGENTS.md`) and the relevant effective specifications. Reuse or create the appropriate GitHub Issue, add it to the Project, and record scope, acceptance criteria, priority and dependencies. Use parent/sub-issues for modules; bugs need environment/version, reproducible steps, expected versus actual behavior and impact.
+- For new or changed behavior, update effective metactic-docs requirements/design before implementation. For a bug against an existing requirement, preserve that requirement; record unresolved conflicts or missing decisions rather than inventing business rules.
+- Set work to In progress when starting. Maintain meaningful progress, blockers, scope changes and cross-repository dependencies in GitHub; update metactic-docs when requirements/design change, without duplicating daily board status across documents.
+- Before delivery, run appropriate checks and review; record implementation/version, results, evidence, unverified areas and remaining risks in Issue/PR. Update the necessary metactic-docs specification, technical design, operating instructions or concise implementation/fix record. A bug with unchanged behavior requires a fix record, not an invented requirement change.
 - Move to Awaiting acceptance first; mark Done and close only after acceptance criteria pass. A merge, simulated test or local demo does not by itself prove real integration or production acceptance. Track independent newly found defects separately and link them.
-- Completion reports must include code and verification outcomes plus GitHub and Notion updates. If either platform is unavailable, report the unsynchronized work and do not claim the documentation loop is complete.
+- Completion reports must include code and verification outcomes plus GitHub and metactic-docs updates. If either platform is unavailable, report the unsynchronized work and do not claim the documentation loop is complete.
 - This instruction does not authorize unconfirmed business decisions or automatic Git commits/pushes. Retain the existing commit/push reminder and explicit-user-instruction rule.
