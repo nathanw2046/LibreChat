@@ -76,8 +76,8 @@ describe('employee workspace proxy', () => {
       } as unknown as Request,
       response(),
     );
-    const [url] = (globalThis.fetch as jest.Mock).mock.calls[0];
-    expect(new URL(url).search).toBe('?conversation_id=' + thread + '&before=' + employee);
+    const [url] = jest.mocked(globalThis.fetch).mock.calls[0];
+    expect(new URL(String(url)).search).toBe('?conversation_id=' + thread + '&before=' + employee);
   });
   it('passes the watch conversation on reads and writes and report references only on message sends', async () => {
     await employeeAppHandler('watch')(
@@ -98,9 +98,9 @@ describe('employee workspace proxy', () => {
         response(),
       );
     }
-    const calls = (globalThis.fetch as jest.Mock).mock.calls;
-    expect(new URL(calls[0][0]).search).toBe('?conversation_id=' + thread);
-    expect(calls.slice(1).map(([, options]) => JSON.parse(options.body))).toEqual([
+    const calls = jest.mocked(globalThis.fetch).mock.calls;
+    expect(new URL(String(calls[0][0])).search).toBe('?conversation_id=' + thread);
+    expect(calls.slice(1).map(([, options]) => JSON.parse(String(options?.body)))).toEqual([
       { conversation_id: thread, active: true },
       { conversation_id: thread, report_id: employee },
       { conversation_id: thread },
@@ -128,9 +128,9 @@ describe('employee workspace proxy', () => {
       } as unknown as Request,
       response(),
     );
-    const [url, opts] = (globalThis.fetch as jest.Mock).mock.calls[0];
+    const [url, opts] = jest.mocked(globalThis.fetch).mock.calls[0];
     expect(String(url)).toBe('https://mt.example/api/v1/lc-apps/employees/' + employee + '/memory');
-    expect(JSON.parse(opts.body)).toEqual({ content: '偏好', revision: 4 });
-    expect(opts.headers.Authorization).toBe('Bearer visitor');
+    expect(JSON.parse(String(opts?.body))).toEqual({ content: '偏好', revision: 4 });
+    expect(opts?.headers).toMatchObject({ Authorization: 'Bearer visitor' });
   });
 });

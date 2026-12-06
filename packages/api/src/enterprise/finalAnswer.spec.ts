@@ -70,7 +70,7 @@ describe('MT attachment and quota errors', () => {
     expect(applyFinalAnswerGuard(response, { interrupted: false, question: '读一下附件' })).toBe(
       true,
     );
-    expect(response?.content?.at(-1)?.text).toContain(word);
-    expect(response?.content?.at(-1)?.text).not.toContain('统计口径');
+    expect(response?.content?.[response.content.length - 1]?.text).toContain(word);
+    expect(response?.content?.[response.content.length - 1]?.text).not.toContain('统计口径');
   });
 });
