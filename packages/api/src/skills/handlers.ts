@@ -37,6 +37,7 @@ import type { ServerRequest, StrategyFunctions } from '~/types';
 import type { SkillDeletionProgress } from './deletion';
 import { extractSkillContent, inspectContentWithTraversal } from '~/protection';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
+import { enterpriseAccess } from '~/enterprise/access';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getDeploymentSkillIds } from './deployment';
 import { resolveDownloadPath } from '~/storage/path';
@@ -400,7 +401,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       );
 
       const result = await listSkillsByAccess({
-        accessibleIds: mergedIds,
+        accessibleIds: await enterpriseAccess.filterIds('skill', mergedIds, user.id),
         category: typeof category === 'string' && category.length > 0 ? category : undefined,
         search: typeof search === 'string' && search.length > 0 ? search : undefined,
         manageTenantId: options?.manageTenantId,

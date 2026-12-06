@@ -24,6 +24,7 @@ import {
 } from '~/utils';
 import { getModelCacheTokenConfigKey, isScopedTokenConfigKey } from '~/endpoints/keys';
 import { createSSRFSafeAgents, validateEndpointURL } from '~/auth';
+import { rethrowAuthenticationFailure } from '~/auth/failure';
 import { standardCache, tokenConfigCache } from '~/cache';
 
 type SSRFSafeAgents = ReturnType<typeof createSSRFSafeAgents>;
@@ -59,6 +60,8 @@ function shareInFlight<T>(
 }
 
 export interface FetchModelsParams {
+  /** Fail closed rather than converting discovery failures to an empty list. */
+  strict?: boolean;
   /** User ID for API requests */
   user?: string;
   /** API key for authentication */
@@ -216,6 +219,7 @@ export async function fetchModels({
   headers,
   userObject,
   skipCache = false,
+  strict = false,
 }: FetchModelsParams): Promise<string[]> {
   let models: string[] = [];
   const isCustomAnthropic = provider === EModelEndpoint.anthropic;
@@ -250,7 +254,7 @@ export async function fetchModels({
   // and `userObject` are supplied, since that's the signal the caller is
   // resolving headers against a specific user's identity.
   const hasUserScopedHeaders = !!headers && Object.keys(headers).length > 0 && !!userObject;
-  const shouldCache = !skipCache && !(userIdQuery && user) && !hasUserScopedHeaders;
+  const shouldCache = !strict && !skipCache && !(userIdQuery && user) && !hasUserScopedHeaders;
   const cacheKey = shouldCache ? modelsCacheKey(baseURL ?? '', apiKey, provider) : '';
   const modelsCache = shouldCache ? standardCache(CacheKeys.MODEL_QUERIES) : null;
   if (modelsCache && cacheKey) {
@@ -367,10 +371,20 @@ export async function fetchModels({
         logger.warn('[fetchModels] Failed to cache token config:', getSafeErrorMetadata(error));
       }
     }
+    if (
+      !Array.isArray(input?.data) ||
+      input.data.some((item: { id?: unknown }) => typeof item?.id !== 'string')
+    ) {
+      throw new Error('Invalid model catalog');
+    }
     models = input.data.map((item: { id: string }) => item.id);
   } catch (error) {
     const logMessage = `Failed to fetch models from ${azure ? 'Azure ' : ''}${name} API`;
     logAxiosError({ message: logMessage, error: error as Error });
+    rethrowAuthenticationFailure(error);
+    if (strict) {
+      throw new Error('Model catalog unavailable');
+    }
   }
 
   await cacheModelList(modelsCache, cacheKey, models);

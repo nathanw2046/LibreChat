@@ -2181,3 +2181,67 @@ html[data-input-modality='keyboard']
 .ReactVirtualized__Grid {
   direction: inherit !important;
 }
+
+
+.employee-chat-workspace [data-chat-pane] {
+  min-height: 0;
+  flex: 1 1 0%;
+  overflow: hidden;
+}
+.employee-chat-workspace [data-composer-band] {
+  flex-shrink: 0;
+}
+.employee-message-scroll {
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--text-secondary) transparent;
+}
+
+/* Employee navigation uses the same hierarchy as LC conversation sections. */
+.employee-sidebar a, .employee-sidebar .emp-action {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.employee-sidebar .emp-action, .emp-thread, .emp-default {
+  min-height: 36px;
+}
+.emp-thread, .emp-default, .emp-section-line {
+  display: flex;
+  align-items: center;
+}
+.emp-thread, .emp-default { border-radius: 8px; }
+.emp-thread > a, .emp-default { padding: 8px; line-height: 20px; }
+.emp-thread[data-selected=true], .employee-sidebar a[aria-current=page] {
+  background: #e8e8eb;
+}
+.dark .emp-thread[data-selected=true], .dark .employee-sidebar a[aria-current=page] {
+  background: #37373b;
+}
+.emp-more { opacity: 0; }
+.emp-thread:hover .emp-more, .emp-thread:focus-within .emp-more,
+.emp-thread[data-selected=true] .emp-more { opacity: 1; }
+@media (hover:none) { .emp-more { opacity:1; } }
+.emp-section-line { height:32px; justify-content:space-between; }
+.emp-section-line:has([aria-controls=emp-archive]) { margin-top:10px; }
+.emp-disclosure, .emp-search { display:inline-flex; align-items:center; border-radius:8px; }
+.emp-disclosure {
+  height:32px; gap:4px; padding:0 4px; font-size:12px; font-weight:500; color:var(--text-secondary);
+}
+.emp-search { width:28px;height:28px; justify-content:center; }
+.emp-disclosure:hover,.emp-search:hover {background:var(--surface-hover);}
+.emp-disclosure svg {width:12px;height:12px;transition:transform 200ms;}
+.emp-disclosure[aria-expanded=false] svg {transform:rotate(-90deg);}
+.emp-quiet {font-size:12px;color:var(--text-secondary);padding:6px 4px;}
+@media(prefers-reduced-motion:reduce){.emp-disclosure svg {transition:none;}}
+
+
+.work-inbox-tabs [role="tab"] {
+  border-bottom: 3px solid transparent;
+  border-radius: 4px 4px 0 0;
+}
+.work-inbox-tabs [role="tab"][aria-selected="true"] {
+  border-bottom-color: currentColor;
+  font-weight: 600;
+}

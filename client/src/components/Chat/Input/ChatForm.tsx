@@ -200,6 +200,9 @@ const ChatForm = memo(function ChatForm({
 
   const { requiresKey } = useRequiresKey();
   const target = useTargetContext();
+  const targetErrorKey = target.unavailable
+    ? 'com_error_model_not_found'
+    : 'com_ui_chat_target_failed';
   const methods = useChatFormContext();
   const {
     generateConversation,
@@ -875,7 +878,7 @@ const ChatForm = memo(function ChatForm({
       )}
       {target.failed && (
         <p role="alert" className="text-text-secondary px-5 pb-2 text-sm">
-          {localize('com_ui_chat_target_failed')}{' '}
+          {localize(target.empty ? 'com_ui_no_models_available' : targetErrorKey)}{' '}
           <button type="button" className="underline" onClick={target.retry}>
             {localize('com_ui_retry')}
           </button>

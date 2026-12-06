@@ -2637,11 +2637,20 @@ export const endpointSchema = baseEndpointSchema.merge(
      * reads can show which key is configured without returning the secret. */
     apiKeyPreview: z.string().optional(),
     baseURL: z.string(),
-    models: z.object({
-      default: z.array(modelItemSchema).min(1),
-      fetch: z.boolean().optional(),
-      userIdQuery: z.boolean().optional(),
-    }),
+    /** Same-origin, server-only URL for permission-aware model metadata. */
+    resourcesURL: z.string().url().optional(),
+    models: z
+      .object({
+        default: z.array(modelItemSchema).default([]),
+        fetch: z.boolean().optional(),
+        userIdQuery: z.boolean().optional(),
+        /** Permission-scoped catalogs never fall back to shared defaults. */
+        strict: z.boolean().optional(),
+        refreshIntervalMs: z.number().int().min(1000).max(300000).optional(),
+      })
+      .refine((models) => models.default.length > 0 || (models.fetch && models.strict), {
+        message: 'A default model is required unless strict discovery is enabled',
+      }),
     iconURL: z.string().optional(),
     modelDisplayLabel: z.string().optional(),
     /**
@@ -4058,6 +4067,7 @@ export function supportsConversationTitleOwnership(config?: {
 }
 
 export type TStartupConfig = {
+  accountMenu?: { fields: ('name' | 'id' | 'email')[]; revision: string } | null;
   conversationTitleOwnershipVersion?: typeof CONVERSATION_TITLE_OWNERSHIP_VERSION;
   appTitle: string;
   socialLogins?: string[];
@@ -4894,6 +4904,61 @@ export const DEFAULT_CONFIG_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_CONFIG_CACHE_MAX_ENTRIES = 1000;
 
 export const configSchema = z.object({
+  /** Opt-in application-session lifecycle binding; upstream installations retain native behavior. */
+  openIdSessionBinding: z
+    .object({
+      enabled: z.boolean().default(false),
+      applicationId: z.string().trim().min(1).max(160),
+      waitTimeoutMs: z.number().int().min(100).max(30000).default(10000),
+      pollIntervalMs: z.number().int().min(10).max(1000).default(100),
+      maxRefreshHistory: z.number().int().min(1).max(4096).default(256),
+    })
+    .optional(),
+  enterpriseAccess: z
+    .object({
+      url: z
+        .string()
+        .url()
+        .refine((value) => {
+          const url = new URL(value);
+          return (
+            !url.username &&
+            !url.password &&
+            !url.hash &&
+            !url.search &&
+            (url.protocol === 'https:' ||
+              (url.protocol === 'http:' &&
+                ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+          );
+        }, 'Use HTTPS or a loopback HTTP endpoint without credentials'),
+      autoMcp: z
+        .object({
+          model: z.string().min(1).max(160).default('deepseek'),
+          timeoutMs: z.number().int().min(100).max(30000).default(5000),
+          maxServers: z.number().int().min(1).max(10).default(2),
+          maxTools: z.number().int().min(1).max(100).default(12),
+          maxCalls: z.number().int().min(1).max(100).default(12),
+          durationMs: z.number().int().min(1000).max(300000).default(90000),
+          maxSchemaBytes: z.number().int().min(1024).max(131072).default(32000),
+          cards: z
+            .record(
+              z.string().min(1),
+              z.object({
+                description: z.string().min(1).max(1000),
+                revision: z.string().min(1).max(160),
+                readOnly: z.literal(true),
+                // Exact reviewed names and SHA-256 of each canonical tool input schema.
+                tools: z.record(z.string().min(1).max(200), z.string().regex(/^[a-f0-9]{64}$/)),
+              }),
+            )
+            .refine((cards) => Object.keys(cards).length <= 2000),
+        })
+        .optional(),
+      timeoutMs: z.number().int().min(100).max(30000).default(3000),
+      mcpServers: z.record(z.string(), z.string().min(1)).default({}),
+      skills: z.record(z.string().regex(/^[a-f0-9]{24}$/), z.string().min(1)).default({}),
+    })
+    .optional(),
   persistence: persistenceConfigSchema,
   version: z.string(),
   telemetry: telemetrySchema.optional(),
@@ -5895,6 +5960,7 @@ export enum ErrorTypes {
   /**
    * Required CodeAPI resources could not be restored before model invocation.
    */
+  AUTO_MCP_UNAVAILABLE = 'auto_mcp_unavailable',
   RESOURCE_RECOVERY_REQUIRED = 'resource_recovery_required',
   /**
    * Agent selected a stateful Code API workspace scope disabled by the deployment.

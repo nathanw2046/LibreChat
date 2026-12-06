@@ -237,7 +237,7 @@ export const getDisplayValue = ({
       return endpoint.assistantNames[selectedValues.model];
     }
 
-    return selectedValues.model;
+    return endpoint?.modelNames?.[selectedValues.model] ?? selectedValues.model;
   }
 
   if (selectedValues.endpoint) {

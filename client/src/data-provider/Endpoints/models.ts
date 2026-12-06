@@ -26,6 +26,7 @@ export type ModelCatalogOptions = {
 /** Independent endpoint observers share the selected-target query's scoped cache entries. */
 export function useModelCatalog(config?: ModelCatalogConfig, options?: ModelCatalogOptions) {
   const ready = useCatalogReady('models');
+  const userId = useRecoilValue(store.user)?.id ?? '';
   const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
   const { data: endpointsConfig } = useGetEndpointsQuery();
   const { data: startupConfig } = useGetStartupConfig();
@@ -42,13 +43,15 @@ export function useModelCatalog(config?: ModelCatalogConfig, options?: ModelCata
   }, [endpointsConfig, startupConfig, options?.endpoints]);
   const queries = useQueries<UseQueryOptions<TModelsConfig>[]>({
     queries: endpoints.map((endpoint) => ({
-      staleTime: Infinity,
-      refetchOnWindowFocus: false,
+      staleTime: endpointsConfig?.[endpoint]?.catalogRefreshMs ?? Infinity,
+      refetchInterval: endpointsConfig?.[endpoint]?.catalogRefreshMs ?? false,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: true,
       refetchOnReconnect: true,
       refetchOnMount: true,
       retry: retryTransientQuery,
       ...config,
-      queryKey: [QueryKeys.models, endpoint],
+      queryKey: userId ? [QueryKeys.models, endpoint, userId] : [QueryKeys.models, endpoint],
       queryFn: () => dataService.getModels(endpoint),
       enabled: queriesEnabled && (config?.enabled ?? true) && (ready || options?.eager === true),
       initialData: undefined,

@@ -51,6 +51,7 @@ export function configuredModelList(
 }
 import { resolveConfigSecret } from '~/admin/secrets';
 import { validateEndpointURL } from '~/auth';
+import { rethrowAuthenticationFailure } from '~/auth/failure';
 import { tokenConfigCache } from '~/cache';
 import { getSafeErrorMetadata, isUserProvided } from '~/utils';
 
@@ -230,6 +231,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
             BASE_URL,
             API_KEY,
             endpoint.provider ?? '',
+            endpoint.models?.strict ?? false,
             headersFingerprint(endpointHeaders),
           ]),
         )
@@ -253,6 +255,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
             headers: endpointHeaders,
             direct: endpoint.directEndpoint,
             userIdQuery: models.userIdQuery,
+            strict: models.strict,
             tokenKey,
           });
         }
@@ -297,6 +300,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
                 headers: baseURLIsUserProvided ? undefined : endpointHeaders,
                 direct: endpoint.directEndpoint,
                 userIdQuery: models.userIdQuery,
+                strict: models.strict,
                 skipCache: true,
                 /** Fetched with the user's key/URL — always user-scoped */
                 tokenKey: getTokenConfigKey(endpoint, name, req.user?.id ?? '', tenantId),
@@ -308,6 +312,9 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
         }
       }
 
+      if (models?.strict) {
+        throw new Error('Strict model discovery requires server-managed credentials');
+      }
       if (Array.isArray(models?.default)) {
         modelsConfig[name] = models.default.map((model) =>
           typeof model === 'string' ? model : model.name,
@@ -323,6 +330,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
       const settled = settledResults[i];
       const associatedNames = uniqueKeyToEndpointsMap[currentKey];
       if (settled.status === 'rejected') {
+        rethrowAuthenticationFailure(settled.reason);
         logger.warn(
           `[loadConfigModels] Model fetch failed for "${associatedNames.join('", "')}":`,
           getSafeErrorMetadata(settled.reason),
@@ -335,7 +343,13 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
         const defaults = (endpoint.models?.default ?? []).map((m) =>
           typeof m === 'string' ? m : m.name,
         );
-        modelsConfig[name] = !modelData?.length ? defaults : modelData;
+        if (endpoint.models?.strict && settled.status === 'rejected') {
+          throw new Error('Model catalog unavailable');
+        }
+        modelsConfig[name] = modelData;
+        if (!endpoint.models?.strict && !modelData?.length) {
+          modelsConfig[name] = defaults;
+        }
       }
 
       /** A shared fetch caches token config under one endpoint's tokenKey;

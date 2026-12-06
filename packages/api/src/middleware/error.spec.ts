@@ -2,7 +2,9 @@ import { logger, tenantStorage } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { ValidationError, MongoServerError, CustomError } from '~/types';
 import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from '~/mcp/errors';
+import { OpenIDFamilyError } from '~/auth/openid/familyErrors';
 import { ErrorController, createCustomError } from './error';
+import { EnterpriseAccessError } from '~/enterprise/access';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 
 // Mock the logger
@@ -231,7 +233,7 @@ describe('ErrorController', () => {
   });
 
   describe('OpenIDReauthRequiredError handling', () => {
-    it('should map a re-auth error to a 401 carrying the actionable message', () => {
+    it('maps a re-auth error to a safe actionable 401 contract', () => {
       const error = new OpenIDReauthRequiredError(
         'OpenID token is expired or unavailable; re-authentication is required to resolve {{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
       );
@@ -240,10 +242,15 @@ describe('ErrorController', () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(401);
       expect(mockRes.send).toHaveBeenCalledWith({
-        error: 'invalid_token',
-        message:
-          'OpenID token is expired or unavailable; re-authentication is required to resolve {{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
+        error: expect.objectContaining({
+          code: 'AUTH_ACCESS_TOKEN_REQUIRED',
+          origin: 'openid',
+          recovery: 'refresh',
+        }),
       });
+      expect(JSON.stringify((mockRes.send as jest.Mock).mock.calls)).not.toContain(
+        'LIBRECHAT_OPENID_ACCESS_TOKEN',
+      );
     });
 
     it('should carry a 401 statusCode for callers that read the status directly', () => {
@@ -255,6 +262,53 @@ describe('ErrorController', () => {
 
       expect(mockRes.status).not.toHaveBeenCalledWith(500);
       expect(mockRes.send).not.toHaveBeenCalledWith('An unknown error occurred.');
+    });
+  });
+
+  describe('trusted local session errors', () => {
+    it('keeps a revoked family terminal ahead of a structural custom body', () => {
+      const error = Object.assign(new OpenIDFamilyError('OPENID_FAMILY_REVOKED'), {
+        body: { message: 'private-cookie-value' },
+      });
+      ErrorController(error, mockReq, mockRes, mockNext);
+      expect(mockRes.status).toHaveBeenCalledWith(401);
+      expect(mockRes.send).toHaveBeenCalledWith({
+        error: expect.objectContaining({
+          code: 'OPENID_FAMILY_REVOKED',
+          origin: 'openid_session',
+          recovery: 'reauthenticate',
+        }),
+      });
+      expect(JSON.stringify((mockRes.send as jest.Mock).mock.calls)).not.toContain(
+        'private-cookie-value',
+      );
+    });
+
+    it('preserves temporary session storage failures as503', () => {
+      ErrorController(
+        new OpenIDFamilyError('OPENID_FAMILY_UNAVAILABLE'),
+        mockReq,
+        mockRes,
+        mockNext,
+      );
+      expect(mockRes.status).toHaveBeenCalledWith(503);
+      expect(mockRes.send).toHaveBeenCalledWith({
+        error: expect.objectContaining({
+          recovery: 'manual_retry',
+          origin: 'openid_session',
+        }),
+      });
+    });
+
+    it('retains a true enterprise permission denial without claiming CD expired', () => {
+      ErrorController(new EnterpriseAccessError(403), mockReq, mockRes, mockNext);
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(mockRes.send).toHaveBeenCalledWith({
+        error: expect.objectContaining({
+          recovery: 'none',
+          origin: 'mt_admission',
+        }),
+      });
     });
   });
 

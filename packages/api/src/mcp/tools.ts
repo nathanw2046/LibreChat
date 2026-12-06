@@ -18,6 +18,7 @@ import { canUseAppConnection, requiresEphemeralUserConnection } from './utils';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from './zod';
 import { STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { getMCPToolCatalogGeneration } from './toolsChanged';
+import { enterpriseAccess } from '~/enterprise/access';
 import { isMCPToolResultError } from './status';
 import { isToolHiddenFromModel } from './apps';
 
@@ -35,6 +36,7 @@ export function createMCPStructuredTool(
     ...fields,
     description: fields.description || `${fields.name} tool`,
     func: async (input, runManager, config) => {
+      await enterpriseAccess.assertTool(fields.name);
       const invocation = config as typeof config & {
         toolCall?: { id?: string };
         configurable?: { __librechatBackgroundToolInvocation?: boolean };
@@ -47,11 +49,13 @@ export function createMCPStructuredTool(
       };
       const approvalInvocation = await assertToolApprovalExecution(tool, invocation);
       const childConfig = patchConfig(config, { callbacks: runManager?.getChild() });
+      childConfig.signal = enterpriseAccess.executionSignal(config?.signal);
       const result = await AsyncLocalStorageProviderSingleton.runWithConfig(
         pickRunnableConfigKeys(childConfig),
         () =>
           withToolApprovalTransport(invocation, () => func(input, childConfig), approvalInvocation),
       );
+      await enterpriseAccess.assertResult(fields.name);
       if (Array.isArray(result) && result.length === 2 && isMCPToolResultError(result)) {
         return [
           new ToolMessage({

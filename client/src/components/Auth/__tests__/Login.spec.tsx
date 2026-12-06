@@ -7,6 +7,7 @@ import * as miscDataProvider from '~/data-provider/Misc/queries';
 import * as authMutations from '~/data-provider/Auth/mutations';
 import * as authQueries from '~/data-provider/Auth/queries';
 import AuthLayout from '~/components/Auth/AuthLayout';
+import { clearLogoutIntent } from '~/utils/logout';
 import Login from '~/components/Auth/Login';
 
 jest.mock('librechat-data-provider/react-query');
@@ -249,6 +250,26 @@ describe('OAuth rejection redirects', () => {
 
       await waitFor(() => expect(getByTestId(document.body, 'login-button')).toBeInTheDocument());
       expect(mockShowToast).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('explicit authentication recovery landing', () => {
+  afterEach(() => {
+    clearLogoutIntent();
+    window.history.replaceState({}, '', '/login');
+  });
+  test.each(['logout=unconfirmed', 'logout=complete', 'reauth=required'])(
+    'keeps the manual login form when auto SSO is enabled and %s is present',
+    (marker) => {
+      window.history.replaceState({}, '', `/login?${marker}`);
+      const { getByTestId } = setup({
+        useGetStartupConfigReturnValue: {
+          ...mockStartupConfig,
+          data: { ...mockStartupConfig.data, openidAutoRedirect: true },
+        },
+      } as never);
+      expect(getByTestId('login-button')).toBeInTheDocument();
     },
   );
 });

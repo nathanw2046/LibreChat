@@ -75,7 +75,16 @@ const AUTH_REDIRECT_STORAGE_KEY = 'librechat.auth.redirect.startedAt';
 const AUTH_REDIRECT_DEDUPE_MS = 15_000;
 const TOKEN_REFRESH_BUFFER_MS = 2 * 60 * 1000;
 
-type RetryableAxiosRequestConfig = AxiosRequestConfig & { _retry?: boolean };
+type RecoveryBudget = {
+  deadline: number;
+  refreshed: boolean;
+  replayed: boolean;
+};
+
+type RetryableAxiosRequestConfig = AxiosRequestConfig & {
+  _retry?: boolean;
+  _authRecovery?: RecoveryBudget;
+};
 
 type AuthRecoveryState = {
   lastRedirectStartedAt: number;
@@ -326,7 +335,11 @@ const redirectToLoginOnce = () => {
     return;
   }
 
-  const href = endpoints.apiBaseUrl() + endpoints.buildLoginRedirectUrl();
+  const [path, query] = (endpoints.apiBaseUrl() + endpoints.buildLoginRedirectUrl()).split('?');
+  const params = new URLSearchParams(query);
+  params.set('redirect', 'false');
+  params.set('reauth', 'required');
+  const href = `${path}?${params.toString()}`;
   setAuthRedirectStartedAt();
   window.dispatchEvent(
     new CustomEvent(AUTH_REDIRECT_EVENT, { detail: { href, inDocument: false } }),
@@ -399,17 +412,158 @@ const shouldRefreshBeforeRequest = (url?: string) => {
   return timeUntilExpiry > 0 && timeUntilExpiry <= TOKEN_REFRESH_BUFFER_MS;
 };
 
-const refreshBeforeRequest = async (url?: string) => {
-  const state = getAuthRecoveryState();
-  if (state.refreshPromise && !isAuthRecoveryEndpoint(url)) {
-    return state.refreshPromise.catch(() => null);
+const isApplicationRequest = (url?: string, baseURL?: string): boolean => {
+  if (!url) return false;
+  try {
+    const base = new URL(baseURL || window.location.origin, window.location.origin);
+    return new URL(url, base).origin === window.location.origin;
+  } catch {
+    return false;
   }
+};
 
-  if (!shouldRefreshBeforeRequest(url)) {
+const canReplay = (method = 'get') => ['get', 'head', 'options'].includes(method.toLowerCase());
+
+const getRecoveryBudget = (config: RetryableAxiosRequestConfig): RecoveryBudget => {
+  config._authRecovery ??= {
+    deadline: Date.now() + getClientLimit('refreshMs'),
+    refreshed: false,
+    replayed: config._retry === true,
+  };
+  return config._authRecovery;
+};
+
+const withinRecoveryDeadline = async <T>(
+  start: () => Promise<T>,
+  budget: RecoveryBudget,
+): Promise<T> => {
+  const remaining = budget.deadline - Date.now();
+  if (remaining <= 0) throw new Error('Authentication recovery timed out');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      start(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Authentication recovery timed out')), remaining);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/** The caller has just awaited our own refresh endpoint, not an arbitrary upstream request. */
+const readRefreshResponse = (error: unknown) => {
+  if (!error || typeof error !== 'object' || !('response' in error)) return null;
+  const response = error.response;
+  if (!response || typeof response !== 'object' || !('status' in response)) return null;
+  if (typeof response.status !== 'number') return null;
+  return { status: response.status, data: 'data' in response ? response.data : undefined };
+};
+
+const isTerminalRefreshFailure = (error: unknown): boolean => {
+  const response = readRefreshResponse(error);
+  if (!response || (response.status !== 401 && response.status !== 403)) return false;
+  return getRecoveryAction(response.data) !== 'none';
+};
+
+/** Typed downstream failures cannot ask the global interceptor to refresh CD credentials. */
+const getRecoveryAction = (payload: unknown): 'refresh' | 'reauthenticate' | 'none' => {
+  if (!payload || typeof payload !== 'object' || !('error' in payload)) return 'refresh';
+  const error = payload.error;
+  if (!error || typeof error !== 'object') return 'refresh';
+  if (
+    !('origin' in error) ||
+    (error.origin !== 'openid' &&
+      error.origin !== 'mt_admission' &&
+      error.origin !== 'openid_session')
+  )
+    return 'none';
+  if ('recovery' in error) {
+    if (error.recovery === 'reauthenticate') return 'reauthenticate';
+    if (error.recovery !== 'refresh') return 'none';
+  }
+  return 'refresh';
+};
+
+const publicRecoveryCodes = new Set([
+  'AUTH_ACCESS_TOKEN_REQUIRED',
+  'AUTH_ACCESS_DENIED',
+  'AUTH_DEPENDENCY_UNAVAILABLE',
+  'OPENID_FAMILY_REAUTH_REQUIRED',
+  'OPENID_FAMILY_REVOKED',
+  'OPENID_FAMILY_UNAVAILABLE',
+  'OPENID_FAMILY_IDENTITY_MISMATCH',
+  'AUTH_REFRESH_OUTCOME_UNKNOWN',
+]);
+
+/** Copy only the approved contract from our refresh endpoint, never raw provider diagnostics. */
+const refreshFailureResponse = (failure: unknown): Response => {
+  const response = readRefreshResponse(failure);
+  const status = response?.status === 403 ? 403 : 503;
+  const fallback = {
+    code: status === 403 ? 'AUTH_ACCESS_DENIED' : 'AUTH_DEPENDENCY_UNAVAILABLE',
+    origin: 'openid',
+    credential_target: 'cd',
+    recovery: status === 403 ? 'none' : 'manual_retry',
+    operation_state: 'unknown',
+  };
+  const payload = response?.data;
+  let body = fallback;
+  if (payload && typeof payload === 'object' && 'error' in payload) {
+    const error = payload.error;
+    if (
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      typeof error.code === 'string' &&
+      publicRecoveryCodes.has(error.code) &&
+      'origin' in error &&
+      typeof error.origin === 'string' &&
+      ['openid', 'mt_admission', 'openid_session'].includes(error.origin) &&
+      'credential_target' in error &&
+      typeof error.credential_target === 'string' &&
+      ['cd', 'mt', 'lc'].includes(error.credential_target) &&
+      'recovery' in error &&
+      typeof error.recovery === 'string' &&
+      ['refresh', 'none', 'manual_retry', 'reauthenticate'].includes(error.recovery)
+    ) {
+      body = {
+        code: error.code,
+        origin: error.origin,
+        credential_target: error.credential_target,
+        recovery: error.recovery,
+        operation_state: 'unknown',
+      };
+    }
+  }
+  return new Response(JSON.stringify({ error: body }), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+
+const refreshBeforeRequest = async (
+  config: RetryableAxiosRequestConfig,
+): Promise<string | null> => {
+  if (
+    !isApplicationRequest(config.url, config.baseURL) ||
+    isAuthRecoveryEndpoint(config.url) ||
+    config._retry
+  )
     return null;
-  }
 
-  return startAuthRecovery(false).catch(() => null);
+  const active = getAuthRecoveryState().refreshPromise;
+  if (!active && !shouldRefreshBeforeRequest(config.url)) return null;
+  const budget = getRecoveryBudget(config);
+  if (budget.refreshed) return null;
+  budget.refreshed = true;
+  try {
+    return await withinRecoveryDeadline(() => active ?? startAuthRecovery(false), budget);
+  } catch (error) {
+    if (isTerminalRefreshFailure(error)) redirectToLoginOnce();
+    throw error;
+  }
 };
 
 const withAuthorization = (options: RequestInit | undefined, token: string | null): RequestInit => {
@@ -456,42 +610,50 @@ const needsAuthRecovery = (response: Response, url: string) =>
   getBearerToken() != null;
 
 async function _authenticatedFetch(url: string, options?: RequestInit): Promise<Response> {
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || !isApplicationRequest(url)) {
     return fetch(url, options);
   }
 
-  const token = (await refreshBeforeRequest(url)) ?? getBearerToken();
-  let response = await fetch(url, withAuthorization(options, token));
+  const config: RetryableAxiosRequestConfig = { url, method: options?.method ?? 'get' };
+  const token = (await refreshBeforeRequest(config)) ?? getBearerToken();
+  const response = await fetch(url, withAuthorization(options, token));
   if ((await redirectIfTwoFactorSetupRequired(response)) || !needsAuthRecovery(response, url)) {
     return response;
   }
+  const action = getRecoveryAction(
+    await response
+      .clone()
+      .json()
+      .catch(() => null),
+  );
+  if (action === 'reauthenticate') redirectToLoginOnce();
+  if (action !== 'refresh') return response;
 
-  const supersedingToken = getSupersedingToken(token);
-  if (supersedingToken) {
-    await response.body?.cancel().catch(() => undefined);
-    response = await fetch(url, withAuthorization(options, supersedingToken));
-    if ((await redirectIfTwoFactorSetupRequired(response)) || !needsAuthRecovery(response, url)) {
-      return response;
+  const budget = getRecoveryBudget(config);
+  if (budget.replayed || budget.deadline <= Date.now()) return response;
+  let recovered = getSupersedingToken(token);
+  if (!recovered && !budget.refreshed) {
+    budget.refreshed = true;
+    try {
+      recovered = await withinRecoveryDeadline(() => startAuthRecovery(false), budget);
+    } catch (error) {
+      if (isTerminalRefreshFailure(error)) {
+        redirectToLoginOnce();
+        return response;
+      }
+      await response.body?.cancel().catch(() => undefined);
+      return refreshFailureResponse(error);
     }
+    if (!recovered) redirectToLoginOnce();
   }
 
-  let refreshedToken: string | null;
-  try {
-    refreshedToken = await startAuthRecovery(false);
-  } catch {
-    redirectToLoginOnce();
-    return response;
-  }
-
-  if (!refreshedToken) {
-    redirectToLoginOnce();
-    return response;
-  }
-
+  // An already-sent mutation needs a receipt/idempotency contract, not a generic auth replay.
+  if (!recovered || !canReplay(config.method) || budget.deadline <= Date.now()) return response;
+  budget.replayed = true;
   await response.body?.cancel().catch(() => undefined);
-  const retriedResponse = await fetch(url, withAuthorization(options, refreshedToken));
-  await redirectIfTwoFactorSetupRequired(retriedResponse);
-  return retriedResponse;
+  const retried = await fetch(url, withAuthorization(options, recovered));
+  await redirectIfTwoFactorSetupRequired(retried);
+  return retried;
 }
 
 if (typeof window !== 'undefined') {
@@ -501,7 +663,7 @@ if (typeof window !== 'undefined') {
   axios.defaults.withXSRFToken = false;
 
   axios.interceptors.request.use(async (config) => {
-    const token = await refreshBeforeRequest(config.url);
+    const token = await refreshBeforeRequest(config as RetryableAxiosRequestConfig);
     if (token) {
       setRequestAuthorizationHeader(config, token);
     }
@@ -527,18 +689,14 @@ if (typeof window !== 'undefined') {
         }
       }
 
-      const isRefreshRequest = originalRequest.url?.includes('/api/auth/refresh') === true;
-      if (isAuthRecoveryEndpoint(originalRequest.url) && !isRefreshRequest) {
+      if (
+        !isApplicationRequest(originalRequest.url, originalRequest.baseURL) ||
+        isAuthRecoveryEndpoint(originalRequest.url)
+      ) {
         return Promise.reject(error);
       }
 
-      if (isRefreshRequest && getAuthRecoveryState().refreshPromise) {
-        return Promise.reject(error);
-      }
-
-      /** Skip refresh when the Authorization header has been cleared (e.g. during logout),
-       *  but allow the shared link data request to proceed so private shares can still
-       *  recover auth/redirect without unrelated share-page queries forcing login. */
+      /** Shared/private share reads can recover a cold session without a bearer. */
       if (
         !axios.defaults.headers.common['Authorization'] &&
         !(
@@ -546,52 +704,40 @@ if (typeof window !== 'undefined') {
           (isSharedMessagesRequest(originalRequest.url, originalRequest.method) ||
             isShareForkRequest(originalRequest.url, originalRequest.method))
         )
-      ) {
+      )
+        return Promise.reject(error);
+
+      if (isAuthRedirectInProgress() || error.response.status !== 401) {
         return Promise.reject(error);
       }
+      const action = getRecoveryAction(error.response.data);
+      if (action === 'reauthenticate') redirectToLoginOnce();
+      if (action !== 'refresh') return Promise.reject(error);
 
-      if (isAuthRedirectInProgress()) {
+      const budget = getRecoveryBudget(originalRequest);
+      if (originalRequest._retry || budget.replayed || budget.deadline <= Date.now()) {
         return Promise.reject(error);
       }
-
-      if (error.response.status === 401 && !originalRequest._retry) {
-        const supersedingToken = isRefreshRequest
-          ? null
-          : getSupersedingToken(getRequestBearerToken(originalRequest));
-        if (supersedingToken) {
-          setRequestAuthorizationHeader(originalRequest, supersedingToken);
-          return axios(originalRequest);
-        }
-
-        const hasActiveRecovery = getAuthRecoveryState().refreshPromise != null;
-        if (!hasActiveRecovery) {
-          console.warn('401 error, refreshing token');
-        }
-        originalRequest._retry = true;
-
+      // Charge before every branch, including a token another request just refreshed.
+      originalRequest._retry = true;
+      let token = getSupersedingToken(getRequestBearerToken(originalRequest));
+      if (!token && !budget.refreshed) {
+        budget.refreshed = true;
         try {
-          const token = await startAuthRecovery(
-            // Handle edge case where we get a blank screen if the initial 401 error is from a refresh token request
-            isRefreshRequest,
-          );
-
-          if (token) {
-            setRequestAuthorizationHeader(originalRequest, token);
-            return await axios(originalRequest);
-          }
-
-          redirectToLoginOnce();
-          return Promise.reject(error);
-        } catch {
-          /** A rejected refresh (stale/invalid session → 401/403) must route to
-           *  login just like an empty-token refresh, otherwise the original 401
-           *  surfaces to the caller (e.g. the share fork button) with no redirect. */
-          redirectToLoginOnce();
-          return Promise.reject(error);
+          token = await withinRecoveryDeadline(() => startAuthRecovery(false), budget);
+        } catch (failure) {
+          if (isTerminalRefreshFailure(failure)) redirectToLoginOnce();
+          return Promise.reject(failure);
         }
+        if (!token) redirectToLoginOnce();
       }
 
-      return Promise.reject(error);
+      if (!token || !canReplay(originalRequest.method) || budget.deadline <= Date.now()) {
+        return Promise.reject(error);
+      }
+      budget.replayed = true;
+      setRequestAuthorizationHeader(originalRequest, token);
+      return axios(originalRequest);
     },
   );
 }

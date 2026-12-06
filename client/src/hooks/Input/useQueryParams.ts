@@ -127,6 +127,7 @@ export default function useQueryParams({
   const requestIdentity = useMemo(() => {
     const params = new URLSearchParams(searchIdentity);
     params.delete(PROJECT_ID_SEARCH_PARAM);
+    params.delete('employee');
     return params.toString();
   }, [searchIdentity]);
   const previousRequestIdentityRef = useRef(requestIdentity);
@@ -175,6 +176,8 @@ export default function useQueryParams({
     if (projectId) {
       preservedParams.set(PROJECT_ID_SEARCH_PARAM, projectId);
     }
+    const employee = new URLSearchParams(routeRef.current.search).get('employee');
+    if (employee) preservedParams.set('employee', employee);
     return preservedParams;
   }, []);
 
@@ -667,6 +670,7 @@ export default function useQueryParams({
       delete queryParams.q;
       delete queryParams.submit;
       delete queryParams[PROJECT_ID_SEARCH_PARAM];
+      delete queryParams.employee;
       const validSettings = processValidSettings(queryParams);
 
       return { decodedPrompt, validSettings, shouldAutoSubmit };

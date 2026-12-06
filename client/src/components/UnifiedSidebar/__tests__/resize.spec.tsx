@@ -1,4 +1,5 @@
 import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { render, fireEvent, screen } from '@testing-library/react';
 import { createResizeMeasure } from '../resize';
 import Sidebar from '../Sidebar';
@@ -31,6 +32,7 @@ const renderSidebar = (direction: 'ltr' | 'rtl') => {
         onResizeKeyboard={onResizeKeyboard}
       />
     </div>,
+    { wrapper: MemoryRouter },
   );
   const handle = screen.getByRole('separator');
   handle.style.direction = direction;

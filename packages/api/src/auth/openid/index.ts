@@ -1,4 +1,7 @@
 export * from './errors';
+export * from './familyErrors';
+export * from './family';
+export * from './identityFailure';
 export * from './flight';
 export * from './delivery';
 export * from './bridge';

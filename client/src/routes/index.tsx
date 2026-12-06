@@ -1,4 +1,4 @@
-import { createBrowserRouter, Navigate, Outlet } from 'react-router-dom';
+import { createBrowserRouter, Navigate, Outlet, useSearchParams } from 'react-router-dom';
 import {
   Login,
   VerifyEmail,
@@ -65,6 +65,21 @@ const loadResponseReview = () =>
 
 const loadSearch = () =>
   importWithRecovery(() => import('./Search')).then((m) => ({ Component: m.default }));
+
+function ChatEntry() {
+  const [params] = useSearchParams();
+  const employee = params.get('employee');
+  return employee ? (
+    <Navigate replace to={'/employees/' + encodeURIComponent(employee)} />
+  ) : (
+    <ChatRoute />
+  );
+}
+
+const loadEmployeeApp = () =>
+  importWithRecovery(() => import('~/components/Chat/EmployeeApp')).then((m) => ({
+    Component: m.default,
+  }));
 
 const loadMarketplace = () =>
   importWithRecovery(() => import('./Marketplace')).then((m) => ({ Component: m.default }));
@@ -164,7 +179,18 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'c/:conversationId?',
-                  element: <ChatRoute />,
+                  element: <ChatEntry />,
+                },
+                {
+                  path: 'employees/inbox',
+                  lazy: () =>
+                    importWithRecovery(() => import('~/components/Chat/WorkInbox')).then((m) => ({
+                      Component: m.default,
+                    })),
+                },
+                {
+                  path: 'employees/:employeeId?',
+                  lazy: loadEmployeeApp,
                 },
                 {
                   path: 'search',

@@ -1,7 +1,7 @@
 const { ResourceType, PermissionBits } = require('librechat-data-provider');
 const { canAccessResource } = require('./canAccessResource');
 const { getSkillById } = require('~/models');
-const { getDeploymentSkillById } = require('@librechat/api');
+const { getDeploymentSkillById, enterpriseAccess } = require('@librechat/api');
 
 /**
  * Skill-specific middleware factory that checks skill access permissions.
@@ -27,7 +27,7 @@ const canAccessSkillResource = (options) => {
     idResolver: getSkillById,
   });
 
-  return (req, res, next) => {
+  return enterpriseAccess.skillGate((req, res, next) => {
     const rawResourceId = req.params[resourceIdParam];
     const deploymentSkill = rawResourceId ? getDeploymentSkillById(rawResourceId) : null;
     if (!deploymentSkill) {
@@ -48,7 +48,7 @@ const canAccessSkillResource = (options) => {
       resourceInfo: deploymentSkill,
     };
     return next();
-  };
+  }, resourceIdParam);
 };
 
 module.exports = {

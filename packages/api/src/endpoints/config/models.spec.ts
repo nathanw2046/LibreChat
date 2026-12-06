@@ -3,6 +3,7 @@ import { AuthType, PrincipalType, EModelEndpoint } from 'librechat-data-provider
 import type { TEndpoint } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
 
 const mockValidateEndpointURL = jest.fn().mockResolvedValue(undefined);
 jest.mock('~/auth', () => ({
@@ -713,5 +714,43 @@ describe('createLoadConfigModels – scoped discovery', () => {
     await expect(load(request([endpoint('Selected')]), 'selected')).resolves.toEqual({});
     expect(fetchModels).not.toHaveBeenCalled();
     expect(getUserKeyValues).not.toHaveBeenCalled();
+  });
+});
+
+describe('permission-scoped strict model discovery', () => {
+  const endpoint = {
+    name: 'MT',
+    baseURL: 'https://mt.example/v1',
+    apiKey: 'server-key',
+    models: { fetch: true, strict: true, default: ['must-not-leak'] },
+  };
+  function load(fetchModels: jest.Mock) {
+    return createLoadConfigModels({
+      getAppConfig: jest.fn().mockResolvedValue({ endpoints: { custom: [endpoint] } }),
+      getUserKeyValues: jest.fn(),
+      fetchModels,
+    });
+  }
+  it('preserves a successful empty list instead of exposing defaults', async () => {
+    const fetch = jest.fn().mockResolvedValue([]);
+    await expect(load(fetch)({ user: { id: 'alice' } } as ServerRequest)).resolves.toEqual({
+      MT: [],
+    });
+    expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ strict: true }));
+  });
+  it('preserves the exact trusted authentication failure through allSettled', async () => {
+    const error = new OpenIDReauthRequiredError('private-token');
+    await expect(
+      load(jest.fn().mockRejectedValue(error))({
+        user: { id: 'alice' },
+      } as ServerRequest),
+    ).rejects.toBe(error);
+  });
+  it('reports failed discovery instead of exposing defaults', async () => {
+    await expect(
+      load(jest.fn().mockRejectedValue(new Error('down')))({
+        user: { id: 'alice' },
+      } as ServerRequest),
+    ).rejects.toThrow('Model catalog unavailable');
   });
 });

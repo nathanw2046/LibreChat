@@ -120,6 +120,8 @@ export type TEndpointOption = Pick<
 };
 
 export type TEphemeralAgent = {
+  /** Per-turn MCP routing opt-in; not a server-side user preference. */
+  autoMcp?: boolean;
   mcp?: string[];
   web_search?: boolean;
   file_search?: boolean;
@@ -684,6 +686,8 @@ export type ResponsesApiRoute = {
 export type ResponsesApiRouting = Record<string, ResponsesApiRoute>;
 
 export type TConfig = {
+  hasModelAccess?: boolean;
+  catalogRefreshMs?: number;
   responsesApiRouting?: ResponsesApiRouting;
   /** Azure model name -> the `reasoning_effort` values its deployment declares. */
   modelReasoningEfforts?: Record<string, string[]>;

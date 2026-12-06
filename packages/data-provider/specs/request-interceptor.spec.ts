@@ -4,6 +4,7 @@
 import axios from 'axios';
 import type { InternalAxiosRequestConfig } from 'axios';
 import { setTokenHeader } from '../src/headers-helpers';
+import { setClientLimits } from '../src/clientLimits';
 
 /**
  * The response interceptor in request.ts registers at import time when
@@ -100,7 +101,7 @@ afterEach(() => {
 
 function setWindowLocation(overrides: Partial<Location>) {
   Object.defineProperty(window, 'location', {
-    value: { ...window.location, ...overrides },
+    value: { ...window.location, origin: window.location.origin, ...overrides },
     writable: true,
     configurable: true,
   });
@@ -112,6 +113,7 @@ function setTrackedWindowLocation(overrides: Partial<Location>) {
   Object.defineProperty(window, 'location', {
     value: {
       ...window.location,
+      origin: window.location.origin,
       ...overrides,
       get href() {
         return href;
@@ -188,7 +190,7 @@ describe('axios 401 interceptor — Authorization header guard', () => {
     expect(refreshCall[0].url).toContain('api/auth/refresh');
   });
 
-  it('attempts refresh for the share fork POST even without Authorization header', async () => {
+  it('recovers the share fork session without replaying its POST', async () => {
     expect.assertions(2);
     setTokenHeader(undefined);
 
@@ -224,7 +226,7 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       // may reject depending on exact flow
     }
 
-    expect(mockAdapter.mock.calls.length).toBe(3);
+    expect(mockAdapter.mock.calls.length).toBe(2);
     expect(mockAdapter.mock.calls[1][0].url).toContain('api/auth/refresh');
   });
 
@@ -358,7 +360,9 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       // expected rejection
     }
 
-    expect(window.location.href).toBe('/login?redirect_to=%2Fshare%2Fabc123');
+    expect(window.location.href).toBe(
+      '/login?redirect_to=%2Fshare%2Fabc123&redirect=false&reauth=required',
+    );
   });
 
   it('redirects to login when the share fork refresh itself fails (stale session)', async () => {
@@ -388,7 +392,9 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       // expected rejection
     }
 
-    expect(window.location.href).toBe('/login?redirect_to=%2Fshare%2Fabc123');
+    expect(window.location.href).toBe(
+      '/login?redirect_to=%2Fshare%2Fabc123&redirect=false&reauth=required',
+    );
   });
 
   it('redirects to login with redirect_to when authenticated and refresh returns no token on share page', async () => {
@@ -420,7 +426,9 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       // expected rejection
     }
 
-    expect(window.location.href).toBe('/login?redirect_to=%2Fshare%2Fabc123');
+    expect(window.location.href).toBe(
+      '/login?redirect_to=%2Fshare%2Fabc123&redirect=false&reauth=required',
+    );
   });
 
   it('redirects to login with redirect_to when refresh returns no token on regular page', async () => {
@@ -452,10 +460,12 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       // expected rejection
     }
 
-    expect(window.location.href).toBe('/login?redirect_to=%2Fc%2Fsome-conversation');
+    expect(window.location.href).toBe(
+      '/login?redirect_to=%2Fc%2Fsome-conversation&redirect=false&reauth=required',
+    );
   });
 
-  it('redirects to plain /login without redirect_to when already on a login path', async () => {
+  it('routes to manual login without redirect_to when already on a login path', async () => {
     expect.assertions(1);
     setTokenHeader('some-token');
 
@@ -484,7 +494,7 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       // expected rejection
     }
 
-    expect(window.location.href).toBe('/login');
+    expect(window.location.href).toBe('/login?redirect=false&reauth=required');
   });
 
   it('attempts refresh when Authorization header is present', async () => {
@@ -612,7 +622,7 @@ describe('axios 401 interceptor — Authorization header guard', () => {
 
     expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
     expect(hrefWrites).toHaveLength(1);
-    expect(hrefWrites[0]).toBe('/login?redirect_to=%2Fc%2Frace');
+    expect(hrefWrites[0]).toBe('/login?redirect_to=%2Fc%2Frace&redirect=false&reauth=required');
   });
 
   it('settles concurrent idle-tab requests and preserves the deep link when the session is gone', async () => {
@@ -643,7 +653,9 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       ]);
       expect(results.every((result) => result.status === 'rejected')).toBe(true);
       expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
-      expect(hrefWrites).toEqual(['/login?redirect_to=%2Fc%2Fresume%3Fview%3Dchat']);
+      expect(hrefWrites).toEqual([
+        '/login?redirect_to=%2Fc%2Fresume%3Fview%3Dchat&redirect=false&reauth=required',
+      ]);
       expect(events).toEqual(['started', 'finished']);
     } finally {
       window.removeEventListener('authRecovery', listener);
@@ -672,7 +684,7 @@ describe('axios 401 interceptor — Authorization header guard', () => {
     await axios.get('/api/convos').catch(() => undefined);
 
     expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
-    expect(hrefWrites).toEqual(['/login?redirect_to=%2Fc%2Frace']);
+    expect(hrefWrites).toEqual(['/login?redirect_to=%2Fc%2Frace&redirect=false&reauth=required']);
   });
 
   it('refreshes a near-expiry bearer token before sending a request', async () => {
@@ -746,8 +758,7 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       );
 
     await dataRequest.authenticatedFetch('/api/files', {
-      method: 'POST',
-      body: new FormData(),
+      method: 'GET',
     });
 
     expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
@@ -805,7 +816,7 @@ describe('axios 401 interceptor — Authorization header guard', () => {
     }
   });
 
-  it('still refreshes when the replayed request is rejected with the current bearer', async () => {
+  it('ends the budget when the replayed request is rejected with the current bearer', async () => {
     expect.assertions(3);
     setTokenHeader('expired-token');
     const lateRejection = createDeferred<void>();
@@ -833,11 +844,9 @@ describe('axios 401 interceptor — Authorization header guard', () => {
     const lateRequest = axios.get('/api/convos');
     await axios.get('/api/messages');
     lateRejection.resolve();
-    const replayed = await lateRequest;
-
-    expect(replayed.data).toEqual({ ok: true });
-    expect(refreshes).toBe(2);
-    expect(getCallsForUrl('/api/convos')).toHaveLength(3);
+    await expect(lateRequest).rejects.toBeDefined();
+    expect(refreshes).toBe(1);
+    expect(getCallsForUrl('/api/convos')).toHaveLength(2);
   });
 
   it('replays an authenticated fetch whose bearer was superseded without a second refresh', async () => {
@@ -859,7 +868,7 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       .mockReturnValueOnce(lateRejection.promise)
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
 
-    const upload = dataRequest.authenticatedFetch('/api/files', { method: 'POST' });
+    const upload = dataRequest.authenticatedFetch('/api/files', { method: 'GET' });
     await axios.get('/api/messages');
     lateRejection.resolve(new Response(null, { status: 401 }));
     const response = await upload;
@@ -872,7 +881,7 @@ describe('axios 401 interceptor — Authorization header guard', () => {
     );
   });
 
-  it('still refreshes when the replayed fetch is rejected with the current bearer', async () => {
+  it('ends the fetch budget after a superseded-bearer replay is rejected', async () => {
     expect.assertions(4);
     setTokenHeader('expired-token');
     const lateRejection = createDeferred<Response>();
@@ -894,19 +903,17 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
 
-    const upload = dataRequest.authenticatedFetch('/api/files', { method: 'POST' });
+    const upload = dataRequest.authenticatedFetch('/api/files', { method: 'GET' });
     await axios.get('/api/messages');
     lateRejection.resolve(new Response(null, { status: 401 }));
     const response = await upload;
 
-    expect(response.status).toBe(200);
-    expect(refreshes).toBe(2);
+    expect(response.status).toBe(401);
+    expect(refreshes).toBe(1);
     expect(new Headers(fetchSpy.mock.calls[1][1]?.headers).get('Authorization')).toBe(
       'Bearer token-1',
     );
-    expect(new Headers(fetchSpy.mock.calls[2][1]?.headers).get('Authorization')).toBe(
-      'Bearer token-2',
-    );
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it('does not wait on the in-flight recovery when the refresh request itself fails', async () => {
@@ -920,10 +927,177 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       return createAdapterResponse(config, { ok: true });
     });
 
-    const response = await axios.get('/api/messages');
-
-    expect(response.data).toEqual({ ok: true });
+    await expect(axios.get('/api/messages')).rejects.toBeDefined();
     expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
-    expect(getCallsForUrl('/api/messages')).toHaveLength(1);
+    expect(getCallsForUrl('/api/messages')).toHaveLength(0);
+  });
+});
+
+describe('bounded authentication recovery', () => {
+  it('charges every superseding-token replay before it can run again', async () => {
+    setTokenHeader('token-0');
+    let sends = 0;
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      sends += 1;
+      setTokenHeader(`token-${sends}`);
+      return create401Error(config);
+    });
+    await expect(axios.get('/api/models')).rejects.toBeDefined();
+    expect(getCallsForUrl('/api/models')).toHaveLength(2);
+    expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(0);
+    expect((getCallsForUrl('/api/models')[1][0] as RetryableAdapterConfig)._retry).toBe(true);
+  });
+
+  it.each([503, 403])('preserves refresh rejection %i instead of forcing login', async (status) => {
+    setTokenHeader('expired-token');
+    const hrefs = setTrackedWindowLocation({
+      href: 'http://localhost/c/chat',
+      pathname: '/c/chat',
+    });
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) =>
+      config.url?.includes('/api/auth/refresh')
+        ? Promise.reject({
+            config,
+            response: {
+              status,
+              data: {
+                error: {
+                  code: 'AUTH_ACCESS_DENIED',
+                  origin: 'mt_admission',
+                  credential_target: 'mt',
+                  recovery: 'none',
+                },
+              },
+            },
+          })
+        : create401Error(config),
+    );
+    await expect(axios.get('/api/models')).rejects.toMatchObject({ response: { status } });
+    expect(hrefs).toEqual([]);
+    expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
+    expect(getCallsForUrl('/api/models')).toHaveLength(1);
+  });
+
+  it('does not turn a refresh network error into a login redirect', async () => {
+    setTokenHeader('expired-token');
+    const hrefs = setTrackedWindowLocation({
+      href: 'http://localhost/c/chat',
+      pathname: '/c/chat',
+    });
+    const outage = new Error('Connection interrupted');
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) =>
+      config.url?.includes('/api/auth/refresh') ? Promise.reject(outage) : create401Error(config),
+    );
+    await expect(axios.get('/api/models')).rejects.toBe(outage);
+    expect(hrefs).toEqual([]);
+    expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
+  });
+
+  it('recovers the session but never blindly replays a sent Axios mutation', async () => {
+    setTokenHeader('expired-token');
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) =>
+      config.url?.includes('/api/auth/refresh')
+        ? createAdapterResponse(config, { token: 'fresh-token' })
+        : create401Error(config),
+    );
+    await expect(axios.post('/api/agents/chat', { message: 'fixture' })).rejects.toBeDefined();
+    expect(getCallsForUrl('/api/agents/chat')).toHaveLength(1);
+    expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
+    expect(axios.defaults.headers.common.Authorization).toBe('Bearer fresh-token');
+  });
+
+  it('recovers the session without replaying a sent fetch mutation', async () => {
+    setTokenHeader('expired-token');
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) =>
+      createAdapterResponse(config, { token: 'fresh-token' }),
+    );
+    const sent = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 401 }));
+    const result = await dataRequest.authenticatedFetch('/api/files', {
+      method: 'POST',
+      body: 'fixture',
+    });
+    expect(result.status).toBe(401);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
+  });
+
+  it('does not refresh CD for an unrelated origin or a remote credential envelope', async () => {
+    setTokenHeader('expired-token');
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) =>
+      Promise.reject({
+        config,
+        response: { status: 401, data: { error: { origin: 'remote_mcp', recovery: 'refresh' } } },
+      }),
+    );
+    await expect(axios.get('https://remote.example/api/models')).rejects.toBeDefined();
+    await expect(axios.get('/api/mcp/tools')).rejects.toBeDefined();
+    expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(0);
+  });
+
+  it('does not start a second refresh after proactive recovery was already consumed', async () => {
+    setTokenHeader(createJwt(Date.now() + 60_000));
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) =>
+      config.url?.includes('/api/auth/refresh')
+        ? createAdapterResponse(config, { token: createJwt(Date.now() + 60_000) })
+        : create401Error(config),
+    );
+    await expect(axios.get('/api/models')).rejects.toBeDefined();
+    expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
+    expect(getCallsForUrl('/api/models')).toHaveLength(1);
+  });
+
+  it('does not automatically retry a failed refresh POST', async () => {
+    setTokenHeader('expired-token');
+    mockAdapter.mockImplementation(create401Error);
+    await expect(dataRequest.refreshToken()).rejects.toBeDefined();
+    expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
+  });
+});
+
+describe('recovery dependency deadlines', () => {
+  it('bounds waiting on a refresh even if the adapter never settles', async () => {
+    setTokenHeader(createJwt(Date.now() + 60_000));
+    setClientLimits({ refreshMs: 20 });
+    const stalled = createDeferred<Awaited<ReturnType<typeof createAdapterResponse>>>();
+    let refreshConfig: InternalAxiosRequestConfig | undefined;
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      refreshConfig = config;
+      return stalled.promise;
+    });
+    try {
+      await expect(axios.get('/api/models')).rejects.toThrow('Authentication recovery timed out');
+      expect(getCallsForUrl('/api/models')).toHaveLength(0);
+      expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
+    } finally {
+      stalled.resolve(await createAdapterResponse(refreshConfig!, { token: 'fresh-token' }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      setClientLimits(undefined);
+    }
+  });
+
+  it('returns a safe fetch dependency error without a login redirect', async () => {
+    setTokenHeader('expired-token');
+    const hrefs = setTrackedWindowLocation({
+      href: 'http://localhost/c/chat',
+      pathname: '/c/chat',
+    });
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) =>
+      Promise.reject({ config, response: { status: 503, data: 'private-diagnostic' } }),
+    );
+    const sent = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 401 }));
+    const response = await dataRequest.authenticatedFetch('/api/files');
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: expect.objectContaining({
+        code: 'AUTH_DEPENDENCY_UNAVAILABLE',
+        recovery: 'manual_retry',
+      }),
+    });
+    expect(hrefs).toEqual([]);
+    expect(sent).toHaveBeenCalledTimes(1);
   });
 });

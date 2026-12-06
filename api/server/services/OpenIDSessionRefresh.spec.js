@@ -127,6 +127,13 @@ jest.mock('./RefreshTokenBridge', () => ({
     ({ userId, oldRefreshToken }) => `publication:${userId}:${oldRefreshToken}`,
   ),
 }));
+// These are the upstream/native refresh cases; opt-in family behavior has a real-Mongo suite.
+jest.mock('./OpenIDFamily', () => ({
+  isEnabled: jest.fn().mockResolvedValue(false),
+  hydrateRequest: jest.fn().mockResolvedValue(null),
+  assertRequestCurrent: jest.fn().mockResolvedValue(null),
+  runRefresh: jest.fn(async ({ operation }) => operation()),
+}));
 jest.mock('./OpenIDRefreshFlight', () => ({
   acquireOpenIDRefreshFlight: jest.fn(),
   assertOpenIDRefreshFlightAvailable: jest.fn(),
@@ -173,6 +180,15 @@ const {
 } = require('./OpenIDSessionRefresh');
 
 const SECRET = 'test-secret';
+
+/** Wait for the observable admission boundary, independent of how many async guards precede it. */
+const waitForGrantCalls = async (expected) => {
+  for (let turn = 0; turn < 50; turn++) {
+    if (openIdClient.refreshTokenGrant.mock.calls.length >= expected) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error('The expected refresh grant did not begin');
+};
 
 const makeJwt = (exp) => jwt.sign({ sub: 'user-123', exp }, SECRET);
 
@@ -1265,7 +1281,7 @@ describe('OpenIDSessionRefresh', () => {
 
       const p1 = refreshOpenIDSession(reqA, undefined, user, 'access_token');
       const p2 = refreshOpenIDSession(reqB, undefined, user, 'access_token');
-      await Promise.resolve();
+      await waitForGrantCalls(1);
 
       // Both calls land before the IdP responds
       expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(1);
@@ -1314,7 +1330,7 @@ describe('OpenIDSessionRefresh', () => {
       const user = makeOpenIdUser();
       const pA = refreshOpenIDSession(reqA, undefined, user, 'access_token');
       const pB = refreshOpenIDSession(reqB, undefined, user, 'access_token');
-      await Promise.resolve();
+      await waitForGrantCalls(2);
 
       // Two refreshes started, one per session
       expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(2);
@@ -1372,7 +1388,7 @@ describe('OpenIDSessionRefresh', () => {
       const user = makeOpenIdUser();
       const oldRefresh = refreshOpenIDSession(reqOld, undefined, user, 'access_token');
       const currentRefresh = refreshOpenIDSession(reqCurrent, undefined, user, 'access_token');
-      await Promise.resolve();
+      await waitForGrantCalls(2);
 
       expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(2);
 
@@ -1444,7 +1460,7 @@ describe('OpenIDSessionRefresh', () => {
 
       const leaderPromise = refreshOpenIDSession(leaderReq, undefined, user, 'access_token');
       const joinerPromise = refreshOpenIDSession(joinerReq, undefined, user, 'access_token');
-      await Promise.resolve();
+      await waitForGrantCalls(1);
 
       // Only the leader hit the IdP; the joiner coalesced onto it.
       expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(1);
@@ -1482,7 +1498,7 @@ describe('OpenIDSessionRefresh', () => {
       );
       const leaderPromise = refreshOpenIDSession(req, buildRes(), makeOpenIdUser(), 'access_token');
       const joinerPromise = refreshOpenIDSession(req, buildRes(), makeOpenIdUser(), 'access_token');
-      await Promise.resolve();
+      await waitForGrantCalls(1);
       resolveGrant({
         access_token: makeJwt(Math.floor(Date.now() / 1000) + 3600),
         id_token: makeJwt(Math.floor(Date.now() / 1000) + 3600),
@@ -1534,7 +1550,7 @@ describe('OpenIDSessionRefresh', () => {
         undefined,
         options,
       );
-      await Promise.resolve();
+      await waitForGrantCalls(1);
       resolveGrant({
         access_token: makeJwt(Math.floor(Date.now() / 1000) + 3600),
         id_token: makeJwt(Math.floor(Date.now() / 1000) + 3600),
@@ -1576,7 +1592,7 @@ describe('OpenIDSessionRefresh', () => {
 
       const leaderPromise = refreshOpenIDSession(leaderReq, leaderRes, user, 'access_token');
       const joinerPromise = refreshOpenIDSession(joinerReq, joinerRes, user, 'access_token');
-      await Promise.resolve();
+      await waitForGrantCalls(1);
 
       expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(1);
 
@@ -1627,7 +1643,7 @@ describe('OpenIDSessionRefresh', () => {
 
       const leaderPromise = refreshOpenIDSession(leaderReq, undefined, user, 'access_token');
       const joinerPromise = refreshOpenIDSession(joinerReq, undefined, user, 'access_token');
-      await Promise.resolve();
+      await waitForGrantCalls(1);
 
       expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(1);
 
@@ -1687,7 +1703,7 @@ describe('OpenIDSessionRefresh', () => {
       waitForOpenIDRefreshFlight.mockResolvedValueOnce(sharedTokens);
 
       const leaderPromise = refreshOpenIDSession(leaderReq, undefined, user, 'access_token');
-      await Promise.resolve();
+      await waitForGrantCalls(1);
       expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(1);
 
       /**
@@ -1859,7 +1875,7 @@ describe('OpenIDSessionRefresh', () => {
         makeOpenIdUser(),
         'access_token',
       );
-      await Promise.resolve();
+      await waitForGrantCalls(1);
       resolveGrant({
         access_token: makeJwt(Math.floor(Date.now() / 1000) + 3600),
         id_token: makeJwt(Math.floor(Date.now() / 1000) + 3600),
@@ -2171,7 +2187,7 @@ describe('OpenIDSessionRefresh', () => {
       });
     });
 
-    it('rejects with the IdP error when refresh fails through the closure', async () => {
+    it('classifies an untyped invalid_grant lookalike as unavailable through the configured closure', async () => {
       const expiredExp = Math.floor(Date.now() / 1000) - 60;
       const sessionTokens = {
         accessToken: makeJwt(expiredExp),
@@ -2185,7 +2201,10 @@ describe('OpenIDSessionRefresh', () => {
         tokenPreference: 'access_token',
       });
 
-      await expect(provider()).rejects.toThrow('invalid_grant');
+      await expect(provider()).rejects.toMatchObject({
+        code: 'OPENID_FAMILY_UNAVAILABLE',
+        statusCode: 503,
+      });
     });
 
     it('forces a refresh when the caller reports that a live access token was rejected', async () => {
@@ -2394,7 +2413,7 @@ describe('OpenIDSessionRefresh', () => {
         tokenPreference: 'access_token',
       });
       const result = provider({ forceRefresh: true, signal: controller.signal });
-      await Promise.resolve();
+      await waitForGrantCalls(1);
       expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(1);
       controller.abort(new Error('stopped after admission'));
       finishGrant({ access_token: 'new-access', refresh_token: 'rt-settled', expires_in: 3600 });

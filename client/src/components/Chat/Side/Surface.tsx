@@ -51,9 +51,11 @@ export default function SideChatSurface({
       ready: target.ready,
       pending: target.pending,
       failed: target.failed,
+      empty: target.empty,
+      unavailable: target.unavailable,
       retry: target.retry,
     }),
-    [target.ready, target.pending, target.failed, target.retry],
+    [target.ready, target.pending, target.failed, target.empty, target.unavailable, target.retry],
   );
   const sendable = ready && target.ready;
   const conversationId = conversation?.conversationId ?? '';

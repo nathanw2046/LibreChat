@@ -1,6 +1,6 @@
 import { memo, useId, useMemo, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { ChevronDown } from 'lucide-react';
+import { Bot, ChevronDown } from 'lucide-react';
 import { DropdownPopup, buttonVariants } from '@librechat/client';
 import type { NavLink } from '~/common';
 import type * as t from '~/common';
@@ -30,7 +30,12 @@ function Switcher({
   const { active, setActive } = useActivePanel();
 
   const activeId = routeActiveId ?? resolveActivePanel(active, links);
-  const activeLink = links.find((link) => link.id === activeId);
+  // The trigger names the open drawer panel even when a separate page owns the selection.
+  const panelId =
+    routeActiveId === 'employees' || routeActiveId === 'employee-directory'
+      ? resolveActivePanel(active, links)
+      : activeId;
+  const activeLink = links.find((link) => link.id === panelId);
 
   const items = useMemo<t.MenuItemProps[]>(
     () =>
@@ -59,6 +64,7 @@ function Switcher({
     return null;
   }
 
+  const Icon = routeActiveId === 'employee-directory' ? Bot : activeLink.icon;
   return (
     <DropdownPopup
       /**
@@ -93,10 +99,12 @@ function Switcher({
             'text-text-primary h-10 min-w-0 flex-1 justify-start px-2',
           )}
         >
-          <activeLink.icon className="size-5 shrink-0" aria-hidden="true" />
+          <Icon className="size-5 shrink-0" aria-hidden="true" />
           {/* Grows so the chevron settles on the trailing edge rather than trailing the label. */}
           <span className="flex-1 truncate text-start text-sm font-medium">
-            {localize(activeLink.title)}
+            {routeActiveId === 'employee-directory'
+              ? localize('com_mt_employee_app')
+              : localize(activeLink.title)}
           </span>
           <ChevronDown className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
         </Ariakit.MenuButton>

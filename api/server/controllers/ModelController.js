@@ -1,4 +1,4 @@
-const { createModelsService } = require('@librechat/api');
+const { createModelsService, createModelAccessController } = require('@librechat/api');
 const {
   config,
   getAppConfig,
@@ -14,3 +14,5 @@ module.exports = createModelsService({
   loadAsyncEndpoints,
   defaultEndpointsConfig: config,
 });
+
+module.exports.modelAccessController = createModelAccessController({ getAppConfig });

@@ -40,6 +40,8 @@ jest.mock('~/hooks/Nav/useUnifiedSidebarLinks', () => ({
   default: () => [],
 }));
 
+jest.mock('~/components/Nav/EmployeeAppButton', () => () => null);
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useShowMarketplace: () => false,

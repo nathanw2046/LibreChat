@@ -42,10 +42,12 @@ const {
   cancel2FASetup,
 } = require('~/server/controllers/auth/TwoFactorAuthController');
 const { logoutController } = require('~/server/controllers/auth/LogoutController');
+const createOpenIDRequestSession = require('~/server/services/OpenIDRequestSession');
 const { loginController } = require('~/server/controllers/auth/LoginController');
 const { findBalanceByUser, upsertBalanceFields } = require('~/models');
 const { getAppConfig } = require('~/server/services/Config');
 const middleware = require('~/server/middleware');
+const { authenticateLogout } = createOpenIDRequestSession(middleware.requireJwtAuth);
 
 const setBalanceConfig = createSetBalanceConfig({
   getAppConfig,
@@ -69,7 +71,7 @@ const getCloudFrontAuthCookieRefreshResult = (req, res) => {
 
 const ldapAuth = !!process.env.LDAP_URL && !!process.env.LDAP_USER_SEARCH_BASE;
 //Local
-router.post('/logout', middleware.requireJwtAuth, logoutController);
+router.post('/logout', authenticateLogout, logoutController);
 router.post(
   '/login',
   requirePreAuthTenantContext,

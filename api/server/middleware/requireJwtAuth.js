@@ -3,6 +3,7 @@ const passport = require('passport');
 const { logger } = require('@librechat/data-schemas');
 const {
   isEnabled,
+  enterpriseAccess,
   isTokenRetired,
   createRequiredTwoFactorGate,
   clearCloudFrontCookies,
@@ -20,6 +21,8 @@ const {
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 const { getUserById } = require('~/models');
+const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
+const createOpenIDRequestSession = require('~/server/services/OpenIDRequestSession');
 
 const hasPassportStrategy = (strategy) =>
   typeof passport._strategy === 'function' && passport._strategy(strategy) != null;
@@ -210,19 +213,34 @@ const requireJwtAuth = (req, res, next) => {
       req.user = user;
       req.authStrategy = strategy;
       logFallbackSuccess(strategy);
-      return requiredTwoFactorGate(req, res, next, () => {
-        tenantContextMiddleware(req, res, (tenantErr) => {
-          if (tenantErr) {
-            return next(tenantErr);
-          }
-          afterTermsGate(requireJwtTermsAcceptance, refreshCloudFrontCookies)(req, res, next);
-        });
-      });
+      return hydrateOpenIDFamily(req, res, next, () =>
+        requiredTwoFactorGate(req, res, next, () => {
+          tenantContextMiddleware(req, res, (tenantErr) => {
+            if (tenantErr) {
+              return next(tenantErr);
+            }
+            afterTermsGate(requireJwtTermsAcceptance, refreshCloudFrontCookies)(req, res, () =>
+              enterpriseAccess.runRequest(
+                req,
+                next,
+                createOpenIDSessionTokenProvider({
+                  req,
+                  res,
+                  user: req.user,
+                  tokenPreference: 'access_token',
+                }),
+              ),
+            );
+          });
+        }),
+      );
     })(req, res, next);
   };
 
   authenticateWithStrategy(0);
 };
+
+const { hydrate: hydrateOpenIDFamily } = createOpenIDRequestSession(requireJwtAuth);
 
 const requireRumProxyAuth = (req, res, next) => {
   const { openIdReuseUserId, strategies } = getAuthStrategies(req);

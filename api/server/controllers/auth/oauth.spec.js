@@ -170,6 +170,7 @@ describe('createOAuthHandler', () => {
       openidSubject: undefined,
       openidIssuer: undefined,
       discardSessionTokens: true,
+      freshLogin: true,
       req,
       res,
     });

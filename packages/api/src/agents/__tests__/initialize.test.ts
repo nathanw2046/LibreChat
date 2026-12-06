@@ -1,4 +1,7 @@
+import { encodeEphemeralAgentId } from 'librechat-data-provider';
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
+import { enterpriseAccess } from '~/enterprise/access';
+import { schemaHash } from '~/enterprise/automatic';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
  * may pre-date the export. Kept as a partial mock so `Providers` and the
@@ -7895,5 +7898,57 @@ describe("initializeAgent: under a schedule's grant", () => {
   it('loads everything the agent selects for a request with no grant', async () => {
     const [tools] = await initialize(false);
     expect(tools).toEqual(expect.arrayContaining(selected));
+  });
+});
+
+describe('initializeAgent — automatic MCP routing', () => {
+  it('replaces hand selections with reviewed tools through the native loader', async () => {
+    const { agent, req, res, loadTools, db } = createMocks({
+      loadedToolDefinitions: [{ name: 'query_mcp_sales', parameters: {} }],
+    });
+    agent.id = encodeEphemeralAgentId({ endpoint: EModelEndpoint.openAI, model: 'test-model' });
+    agent.tools = ['old_mcp_manual'];
+    req.body = { text: 'Sales this year', ephemeralAgent: { autoMcp: true, mcp: ['manual'] } };
+    db.getAccessibleMcpServerNames = jest.fn(async () => ['sales']);
+    const settings = configSchema.parse({
+      version: '1.3.5',
+      enterpriseAccess: {
+        url: 'https://mt.example/capabilities',
+        autoMcp: {
+          cards: {
+            sales: {
+              description: 'Sales',
+              revision: '1',
+              readOnly: true,
+              tools: { query_mcp_sales: schemaHash({}) },
+            },
+          },
+        },
+      },
+    }).enterpriseAccess!.autoMcp!;
+    const planner = jest.spyOn(enterpriseAccess, 'automatic').mockResolvedValue({
+      tools: new Map([['query_mcp_sales', schemaHash({})]]),
+      settings,
+    });
+    try {
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          isInitialAgent: true,
+          allowedProviders: new Set([agent.provider]),
+        },
+        db,
+      );
+      expect(planner).toHaveBeenCalledTimes(1);
+      expect(loadTools).toHaveBeenCalledWith(
+        expect.objectContaining({ tools: ['query_mcp_sales'] }),
+      );
+      expect(req.body.ephemeralAgent?.mcp).toEqual(['manual']);
+    } finally {
+      planner.mockRestore();
+    }
   });
 });

@@ -55,6 +55,9 @@ export interface SharedOpenIDRefreshResult {
 }
 
 export interface SessionOpenIDTokens {
+  familyId?: string;
+  lifecycleRevision?: number;
+  credentialGeneration?: number;
   accessToken?: string;
   idToken?: string;
   refreshToken?: string;

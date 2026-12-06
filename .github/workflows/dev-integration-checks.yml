@@ -1,0 +1,42 @@
+name: LC employee workspace checks
+on:
+  push:
+    branches: [feature/employee-workspace-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run frontend
+      - name: Employee workspace and inbox
+        working-directory: client
+        run: ../node_modules/.bin/jest --runInBand --runTestsByPath src/components/Chat/__tests__/EmployeeApp.spec.tsx
+      - name: Employee API proxy
+        working-directory: packages/api
+        run: ../../node_modules/.bin/jest --runInBand --runTestsByPath src/enterprise/employeeApp.spec.ts
+      - name: Employee attachments
+        working-directory: api
+        run: ../node_modules/.bin/jest --runInBand --runTestsByPath server/services/Files/employeeAttachments.spec.js
+      - name: Automatic MCP composer and user preference
+        working-directory: client
+        run: ../node_modules/.bin/jest --runInBand --runTestsByPath src/hooks/Input/__tests__/useAutoMcp.spec.tsx src/hooks/Input/__tests__/usePaletteEntries.spec.tsx
+      - name: Automatic MCP grants, execution and result checks
+        working-directory: packages/api
+        run: ../../node_modules/.bin/jest --runInBand --runTestsByPath src/agents/__tests__/initialize.test.ts src/agents/load.spec.ts src/enterprise/access.spec.ts src/enterprise/automatic.access.spec.ts src/enterprise/automatic.spec.ts
+      - name: Automatic MCP configuration
+        working-directory: packages/data-provider
+        run: ../../node_modules/.bin/jest --runInBand --runTestsByPath src/autoMcp.spec.ts
+      - name: Session recovery and commercial MCP transport
+        working-directory: packages/api
+        run: ../../node_modules/.bin/jest --runInBand --runTestsByPath src/enterprise/finalAnswer.spec.ts src/auth/refreshFailure.spec.ts src/auth/requestSession.spec.ts src/mcp/__tests__/commercialTransport.spec.ts
+      - name: Login and session UI
+        working-directory: client
+        run: ../node_modules/.bin/jest --runInBand --runTestsByPath src/components/Auth/__tests__/Login.spec.tsx src/hooks/__tests__/TokenFailureUX.spec.tsx

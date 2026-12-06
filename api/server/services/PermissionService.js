@@ -1,5 +1,10 @@
 const mongoose = require('mongoose');
-const { AccessControlService, isEnabled, createPrincipalService } = require('@librechat/api');
+const {
+  AccessControlService,
+  isEnabled,
+  createPrincipalService,
+  enterpriseAccess,
+} = require('@librechat/api');
 const {
   tenantStorage,
   getTenantId,
@@ -141,7 +146,12 @@ const checkPermission = async ({ userId, role, resourceType, resourceId, require
       return false;
     }
 
-    return await db.hasPermission(principals, resourceType, resourceId, requiredPermission);
+    return await enterpriseAccess.checkResource(
+      resourceType,
+      String(resourceId),
+      String(userId),
+      await db.hasPermission(principals, resourceType, resourceId, requiredPermission),
+    );
   } catch (error) {
     logger.error(`[PermissionService.checkPermission] Error: ${error.message}`);
     if (error.message.includes('requiredPermission must be')) {
@@ -251,7 +261,8 @@ const findAccessibleResources = async ({
     if (principalsList.length === 0) {
       return [];
     }
-    return await db.findAccessibleResources(principalsList, resourceType, requiredPermissions);
+    const ids = await db.findAccessibleResources(principalsList, resourceType, requiredPermissions);
+    return enterpriseAccess.filterResources(resourceType, ids, String(userId));
   } catch (error) {
     logger.error(`[PermissionService.findAccessibleResources] Error: ${error.message}`);
     // Re-throw validation errors

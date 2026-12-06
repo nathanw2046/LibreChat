@@ -2,6 +2,8 @@ import { memo } from 'react';
 import type { NavLink } from '~/common';
 import { isRtlElement } from '~/hooks/Nav/useDirection';
 import SidePanelNav from '~/components/SidePanel/Nav';
+import EmployeeDirectoryPanel from '~/components/Nav/EmployeeDirectoryPanel';
+import { useEmployeePageActive } from '~/hooks/useEmployeeApp';
 import ExpandedPanel from './ExpandedPanel';
 import { cn } from '~/utils';
 
@@ -30,6 +32,7 @@ function Sidebar({
   onResizeStart: (e: React.MouseEvent<HTMLElement>) => void;
   onResizeKeyboard: (direction: 'shrink' | 'grow') => void;
 }) {
+  const employeePage = useEmployeePageActive();
   return (
     <>
       <div className="flex h-full w-full overflow-hidden">
@@ -53,7 +56,11 @@ function Sidebar({
           style={{ transition: expanded ? 'opacity 200ms ease 80ms' : 'opacity 150ms ease' }}
           aria-hidden={!expanded}
         >
-          <SidePanelNav links={links} />
+          {employeePage ? (
+            expanded && <EmployeeDirectoryPanel />
+          ) : (
+            <SidePanelNav links={links} />
+          )}
         </nav>
       </div>
       <div

@@ -100,3 +100,16 @@ describe('loadEphemeralAgent → resolveSender parity', () => {
     expect(sender).toBe(parseEphemeralAgentId(agent?.id ?? '')?.sender);
   });
 });
+
+test('automatic mode does not eagerly load manually selected or model-spec MCPs', async () => {
+  const getMCPServerTools = jest.fn(async () => null);
+  const agent = await loadEphemeralAgent(
+    {
+      req: { user: { id: 'user-1' }, body: { ephemeralAgent: { autoMcp: true, mcp: ['manual'] } } },
+      endpoint: EModelEndpoint.openAI,
+    },
+    { ...deps, getMCPServerTools },
+  );
+  expect(agent?.tools).toEqual([]);
+  expect(getMCPServerTools).not.toHaveBeenCalled();
+});

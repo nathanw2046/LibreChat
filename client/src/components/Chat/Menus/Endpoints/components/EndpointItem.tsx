@@ -165,6 +165,16 @@ function EndpointMenuContent({
           setSize={listboxSetSize}
         />
       ))}
+      {!endpoint.isLoading && !endpoint.isUnavailable && !hasSelectableRows && !showMarketplace && (
+        <div role="status" className="text-text-secondary p-2 text-sm">
+          {localize('com_ui_no_models_available')}
+        </div>
+      )}
+      {endpoint.quotaStatus === 'not_configured' && (
+        <div className="text-text-secondary p-2 text-xs">
+          {localize('com_ui_quota_not_configured')}
+        </div>
+      )}
       {endpoint.isUnavailable && (
         <MenuItem onClick={endpoint.onRetry}>{localize('com_ui_retry')}</MenuItem>
       )}
