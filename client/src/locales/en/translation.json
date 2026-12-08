@@ -4137,5 +4137,10 @@
   "com_ui_slack_apps_interactions": "Interactivity URL",
   "com_ui_slack_apps_empty": "No Slack apps yet. Create an app in Slack, then add its credentials here to connect agents to your workspace.",
   "com_ui_no_models_available": "No models are available. Contact your administrator.",
-  "com_ui_quota_not_configured": "Quota not configured"
+  "com_ui_quota_not_configured": "Quota not configured",
+  "com_ui_output_length_title": "Response reached the output length limit",
+  "com_ui_output_length_body": "The response was truncated at the maximum output length. Everything above is preserved. Click below to continue generating from where it stopped.",
+  "com_ui_output_length_continue": "Continue generating",
+  "com_ui_output_length_continue_prompt": "Please continue generating from where you stopped without repeating what was already written.",
+  "com_ui_output_length_dismiss": "Dismiss output length notice"
 }

@@ -2244,6 +2244,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
      *  honest `unfinished` outcome rather than an error: the partial turn is real
      *  work and the user is offered a way to carry on. */
     let stepLimitReached = false;
+    let outputLengthTruncated = false;
     let missingFinalAnswer = false;
     /** A pause-row write failure is terminalized through the exact action/epoch
      * barrier. Once that path starts, neither generic background error handler
@@ -2284,6 +2285,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         (preemptStats?.emptyBoundaries ?? 0) > 0 ||
         client?.run?.getHaltReason?.() === 'preempt_incomplete';
       stepLimitReached = client?.stepLimitReached === true;
+      outputLengthTruncated =
+        client?.outputLengthTruncated === true ||
+        client?.modelFinishState?.outputLengthTruncated === true;
       terminalClaim = await GenerationJobManager.claimTerminalJob(
         streamId,
         terminalWasAborted ? 'aborted' : 'complete',
@@ -2293,7 +2297,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       );
       missingFinalAnswer ||= applyFinalAnswerGuard(responseMessage, {
         interrupted:
-          terminalWasAborted || preemptIncomplete || stepLimitReached || terminalClaim == null,
+          terminalWasAborted ||
+          preemptIncomplete ||
+          stepLimitReached ||
+          outputLengthTruncated ||
+          terminalClaim == null,
         question: req.body.text,
       });
       return terminalClaim != null;
@@ -3136,7 +3144,16 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
          * save resolved falsy. Re-save the terminal row idempotently and require
          * the returned durable row before publishing the normal FINAL. */
         const responseIsUnfinished =
-          terminalWasAborted || preemptIncomplete || stepLimitReached || missingFinalAnswer;
+          terminalWasAborted ||
+          preemptIncomplete ||
+          stepLimitReached ||
+          outputLengthTruncated ||
+          missingFinalAnswer;
+        const terminalFinishReason = stepLimitReached
+          ? Constants.TOOL_CALL_LIMIT_FINISH_REASON
+          : outputLengthTruncated
+            ? Constants.OUTPUT_LENGTH_FINISH_REASON
+            : undefined;
         const savedResponseMessage = await saveMessage(
           reqCtx,
           {
@@ -3145,11 +3162,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             contextMeta: response.contextMeta ?? null,
             user: userId,
             unfinished: responseIsUnfinished,
-            /** Distinguishes "ran out of steps" from a user stop, so the client can
-             *  render the actionable tool-call-limit notice rather than the generic
-             *  incomplete-response warning. */
-            ...(stepLimitReached && {
-              finish_reason: Constants.TOOL_CALL_LIMIT_FINISH_REASON,
+            /** Distinguishes step-limit or max-output-length truncation from a user stop,
+             *  so the client can render the actionable notice rather than a generic warning. */
+            ...(terminalFinishReason && {
+              finish_reason: terminalFinishReason,
             }),
           },
           {
@@ -3275,8 +3291,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             responseMessage: {
               ...response,
               ...(responseIsUnfinished && { unfinished: true }),
-              ...(stepLimitReached && {
-                finish_reason: Constants.TOOL_CALL_LIMIT_FINISH_REASON,
+              ...(terminalFinishReason && {
+                finish_reason: terminalFinishReason,
               }),
             },
             ...(pendingSteers.length > 0 && { pendingSteers }),

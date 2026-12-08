@@ -82,6 +82,7 @@ const {
   createPtcProgressEmitter,
   createBackgroundCodeResultHandler,
   getDefaultHandlers,
+  isOutputLengthFinishReason,
 } = require('~/server/controllers/agents/callbacks');
 const {
   loadAgentTools,
@@ -2060,6 +2061,7 @@ const initializeClientWithProvider = async ({
   );
   await primeAttachments([primaryConfig, ...agentConfigs.values()], { signal });
 
+  const modelFinishState = { outputLengthTruncated: false };
   const eventHandlers = getDefaultHandlers({
     res,
     contentParts,
@@ -2080,6 +2082,9 @@ const initializeClientWithProvider = async ({
     eventChildActivity,
     resolveMcpServerName,
     toolTimingReplayEvents,
+    onModelFinishReason: (reason) => {
+      modelFinishState.outputLengthTruncated = isOutputLengthFinishReason(reason);
+    },
   });
 
   const client = new AgentClient({
@@ -2090,6 +2095,7 @@ const initializeClientWithProvider = async ({
     stepMap,
     agentConfigs,
     eventHandlers,
+    modelFinishState,
     collectedUsage,
     collectedThoughtSignatures,
     aggregateContent,

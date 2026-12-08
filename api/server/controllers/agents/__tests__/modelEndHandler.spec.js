@@ -329,4 +329,36 @@ describe('ModelEndHandler: Google thoughtSignature capture (issue #13006 follow-
   it('throws when collectedUsage is not an array (existing contract)', () => {
     expect(() => new ModelEndHandler(null)).toThrow('collectedUsage must be an array');
   });
+
+  it('invokes onFinishReason for primary model outputs and detects length truncation', async () => {
+    const {
+      extractModelFinishReason,
+      isOutputLengthFinishReason,
+    } = require('../callbacks');
+    expect(extractModelFinishReason({ response_metadata: { finish_reason: 'length' } })).toBe(
+      'length',
+    );
+    expect(extractModelFinishReason({ response_metadata: { stop_reason: 'max_tokens' } })).toBe(
+      'max_tokens',
+    );
+    expect(isOutputLengthFinishReason('length')).toBe(true);
+    expect(isOutputLengthFinishReason('MAX_TOKENS')).toBe(true);
+    expect(isOutputLengthFinishReason('stop')).toBe(false);
+
+    const reasons = [];
+    const handler = new ModelEndHandler([], null, null, (r) => reasons.push(r));
+    const graph = { getAgentContext: () => ({ agentId: 'a1' }) };
+    await handler.handle(
+      'on_chat_model_end',
+      {
+        output: {
+          response_metadata: { finish_reason: 'length' },
+          usage_metadata: { input_tokens: 10, output_tokens: 4096, total_tokens: 4106 },
+        },
+      },
+      { run_id: 'r1', thread_id: 't1', user_id: 'u1', last_agent_id: 'a1', langgraph_node: 'agent_a1' },
+      graph,
+    );
+    expect(reasons).toEqual(['length']);
+  });
 });

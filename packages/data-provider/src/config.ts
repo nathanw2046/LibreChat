@@ -6231,6 +6231,12 @@ export enum Constants {
    * is withheld for this reason because the notice already offers the way forward.
    */
   TOOL_CALL_LIMIT_FINISH_REASON = 'tool_call_limit',
+  /**
+   * `finish_reason` stamped on an assistant message whose generation ended because
+   * the upstream model hit its max output token limit (`length` / `max_tokens`).
+   * The UI renders a dedicated notice offering a one-click "Continue generating" action.
+   */
+  OUTPUT_LENGTH_FINISH_REASON = 'length',
 }
 
 /**

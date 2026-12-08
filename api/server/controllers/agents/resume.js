@@ -485,8 +485,16 @@ async function finalizeResumedTurn({
   const preemptIncomplete =
     (preemptStats?.emptyBoundaries ?? 0) > 0 ||
     client?.run?.getHaltReason?.() === 'preempt_incomplete';
-  /** Same honest-incomplete contract for a resumed turn that runs out of steps. */
+  /** Same honest-incomplete contract for a resumed turn that runs out of steps or output length. */
   const stepLimitReached = client?.stepLimitReached === true;
+  const outputLengthTruncated =
+    client?.outputLengthTruncated === true ||
+    client?.modelFinishState?.outputLengthTruncated === true;
+  const resumeFinishReason = stepLimitReached
+    ? Constants.TOOL_CALL_LIMIT_FINISH_REASON
+    : outputLengthTruncated
+      ? Constants.OUTPUT_LENGTH_FINISH_REASON
+      : undefined;
 
   const responseMessage = {
     messageId: responseMessageId,
@@ -497,8 +505,8 @@ async function finalizeResumedTurn({
     endpoint: meta.endpoint,
     iconURL: meta.iconURL,
     model: meta.model,
-    unfinished: preemptIncomplete || stepLimitReached,
-    ...(stepLimitReached && { finish_reason: Constants.TOOL_CALL_LIMIT_FINISH_REASON }),
+    unfinished: preemptIncomplete || stepLimitReached || outputLengthTruncated,
+    ...(resumeFinishReason && { finish_reason: resumeFinishReason }),
     error: false,
     isCreatedByUser: false,
     user: userId,

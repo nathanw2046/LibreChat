@@ -6,6 +6,7 @@ import {
   EmptyText,
   CollapsibleText,
   ToolCallLimitNotice,
+  OutputLengthNotice,
   Container,
 } from '@librechat/chat/components';
 import type { TMessage } from 'librechat-data-provider';
@@ -144,6 +145,13 @@ export const UnfinishedMessage = ({ message }: { message: TMessage }) => {
     return (
       <Container message={message}>
         <ToolCallLimitNotice message={message} />
+      </Container>
+    );
+  }
+  if (message.finish_reason === Constants.OUTPUT_LENGTH_FINISH_REASON) {
+    return (
+      <Container message={message}>
+        <OutputLengthNotice message={message} />
       </Container>
     );
   }

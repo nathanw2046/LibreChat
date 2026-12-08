@@ -1454,5 +1454,10 @@
   "com_user_message": "您",
   "com_ui_feedback_tag_other_issue": "其他问题",
   "com_ui_no_models_available": "暂无可用模型，请联系管理员。",
-  "com_ui_quota_not_configured": "额度尚未配置"
+  "com_ui_quota_not_configured": "额度尚未配置",
+  "com_ui_output_length_title": "回答达到单次输出长度上限",
+  "com_ui_output_length_body": "内容已按当前单次输出上限截断，以上内容已保留。点击下方按钮可从断点继续生成。",
+  "com_ui_output_length_continue": "继续生成",
+  "com_ui_output_length_continue_prompt": "请紧接上文断点继续输出剩余内容，不要重复已输出部分。",
+  "com_ui_output_length_dismiss": "关闭输出长度提示"
 }

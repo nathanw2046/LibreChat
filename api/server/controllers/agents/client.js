@@ -710,6 +710,9 @@ class AgentClient extends BaseClient {
      *  `Constants.TOOL_CALL_LIMIT_FINISH_REASON` instead of publishing an error.
      *  @type {boolean} */
     this.stepLimitReached = false;
+    /** Shared state updated by `ModelEndHandler` when the primary model output
+     *  terminates with `finish_reason: "length"` / `"max_tokens"`. */
+    this.modelFinishState = options.modelFinishState ?? { outputLengthTruncated: false };
     /** Stable per-generation sequence for subagent usage events. Detached
      * usage is billed outside `collectedUsage`, so array length is no longer
      * a valid sequence source. @type {number} */

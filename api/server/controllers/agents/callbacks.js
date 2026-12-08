@@ -93,6 +93,41 @@ async function enqueueCodeOutputBatch({
   }
 }
 
+/**
+ * Extracts a normalized lowercase finish/stop reason from a LangChain model output.
+ * @param {unknown} output
+ * @returns {string | null}
+ */
+function extractModelFinishReason(output) {
+  if (!output || typeof output !== 'object') {
+    return null;
+  }
+  const raw =
+    output.response_metadata?.finish_reason ??
+    output.response_metadata?.stop_reason ??
+    output.response_metadata?.finishReason ??
+    output.additional_kwargs?.finish_reason ??
+    output.additional_kwargs?.stop_reason;
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const normalized = raw.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : null;
+}
+
+/**
+ * Returns true when an upstream finish reason indicates max output token truncation.
+ * @param {string | null | undefined} reason
+ * @returns {boolean}
+ */
+function isOutputLengthFinishReason(reason) {
+  if (typeof reason !== 'string') {
+    return false;
+  }
+  const normalized = reason.trim().toLowerCase();
+  return normalized === 'length' || normalized === 'max_tokens';
+}
+
 class ModelEndHandler {
   /**
    * @param {Array<UsageMetadata>} collectedUsage
@@ -100,14 +135,22 @@ class ModelEndHandler {
    *   Provider replay metadata accumulated across model calls and saved with the assistant row.
    * @param {(data: Record<string, unknown>) => Promise<void> | void} [emitUsage] Optional
    *   callback to stream per-call token usage to the client.
+   * @param {((reason: string) => void) | null} [onFinishReason] Optional callback invoked
+   *   with the normalized finish reason of primary model outputs.
    */
-  constructor(collectedUsage, collectedThoughtSignatures = null, emitUsage = null) {
+  constructor(
+    collectedUsage,
+    collectedThoughtSignatures = null,
+    emitUsage = null,
+    onFinishReason = null,
+  ) {
     if (!Array.isArray(collectedUsage)) {
       throw new Error('collectedUsage must be an array');
     }
     this.collectedUsage = collectedUsage;
     this.collectedThoughtSignatures = collectedThoughtSignatures;
     this.emitUsage = emitUsage;
+    this.onFinishReason = typeof onFinishReason === 'function' ? onFinishReason : null;
   }
 
   finalize(errorMessage) {
@@ -149,6 +192,15 @@ class ModelEndHandler {
       }
 
       collectGoogleThoughtSignatures(this.collectedThoughtSignatures, data?.output);
+      const isHiddenSequential =
+        !checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node) &&
+        metadata?.hide_sequential_outputs === true;
+      if (this.onFinishReason && !isHiddenSequential) {
+        const finishReason = extractModelFinishReason(data?.output);
+        if (finishReason) {
+          this.onFinishReason(finishReason);
+        }
+      }
       const usage = getModelEndUsage(data?.output);
       if (!usage) {
         return;
@@ -330,6 +382,7 @@ function getDefaultHandlers({
   eventChildActivity = null,
   resolveMcpServerName = null,
   toolTimingReplayEvents = [],
+  onModelFinishReason = null,
 }) {
   if (!res || !aggregateContent) {
     throw new Error(
@@ -440,6 +493,7 @@ function getDefaultHandlers({
       collectedUsage,
       collectedThoughtSignatures,
       emitTokenUsage,
+      onModelFinishReason,
     ),
     [GraphEvents.TOOL_END]: createOwnedToolEndHandler(toolEndCallback, logger),
     [GraphEvents.ON_RUN_STEP]: {
@@ -1603,6 +1657,8 @@ function buildSummarizationHandlers({ isStreaming, res }) {
 
 module.exports = {
   ModelEndHandler,
+  extractModelFinishReason,
+  isOutputLengthFinishReason,
   agentLogHandler,
   agentLogHandlerObj,
   getDefaultHandlers,

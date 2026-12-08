@@ -7,6 +7,7 @@ import type { MessageIconData } from '../../react/messages/host';
 import { areMessageFieldsEqual, isSameTailRelation } from '../../react/messages/equal';
 import useContentMetadata from '../../react/messages/useContentMetadata';
 import ToolCallLimitNotice from '../parts/ToolCallLimitNotice';
+import OutputLengthNotice from '../parts/OutputLengthNotice';
 import ResumeAuthorHeader from '../parts/ResumeAuthorHeader';
 import { useMessagesHost } from '../../react/messages/host';
 import useMessageActions from './useMessageActions';
@@ -190,14 +191,14 @@ const ContentRender: NamedExoticComponent<ContentRenderProps> = memo(function Co
           : undefined
       }
       notice={
-        /** A turn that ran out of agent steps is incomplete, not broken. Rendered
-         *  here rather than inside `ContentParts` because it is a message-level
-         *  outcome, and `ContentParts` also serves surfaces (subagent panels,
-         *  search) that have no message row behind them. */
-        msg.unfinished === true &&
-        !isSubmitting &&
-        msg.finish_reason === Constants.TOOL_CALL_LIMIT_FINISH_REASON ? (
-          <ToolCallLimitNotice message={msg} />
+        /** A turn that ran out of agent steps or hit max output length is incomplete,
+         *  not broken. Rendered here as a message-level actionable notice. */
+        msg.unfinished === true && !isSubmitting ? (
+          msg.finish_reason === Constants.TOOL_CALL_LIMIT_FINISH_REASON ? (
+            <ToolCallLimitNotice message={msg} />
+          ) : msg.finish_reason === Constants.OUTPUT_LENGTH_FINISH_REASON ? (
+            <OutputLengthNotice message={msg} />
+          ) : undefined
         ) : undefined
       }
     />
