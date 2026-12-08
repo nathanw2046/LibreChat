@@ -51,7 +51,8 @@ it('keeps a real upstream finish reason when one was retained', () => {
 describe('MT attachment and quota errors', () => {
   it.each([
     [422, '图片附件编码无效', '附件'],
-    [429, '模型额度不足', '额度'],
+    [429, '员工模型额度不足', '员工模型额度不足'],
+    [429, '模型额度不足', '员工模型额度不足'],
   ])('renders the MT rejection without a statistical fallback (%s)', (status, message, word) => {
     const response = {
       content: [

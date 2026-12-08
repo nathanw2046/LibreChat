@@ -19,10 +19,10 @@ function attachmentFailure(content: (ResponsePart | null)[], chinese: boolean): 
     try {
       const detail = JSON.parse(part.error.slice(start));
       if (detail?.type !== 'upstream_model_error' || typeof detail.message !== 'string') continue;
-      if (detail.status === 429 && detail.message.includes('模型额度不足')) {
+      if (detail.status === 429 && /员工额度不足|模型额度不足/.test(detail.message)) {
         return chinese
-          ? '模型额度不足，请降低单次输出上限或申请额度。'
-          : 'Model quota is insufficient. Reduce the output limit or request more quota.';
+          ? '员工模型额度不足，请降低单次输出上限或申请额度。'
+          : 'Employee model quota is insufficient. Reduce the output limit or request more quota.';
       }
       if (
         detail.status === 422 &&

@@ -137,7 +137,7 @@ export function employeeAppHandler(
         return res.status(upstream.status).json({
           error:
             upstream.status === 429
-              ? '模型额度不足，请降低输出上限或申请额度。'
+              ? '员工模型额度不足，请降低输出上限或申请额度。'
               : upstream.status === 413
                 ? '附件过大，请拆分后重试。'
                 : upstream.status === 422 && res.locals?.employeeAttachments?.attachment
