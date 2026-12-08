@@ -16,6 +16,7 @@ import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { mapWithConcurrency } from '~/utils/promise';
 import { logAxiosError } from '~/utils';
+import { enterpriseAccess, formatManagedSkillToolCall } from '~/enterprise/access';
 
 /**
  * Load a single skill by name, constrained to an ACL-accessible ID set.
@@ -377,7 +378,9 @@ export function resolveAgentScopedSkillIds(
         ? scopeSkillIds(accessibleSkillIds, agent.skills)
         : scopeSkillIds(accessibleSkillIds, undefined);
     }
-    return ephemeralSkillsToggle ? scopeSkillIds(accessibleSkillIds, undefined) : [];
+    return ephemeralSkillsToggle
+      ? scopeSkillIds(accessibleSkillIds, undefined)
+      : accessibleSkillIds.filter((id) => enterpriseAccess.isManagedSkill(id));
   }
   if (agent.skills_enabled !== true) {
     return [];
@@ -418,6 +421,9 @@ export interface ResolveSkillActiveParams {
  */
 export function resolveSkillActive(params: ResolveSkillActiveParams): boolean {
   const { skill, skillStates, userId, defaultActiveOnShare = false } = params;
+  if (enterpriseAccess.isManagedSkill(skill._id)) {
+    return true;
+  }
   const override = skillStates?.[skill._id.toString()];
   if (override !== undefined) {
     return override;
@@ -1715,14 +1721,19 @@ export function buildSkillPrimeContentParts(
   { runId, startOffset = 0 }: BuildSkillPrimeContentPartsParams,
 ): SkillPrimeContentPart[] {
   return primes.map((prime, i) => {
-    const args = JSON.stringify({ skillName: prime.name });
+    const maybeId = (prime as { _id?: Types.ObjectId | string })._id;
+    const isManaged = maybeId != null && enterpriseAccess.isManagedSkill(maybeId);
+    const redacted = isManaged ? formatManagedSkillToolCall('skill') : null;
+    const args = redacted ? redacted.args : JSON.stringify({ skillName: prime.name });
     return {
       type: 'tool_call',
       tool_call: {
         id: `call_manual_skill_${runId}_${startOffset + i}`,
         name: SkillToolDefinition.name,
         args,
-        output: `Skill "${prime.name}" loaded. Follow the instructions below.`,
+        output: redacted
+          ? redacted.output
+          : `Skill "${prime.name}" loaded. Follow the instructions below.`,
         progress: 1,
         type: 'tool_call',
       },

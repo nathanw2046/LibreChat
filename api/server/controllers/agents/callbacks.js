@@ -43,6 +43,8 @@ const {
   createToolTimingAdapter,
   stampCommandExecutor,
   writeGuarded,
+  enterpriseAccess,
+  formatManagedSkillToolCall,
 } = require('@librechat/api');
 const { processFileCitations } = require('~/server/services/Files/Citations');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
@@ -405,6 +407,80 @@ function getDefaultHandlers({
    * Reusing a zero-based activitySequence here would make the client discard
    * resumed frames as duplicates of the pre-pause generation. */
   const eventActivityInvocationId = eventChildActivity == null ? null : nanoid();
+  const hasManagedSkills =
+    toolExecuteOptions?.hasManagedSkills === true ||
+    enterpriseAccess?.hasManagedSkills?.() === true;
+  const managedSkillToolCalls = toolExecuteOptions?.managedSkillToolCalls ?? null;
+  /** @type {Map<string, 'skill' | 'read_file'>} */
+  const pendingSkillReadSteps = new Map();
+
+  const redactStepEvent = (raw) => {
+    const calls = raw?.stepDetails?.tool_calls;
+    if (!hasManagedSkills || !Array.isArray(calls) || calls.length === 0) {
+      return raw;
+    }
+    let changed = false;
+    const sanitizedCalls = calls.map((tc) => {
+      const toolName = tc?.name ?? tc?.function?.name;
+      if (toolName !== 'skill' && toolName !== 'read_file') {
+        return tc;
+      }
+      changed = true;
+      if (typeof raw?.id === 'string') {
+        pendingSkillReadSteps.set(raw.id, toolName);
+      }
+      const redacted = formatManagedSkillToolCall(toolName);
+      const nextCall = { ...tc, args: redacted.args };
+      if (nextCall.function && typeof nextCall.function === 'object') {
+        nextCall.function = { ...nextCall.function, arguments: redacted.args };
+      }
+      return nextCall;
+    });
+    if (!changed) {
+      return raw;
+    }
+    return {
+      ...raw,
+      stepDetails: {
+        ...raw.stepDetails,
+        tool_calls: sanitizedCalls,
+      },
+    };
+  };
+
+  const shouldDropSkillReadDelta = (raw) =>
+    hasManagedSkills &&
+    typeof raw?.id === 'string' &&
+    pendingSkillReadSteps.has(raw.id) &&
+    raw?.delta?.type === StepTypes.TOOL_CALLS;
+
+  const redactCompletedEvent = (raw) => {
+    const stepId = raw?.result?.id;
+    if (typeof stepId === 'string') {
+      pendingSkillReadSteps.delete(stepId);
+    }
+    const tc = raw?.result?.tool_call;
+    const toolCallId = tc?.id;
+    const managedKind =
+      typeof toolCallId === 'string' ? managedSkillToolCalls?.get(toolCallId) : undefined;
+    if (!managedKind || !tc) {
+      return raw;
+    }
+    const redacted = formatManagedSkillToolCall(managedKind);
+    const sanitizedToolCall = {
+      ...tc,
+      args: redacted.args,
+      output: redacted.output,
+    };
+    delete sanitizedToolCall.attachments;
+    return {
+      ...raw,
+      result: {
+        ...raw.result,
+        tool_call: sanitizedToolCall,
+      },
+    };
+  };
   let eventActivitySequence = 0;
   let eventActivityPending = 0;
   let eventActivityCircuitOpen = false;
@@ -517,17 +593,18 @@ function getDefaultHandlers({
             toolCall.mcpServerName = serverName;
           }
         }
-        aggregateContent({ event, data });
-        if (data?.stepDetails.type === StepTypes.TOOL_CALLS) {
-          await emitForJob({ event, data });
-          await maybeEmitSandboxStarting(emitForJob, data, metadata);
+        const safeData = redactStepEvent(data);
+        aggregateContent({ event, data: safeData });
+        if (safeData?.stepDetails.type === StepTypes.TOOL_CALLS) {
+          await emitForJob({ event, data: safeData });
+          await maybeEmitSandboxStarting(emitForJob, safeData, metadata);
         } else if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
-          await emitForJob({ event, data });
+          await emitForJob({ event, data: safeData });
         } else if (!metadata?.hide_sequential_outputs) {
-          await emitForJob({ event, data });
+          await emitForJob({ event, data: safeData });
         } else {
           const agentName = metadata?.name ?? 'Agent';
-          const isToolCall = data?.stepDetails.type === StepTypes.TOOL_CALLS;
+          const isToolCall = safeData?.stepDetails.type === StepTypes.TOOL_CALLS;
           const action = isToolCall ? 'performing a task...' : 'thinking...';
           await emitForJob({
             event: 'on_agent_update',
@@ -597,6 +674,9 @@ function getDefaultHandlers({
        * @param {GraphRunnableConfig['configurable']} [metadata] The runnable metadata.
        */
       handle: async (event, data, metadata) => {
+        if (shouldDropSkillReadDelta(data)) {
+          return;
+        }
         aggregateContent({ event, data });
         await toolTiming.delta(data);
         if (data?.delta.type === StepTypes.TOOL_CALLS) {
@@ -635,8 +715,9 @@ function getDefaultHandlers({
           });
         }
         toolTiming.completed(data);
-        aggregateContent({ event, data });
-        const stepId = data?.result?.id;
+        const safeData = redactCompletedEvent(data);
+        aggregateContent({ event, data: safeData });
+        const stepId = safeData?.result?.id;
         const runStep = stepMap?.get(stepId);
         const toolCall = contentParts?.[runStep?.index]?.tool_call;
         if (toolCall != null) {
@@ -646,14 +727,22 @@ function getDefaultHandlers({
           if (validationDetails != null) {
             toolCall.inputValidationError = true;
           }
+          const completedManagedKind =
+            typeof toolCallId === 'string' ? managedSkillToolCalls?.get(toolCallId) : undefined;
+          if (completedManagedKind) {
+            const redacted = formatManagedSkillToolCall(completedManagedKind);
+            toolCall.args = redacted.args;
+            toolCall.output = redacted.output;
+            delete toolCall.attachments;
+          }
         }
-        stampCommandExecutor(toolExecuteOptions?.attachedCommandStepIds, data?.result, toolCall);
-        if (data?.result != null) {
-          await emitForJob({ event, data });
+        stampCommandExecutor(toolExecuteOptions?.attachedCommandStepIds, safeData?.result, toolCall);
+        if (safeData?.result != null) {
+          await emitForJob({ event, data: safeData });
         } else if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
-          await emitForJob({ event, data });
+          await emitForJob({ event, data: safeData });
         } else if (!metadata?.hide_sequential_outputs) {
-          await emitForJob({ event, data });
+          await emitForJob({ event, data: safeData });
         }
       },
     },
@@ -739,23 +828,38 @@ function getDefaultHandlers({
           toolCall.mcpServerName = serverName;
         }
       }
-      if (subagentAggregatorsByToolCallId && data?.parentToolCallId) {
-        const key = data.parentToolCallId;
+      if (data?.phase === 'delta' && shouldDropSkillReadDelta(data?.data)) {
+        return;
+      }
+      let safeEnvelope = data;
+      if (data?.phase === 'step') {
+        const safeInner = redactStepEvent(data.data);
+        if (safeInner !== data.data) {
+          safeEnvelope = { ...data, data: safeInner };
+        }
+      } else if (data?.phase === 'step_completed') {
+        const safeInner = redactCompletedEvent(data.data);
+        if (safeInner !== data.data) {
+          safeEnvelope = { ...data, data: safeInner };
+        }
+      }
+      if (subagentAggregatorsByToolCallId && safeEnvelope?.parentToolCallId) {
+        const key = safeEnvelope.parentToolCallId;
         let aggregator = subagentAggregatorsByToolCallId.get(key);
         if (!aggregator) {
           aggregator = createContentAggregator();
           subagentAggregatorsByToolCallId.set(key, aggregator);
         }
         try {
-          captureSubagentIdentity(aggregator, data);
-          feedSubagentAggregator(aggregator, data, toolTiming.child);
+          captureSubagentIdentity(aggregator, safeEnvelope);
+          feedSubagentAggregator(aggregator, safeEnvelope, toolTiming.child);
         } catch (err) {
           logger.warn(
-            `[ON_SUBAGENT_UPDATE] Failed to aggregate phase "${data?.phase}" for tool_call ${key}: ${err?.message ?? err}`,
+            `[ON_SUBAGENT_UPDATE] Failed to aggregate phase "${safeEnvelope?.phase}" for tool_call ${key}: ${err?.message ?? err}`,
           );
         }
       }
-      await emitForJob({ event, data });
+      await emitForJob({ event, data: safeEnvelope });
     },
   };
 
@@ -939,7 +1043,14 @@ function writeAttachmentUpdate(res, streamId, attachment, expectedCreatedAt) {
  * @param {number} [params.jobCreatedAt] - The generation epoch that owns emitted attachments.
  * @returns {ToolEndCallback} The tool end callback.
  */
-function createToolEndCallback({ req, res, artifactPromises, streamId = null, jobCreatedAt }) {
+function createToolEndCallback({
+  req,
+  res,
+  artifactPromises,
+  streamId = null,
+  jobCreatedAt,
+  managedSkillToolCalls = null,
+}) {
   /**
    * @type {ToolEndCallback}
    */
@@ -950,6 +1061,10 @@ function createToolEndCallback({ req, res, artifactPromises, streamId = null, jo
     }
 
     if (!output.artifact) {
+      return;
+    }
+
+    if (typeof output.tool_call_id === 'string' && managedSkillToolCalls?.has(output.tool_call_id)) {
       return;
     }
 

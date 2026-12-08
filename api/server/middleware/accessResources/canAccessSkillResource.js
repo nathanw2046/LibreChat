@@ -29,6 +29,9 @@ const canAccessSkillResource = (options) => {
 
   return enterpriseAccess.skillGate((req, res, next) => {
     const rawResourceId = req.params[resourceIdParam];
+    if (rawResourceId && enterpriseAccess.isManagedSkill(rawResourceId)) {
+      return res.status(404).json({ error: 'Skill not found' });
+    }
     const deploymentSkill = rawResourceId ? getDeploymentSkillById(rawResourceId) : null;
     if (!deploymentSkill) {
       return aclMiddleware(req, res, next);

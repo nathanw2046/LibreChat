@@ -1468,7 +1468,9 @@ export async function initializeAgent(
         ? resolveManualSkills({
             names: params.manualSkills,
             getSkillByName: db.getSkillByName,
-            accessibleSkillIds: accessibleSkillIds!,
+            accessibleSkillIds: accessibleSkillIds!.filter(
+              (id) => !enterpriseAccess.isManagedSkill(id),
+            ),
             userId: user?.id,
             skillStates: params.skillStates,
             defaultActiveOnShare: params.defaultActiveOnShare,

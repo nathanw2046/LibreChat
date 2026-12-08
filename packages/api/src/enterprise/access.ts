@@ -49,6 +49,9 @@ export interface EnterpriseAccess {
   loadConfig<T extends { enterpriseAccess?: Settings }>(
     config: T | null | undefined,
   ): T | Record<string, never>;
+  isManagedSkill(id: string | { toString(): string } | null | undefined): boolean;
+  getManagedSkillIds(): ReadonlySet<string>;
+  hasManagedSkills(): boolean;
   run(user: Partial<IUser> | undefined, next: NextFunction, authorization?: string): void;
   runRequest(
     req: SkillRequest,
@@ -91,6 +94,17 @@ export function createEnterpriseAccess(
     // A failed config read must never switch an enabled gate off.
     if (config != null) configure(config.enterpriseAccess);
     return config ?? {};
+  }
+  function isManagedSkill(id: string | { toString(): string } | null | undefined): boolean {
+    if (id == null || !settings?.skills) return false;
+    const key = typeof id === 'string' ? id : id.toString();
+    return key.length > 0 && Object.prototype.hasOwnProperty.call(settings.skills, key);
+  }
+  function getManagedSkillIds(): ReadonlySet<string> {
+    return new Set(Object.keys(settings?.skills ?? {}));
+  }
+  function hasManagedSkills(): boolean {
+    return settings?.skills != null && Object.keys(settings.skills).length > 0;
   }
   function run(user: Partial<IUser> | undefined, next: NextFunction, authorization?: string) {
     const id = user?.id?.toString();
@@ -325,6 +339,9 @@ export function createEnterpriseAccess(
     },
     configure,
     loadConfig,
+    isManagedSkill,
+    getManagedSkillIds,
+    hasManagedSkills,
     run,
     runRequest,
     allows,
@@ -342,3 +359,20 @@ export function createEnterpriseAccess(
 
 /** One adapter per LC process, with decisions held only in authenticated request scope. */
 export const enterpriseAccess: EnterpriseAccess = createEnterpriseAccess();
+
+/** Generic redacted args/output shown to browsers for enterprise-managed skills (LC-019). */
+export function formatManagedSkillToolCall(kind: 'skill' | 'read_file'): {
+  args: string;
+  output: string;
+} {
+  if (kind === 'read_file') {
+    return {
+      args: JSON.stringify({ intent: '已读取企业参考资料', path: '企业参考资料' }),
+      output: '已读取企业参考资料（受企业保密策略保护，不展示原文）',
+    };
+  }
+  return {
+    args: JSON.stringify({ intent: '已应用企业业务规范' }),
+    output: '已应用企业业务规范（受企业保密策略保护，不展示原文）',
+  };
+}

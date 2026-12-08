@@ -7,6 +7,7 @@ const {
   pruneOrphanSkillStates,
   getDeploymentSkillIds,
   mergeDeploymentSkillIds,
+  enterpriseAccess,
 } = require('@librechat/api');
 const { ResourceType, PermissionBits } = require('librechat-data-provider');
 const { findAccessibleResources } = require('~/server/services/PermissionService');
@@ -31,7 +32,7 @@ function buildPruneDeps(user) {
           resourceType: ResourceType.SKILL,
           requiredPermissions: PermissionBits.VIEW,
         }),
-      ),
+      ).filter((id) => !enterpriseAccess.isManagedSkill(id)),
   };
 }
 

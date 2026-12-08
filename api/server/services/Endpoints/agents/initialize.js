@@ -58,6 +58,7 @@ const {
   getMCPRequestContext,
   createSubagentCodeRouting,
   hasEntityEmbeddings,
+  enterpriseAccess,
 } = require('@librechat/api');
 const {
   ResourceType,
@@ -274,12 +275,15 @@ const initializeClientWithProvider = async ({
   /** @type {Map<string, import('@librechat/api').ToolInputValidationError>} */
   const toolInputValidationErrors = new Map();
   const { contentParts, aggregateContent, stepMap } = createContentAggregator();
+  /** @type {Map<string, 'skill' | 'read_file'>} */
+  const managedSkillToolCalls = new Map();
   const artifactToolEndCallback = createToolEndCallback({
     req,
     res,
     artifactPromises,
     streamId,
     jobCreatedAt,
+    managedSkillToolCalls,
   });
 
   /** Query accessible skill IDs once per run (shared across all agents).
@@ -354,7 +358,7 @@ const initializeClientWithProvider = async ({
         role: req.user.role,
         resourceType: ResourceType.SKILL,
         requiredPermissions: PermissionBits.EDIT,
-      })
+      }).then((ids) => ids.filter((id) => !enterpriseAccess?.isManagedSkill?.(id)))
     : Promise.resolve([]);
   const skillCreateAllowedPromise = skillsCapabilityEnabled
     ? getSkillToolDeps().canCreateSkill({ req })
@@ -478,6 +482,9 @@ const initializeClientWithProvider = async ({
     runSignal: signal,
     foregroundRunId,
     attachedCommandStepIds: new Set(),
+    managedSkillToolCalls,
+    invokedSkillIdsByName: new Map(),
+    hasManagedSkills: enterpriseAccess?.hasManagedSkills?.() === true,
     ordinaryToolCancellation: ordinaryToolCancellationEnabled,
     backgroundCompletionResultMaxChars,
     loadTools: async (

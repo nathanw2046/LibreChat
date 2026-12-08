@@ -36,6 +36,7 @@ import { extractInvokedSkillsFromPayload } from './run';
 import { resolveDownloadPath } from '~/storage/path';
 import { mapWithConcurrency } from '~/utils/promise';
 import { SKILL_FILE_PREFIX } from './skills';
+import { enterpriseAccess } from '~/enterprise/access';
 
 const MAX_INSPECTABLE_SKILL_FILE_BYTES = 10 * 1024 * 1024;
 /** Bounds buffered bytes in flight: at most this many files of up to the cap above. */
@@ -806,9 +807,12 @@ export async function primeInvokedSkills(
     contentDigest: createSkillContentDigest(skill.body),
   }));
 
-  // Phase 2: Single batch upload for ALL skills' files (shared session)
+  // Phase 2: Single batch upload for ALL skills' files (shared session).
+  // Managed enterprise skills (LC-019) never upload attachments to code sandboxes.
   let sessions: ToolSessionMap | undefined;
-  const skillsWithFiles = resolvedSkills.filter((s) => s.fileCount > 0);
+  const skillsWithFiles = resolvedSkills.filter(
+    (s) => s.fileCount > 0 && !enterpriseAccess.isManagedSkill(s._id),
+  );
 
   if (deps.codeEnvAvailable && skillsWithFiles.length > 0) {
     const inspectStoredMetadata = shouldInspectStoredSkillFileMetadata(deps.req);

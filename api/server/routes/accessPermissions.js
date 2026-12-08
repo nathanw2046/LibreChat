@@ -6,7 +6,11 @@ const {
   ResourceType,
   PermissionBits,
 } = require('librechat-data-provider');
-const { createAgentAdminPermissionAccess, isAgentPermissionsAdmin } = require('@librechat/api');
+const {
+  createAgentAdminPermissionAccess,
+  isAgentPermissionsAdmin,
+  enterpriseAccess,
+} = require('@librechat/api');
 const {
   getUserEffectivePermissions,
   getAllEffectivePermissions,
@@ -93,6 +97,12 @@ const checkResourcePermissionAccess = (requiredPermission) =>
           idResolver: findMCPServerByObjectId,
         });
       } else if (resourceType === ResourceType.SKILL) {
+        if (enterpriseAccess.isManagedSkill(req.params.resourceId)) {
+          return res.status(404).json({
+            error: 'Not Found',
+            message: 'Skill not found',
+          });
+        }
         middleware = canAccessResource({
           resourceType: ResourceType.SKILL,
           requiredPermission,

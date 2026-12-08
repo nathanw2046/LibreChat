@@ -24,6 +24,7 @@ import { checkAccessWithRequestCache } from '../middleware/access';
 import { assertSkillFileContentAllowed } from './protection';
 import { getDeploymentSkillById } from './deployment';
 import { resolveSkillFilePathParam } from './path';
+import { enterpriseAccess } from '~/enterprise/access';
 
 const idSchema = z.string().regex(/^[a-f\d]{24}$/i);
 const fields = {
@@ -280,6 +281,7 @@ export function createSkillManagementHandlers(
         if (permission !== undefined) {
           if (options.canonicalizeId) req.params.id = req.params.id.toLowerCase();
           if (!idSchema.safeParse(req.params.id).success) return sendError(res, 'not_found');
+          if (enterpriseAccess.isManagedSkill(req.params.id)) return sendError(res, 'not_found');
           const [skill, canManage] = await Promise.all([
             deps.getSkillById(req.params.id),
             canManageSkills(req),

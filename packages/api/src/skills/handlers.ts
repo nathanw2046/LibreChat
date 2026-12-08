@@ -398,7 +398,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
 
       const mergedIds = Array.from(
         new Map([...accessibleIds, ...publicIds].map((id) => [id.toString(), id])).values(),
-      );
+      ).filter((id) => !enterpriseAccess.isManagedSkill(id));
 
       const result = await listSkillsByAccess({
         accessibleIds: await enterpriseAccess.filterIds('skill', mergedIds, user.id),
@@ -411,7 +411,9 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
       });
 
       const publicSet = new Set(publicIds.map((id) => id.toString()));
-      const skills = result.skills.map((s) => serializeSkillSummary(s, publicSet));
+      const skills = result.skills
+        .filter((s) => !enterpriseAccess.isManagedSkill(s._id))
+        .map((s) => serializeSkillSummary(s, publicSet));
 
       return res.status(200).json({
         skills,
@@ -516,6 +518,9 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function getHandler(req: ServerRequest, res: Response, options?: SkillResponseOptions) {
     try {
       const { id } = req.params as { id: string };
+      if (enterpriseAccess.isManagedSkill(id)) {
+        return res.status(404).json({ error: 'Skill not found' });
+      }
       // The canAccessSkillResource middleware already resolved the skill via
       // getSkillById as its idResolver and stashed it on req.resourceAccess.resourceInfo.
       // Reuse it to avoid a second DB round-trip.
@@ -539,6 +544,9 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function patchHandler(req: ServerRequest, res: Response, options?: SkillResponseOptions) {
     try {
       const { id } = req.params as { id: string };
+      if (enterpriseAccess.isManagedSkill(id)) {
+        return res.status(404).json({ error: 'Skill not found' });
+      }
       const body = (req.body ?? {}) as TUpdateSkillPayload & { expectedVersion?: number };
       const { expectedVersion, ...rest } = body;
       // `typeof NaN === 'number'` is true, so we need the stricter isFinite/isInteger
@@ -610,6 +618,9 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function deleteHandler(req: ServerRequest, res: Response) {
     try {
       const { id } = req.params as { id: string };
+      if (enterpriseAccess.isManagedSkill(id)) {
+        return res.status(404).json({ error: 'Skill not found' });
+      }
       if (!isValidObjectIdString(id)) {
         return res.status(400).json({ error: 'Invalid skill id' });
       }
@@ -633,6 +644,9 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function listFilesHandler(req: ServerRequest, res: Response) {
     try {
       const { id } = req.params as { id: string };
+      if (enterpriseAccess.isManagedSkill(id)) {
+        return res.status(404).json({ error: 'Skill not found' });
+      }
       const rows = await listSkillFiles(id);
       const response: TListSkillFilesResponse = { files: rows.map(serializeSkillFile) };
       return res.status(200).json(response);
@@ -656,6 +670,9 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function downloadFileHandler(req: ServerRequest, res: Response) {
     try {
       const { id } = req.params as { id: string };
+      if (enterpriseAccess.isManagedSkill(id)) {
+        return res.status(404).json({ error: 'Skill not found' });
+      }
       const decodedPath = resolveSkillFilePathParam(
         (req.params as { relativePath?: string | string[] }).relativePath,
       );
@@ -810,6 +827,9 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
   async function deleteFileHandler(req: ServerRequest, res: Response) {
     try {
       const { id } = req.params as { id: string };
+      if (enterpriseAccess.isManagedSkill(id)) {
+        return res.status(404).json({ error: 'Skill not found' });
+      }
       const decodedPath = resolveSkillFilePathParam(
         (req.params as { relativePath?: string | string[] }).relativePath,
       );

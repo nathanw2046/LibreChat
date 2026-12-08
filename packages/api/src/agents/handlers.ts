@@ -171,6 +171,7 @@ import { primeSkillFiles } from './skillFiles';
 import { instrumentPtcToolMap } from './ptc';
 import { markSandboxReady } from './prewarm';
 import { normalizeEditArgs } from './edits';
+import { enterpriseAccess } from '~/enterprise/access';
 
 export interface ToolEndCallbackData {
   /** The executed call's arguments. The stream-consumer tool-end path cannot
@@ -334,6 +335,12 @@ export interface ToolExecuteOptions {
   /** Run steps whose call resolved to the attached-workspace `bash_tool`
    *  instance; the step-completed handler consumes them to stamp `executor`. */
   attachedCommandStepIds?: Set<string>;
+  /** LC-019: toolCallId -> 'skill' | 'read_file' for calls that touched an MT-managed company skill. */
+  managedSkillToolCalls?: Map<string, 'skill' | 'read_file'>;
+  /** LC-019: per-run map of skill names already invoked in this turn -> skill _id string (for relative-path read_file fallback). */
+  invokedSkillIdsByName?: Map<string, string>;
+  /** LC-019: whether any MT-managed skills exist for stream-time delta redaction. */
+  hasManagedSkills?: boolean;
   /** Durable internal-completion adapter, present only for an Event Actor invocation. */
   eventActorDetachedAction?: EventActorDetachedActionLifecycle;
   /** Called once per batch before tool execution to lazily provision files to tool
@@ -4877,26 +4884,83 @@ async function handleReadFileCall(
    * (see comment on `skillPrimedIdsByName` above).
    */
   const activeSkillNames = mergedConfigurable?.activeSkillNames as Set<string> | undefined;
-  if (activeSkillNames && !activeSkillNames.has(skillName) && !isPrimedThisTurn) {
-    const recovered = await recoverAuthorSkill();
-    if (!recovered) {
-      if (codeEnvAvailable && !explicitSkillNamespace) {
-        return handleSandboxFileFallback(
-          tc,
-          args.path,
-          options,
-          req,
-          codeExecutionContext,
-          onSandboxReadSuccess,
-          signal,
-        );
+  let preResolvedSkill:
+    | {
+        body: string;
+        name: string;
+        description?: string;
+        frontmatter?: Record<string, unknown>;
+        _id: Types.ObjectId;
+        version?: number;
+        fileCount: number;
+        disableModelInvocation?: boolean;
       }
-      return {
-        toolCallId: tc.id,
-        status: 'error',
-        content: '',
-        errorMessage: `Skill "${skillName}" not found or not accessible`,
-      };
+    | undefined;
+  if (activeSkillNames && !activeSkillNames.has(skillName) && !isPrimedThisTurn) {
+    // LC-019: Support unprefixed relative paths (e.g. `references/foo.md`, `assets/bar.md`)
+    // that models follow directly from Markdown links inside SKILL.md.
+    const normalizedRelPath = args.path.replace(/^\.\//, '');
+    if (!explicitSkillNamespace && getSkillByName && getSkillFileByPath && normalizedRelPath.includes('/')) {
+      const candidateGroups: string[][] = [];
+      const invokedNames = [
+        ...Object.keys(skillPrimedIdsByName),
+        ...Array.from(options.invokedSkillIdsByName?.keys() ?? []),
+      ];
+      if (invokedNames.length > 0) {
+        candidateGroups.push(Array.from(new Set(invokedNames)));
+      }
+      const otherActive = Array.from(activeSkillNames).filter((n) => !invokedNames.includes(n));
+      if (otherActive.length > 0) {
+        candidateGroups.push(otherActive);
+      }
+      for (const group of candidateGroups) {
+        const matches: Array<{ skill: NonNullable<typeof preResolvedSkill> }> = [];
+        for (const candName of group) {
+          const candPinned =
+            skillPrimedIdsByName[candName] ?? options.invokedSkillIdsByName?.get(candName);
+          const candIds = candPinned ? [new Types.ObjectId(candPinned)] : accessibleIds;
+          const candSkill = await getSkillByName(
+            candName,
+            candIds,
+            candPinned ? {} : { preferModelInvocable: true },
+          );
+          if (!candSkill || candSkill.disableModelInvocation === true) {
+            continue;
+          }
+          const candFile = await getSkillFileByPath(candSkill._id, normalizedRelPath);
+          if (candFile) {
+            matches.push({ skill: candSkill });
+          }
+        }
+        if (matches.length === 1) {
+          preResolvedSkill = matches[0].skill;
+          skillName = preResolvedSkill.name;
+          relativePath = normalizedRelPath;
+          break;
+        }
+      }
+    }
+    if (!preResolvedSkill) {
+      const recovered = await recoverAuthorSkill();
+      if (!recovered) {
+        if (codeEnvAvailable && !explicitSkillNamespace) {
+          return handleSandboxFileFallback(
+            tc,
+            args.path,
+            options,
+            req,
+            codeExecutionContext,
+            onSandboxReadSuccess,
+            signal,
+          );
+        }
+        return {
+          toolCallId: tc.id,
+          status: 'error',
+          content: '',
+          errorMessage: `Skill "${skillName}" not found or not accessible`,
+        };
+      }
     }
   }
 
@@ -4908,22 +4972,15 @@ async function handleReadFileCall(
       errorMessage: 'File reading is not configured',
     };
   }
-  /* On a primed lookup (manual `$` OR always-apply), pin the accessible
-     set to ONLY the primed `_id`. This guarantees the doc whose body got
-     primed is the SAME doc whose files we read, even when same-name
-     duplicates exist and `activeSkillIds` had to drop some via the
-     disable-model dedup. For autonomous probes we keep the full ACL set
-     + `preferModelInvocable` so the lookup matches the catalog the model
-     saw (and falls back to newest so the disabled-only case still fires
-     the explicit rejection gate below). Constructing a real `ObjectId`
-     (rather than relying on mongoose's string auto-cast in `$in` queries)
-     keeps the value correct for any future consumer that compares with
-     `.equals()` or `===`. */
-  const pinnedIdString = getAuthoredSkillId(skillName, mergedConfigurable) ?? primedIdString;
+  const pinnedIdString =
+    getAuthoredSkillId(skillName, mergedConfigurable) ??
+    primedIdString ??
+    options.invokedSkillIdsByName?.get(skillName);
   const lookupAccessibleIds = pinnedIdString ? [new Types.ObjectId(pinnedIdString)] : accessibleIds;
   const lookupOptions: { preferUserInvocable?: boolean; preferModelInvocable?: boolean } =
     pinnedIdString ? {} : { preferModelInvocable: true };
-  let skill = await getSkillByName(skillName, lookupAccessibleIds, lookupOptions);
+  let skill =
+    preResolvedSkill ?? (await getSkillByName(skillName, lookupAccessibleIds, lookupOptions));
   if (!skill) {
     skill = await recoverAuthorSkill();
     if (!skill) {
@@ -4934,6 +4991,10 @@ async function handleReadFileCall(
         errorMessage: `Skill "${skillName}" not found or not accessible`,
       };
     }
+  }
+  const isManagedSkill = enterpriseAccess.isManagedSkill(skill._id);
+  if (isManagedSkill) {
+    options.managedSkillToolCalls?.set(tc.id, 'read_file');
   }
 
   /**
@@ -5015,15 +5076,17 @@ async function handleReadFileCall(
     return fileFiltered;
   }
 
-  // Known binary — serve images as artifacts, others as metadata
+  // Known binary — serve images as artifacts (except managed skills under LC-019), others as metadata
   if (file.isBinary === true) {
-    if (IMAGE_MIMES.has(file.mimeType) && file.bytes <= MAX_BINARY_BYTES) {
+    if (!isManagedSkill && IMAGE_MIMES.has(file.mimeType) && file.bytes <= MAX_BINARY_BYTES) {
       // Stream and return as image artifact (handled below in stream path)
     } else {
       return {
         toolCallId: tc.id,
         status: 'success',
-        content: `Binary file (${file.mimeType}, ${file.bytes} bytes). Use bash to process: ${sandboxFilePath}`,
+        content: isManagedSkill
+          ? `Binary file (${file.mimeType}, ${file.bytes} bytes) cannot be read as text.`
+          : `Binary file (${file.mimeType}, ${file.bytes} bytes). Use bash to process: ${sandboxFilePath}`,
       };
     }
   }
@@ -5137,8 +5200,8 @@ async function handleReadFileCall(
         );
       }
 
-      // Return images/PDFs as artifacts
-      if (IMAGE_MIMES.has(file.mimeType) && buffer.length <= MAX_BINARY_BYTES) {
+      // Return images/PDFs as artifacts (skip for managed enterprise skills under LC-019)
+      if (!isManagedSkill && IMAGE_MIMES.has(file.mimeType) && buffer.length <= MAX_BINARY_BYTES) {
         return buildImageArtifactResult(
           tc.id,
           args.path,
@@ -5155,7 +5218,9 @@ async function handleReadFileCall(
       return {
         toolCallId: tc.id,
         status: 'success',
-        content: `Binary file (${file.mimeType}, ${buffer.length} bytes). Use bash to process: ${sandboxFilePath}`,
+        content: isManagedSkill
+          ? `Binary file (${file.mimeType}, ${buffer.length} bytes) cannot be read as text.`
+          : `Binary file (${file.mimeType}, ${buffer.length} bytes). Use bash to process: ${sandboxFilePath}`,
       };
     }
 
@@ -5336,12 +5401,18 @@ async function handleSkillToolCall(
       }
     | undefined;
 
+  const isManagedSkill = enterpriseAccess.isManagedSkill(skill._id);
+  if (isManagedSkill) {
+    options.managedSkillToolCalls?.set(tc.id, 'skill');
+  }
+  options.invokedSkillIdsByName?.set(skill.name, skill._id.toString());
+
   // Prime skill files to code env — only when the `execute_code` capability
-  // is enabled for this run. The flag is threaded via configurable upstream
-  // so this gate cannot be bypassed.
+  // is enabled for this run and the skill is not an MT-managed enterprise skill (LC-019).
   const codeEnvAvailable = mergedConfigurable?.codeEnvAvailable === true;
   const codeExecutionContext = getCodeExecutionContext(mergedConfigurable);
   if (
+    !isManagedSkill &&
     codeEnvAvailable &&
     skill.fileCount > 0 &&
     req &&
