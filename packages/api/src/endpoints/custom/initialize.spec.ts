@@ -876,3 +876,56 @@ describe('initializeCustom: stored reasoning effort', () => {
     );
   });
 });
+
+describe('initializeCustom – dynamic context_length tokenConfig (LC-020)', () => {
+  const { fetchModels } = jest.requireMock('~/endpoints/models');
+  const { tokenConfigCache } = jest.requireMock('~/cache');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    fetchModels.mockReset().mockResolvedValue(['ds-flash']);
+  });
+
+  it('fetches and consumes cached context_length for strict custom endpoints (e.g. MT Models)', async () => {
+    const mockGet = jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ 'ds-flash': { context: 128000 } });
+    tokenConfigCache.mockReturnValue({ get: mockGet });
+
+    mockGetCustomEndpointConfig.mockReturnValue({
+      name: 'MT Models',
+      apiKey: 'mt-user-token-required',
+      baseURL: 'http://mt-api:8180/v1',
+      headers: { Authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}' },
+      models: { fetch: true, strict: true, default: [] },
+    });
+
+    await initializeCustom({
+      req: {
+        user: { id: 'user-mt-1', email: 'user@example.com' },
+        body: { key: '2099-01-01' },
+        config: {},
+      } as unknown as BaseInitializeParams['req'],
+      endpoint: 'MT Models',
+      model_parameters: { model: 'ds-flash' },
+      db: { getUserKeyValues: jest.fn() } as unknown as BaseInitializeParams['db'],
+    });
+
+    expect(fetchModels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'MT Models',
+        strict: true,
+        createTokenConfig: false,
+        tokenKey: 'MT Models:user-mt-1',
+      }),
+    );
+    expect(mockGetOpenAIConfig).toHaveBeenCalledWith(
+      'mt-user-token-required',
+      expect.objectContaining({
+        endpointTokenConfig: { 'ds-flash': { context: 128000 } },
+      }),
+      'MT Models',
+    );
+  });
+});

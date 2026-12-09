@@ -12,6 +12,7 @@ import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { TEndpoint } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
 import {
+  extractContextTokenConfig,
   processModelData,
   extractBaseURL,
   isUserProvided,
@@ -359,8 +360,11 @@ export async function fetchModels({
     const input = res.data;
 
     const validationResult = inputSchema.safeParse(input);
-    if (validationResult.success && createTokenConfig) {
-      const endpointTokenConfig = processModelData(input);
+    const endpointTokenConfig =
+      validationResult.success && createTokenConfig
+        ? processModelData(input)
+        : extractContextTokenConfig(input);
+    if (endpointTokenConfig != null) {
       try {
         const cache = tokenConfigCache();
         await cache.set(tokenKey ?? name, endpointTokenConfig);

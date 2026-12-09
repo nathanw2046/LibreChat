@@ -804,3 +804,41 @@ export function processModelData(input: z.infer<typeof inputSchema>): EndpointTo
 
   return tokenConfig;
 }
+
+/**
+ * Extracts per-model context lengths from an OpenAI-compatible `/v1/models`
+ * response even when provider pricing metadata is absent (e.g., MT Models).
+ */
+export function extractContextTokenConfig(input: unknown): EndpointTokenConfig | undefined {
+  if (
+    input == null ||
+    typeof input !== 'object' ||
+    !Array.isArray((input as { data?: unknown }).data)
+  ) {
+    return undefined;
+  }
+
+  const tokenConfig: EndpointTokenConfig = {};
+  let count = 0;
+
+  for (const item of (input as { data: unknown[] }).data) {
+    if (item == null || typeof item !== 'object') {
+      continue;
+    }
+    const record = item as { id?: unknown; context_length?: unknown };
+    if (
+      typeof record.id === 'string' &&
+      record.id.length > 0 &&
+      typeof record.context_length === 'number' &&
+      Number.isFinite(record.context_length) &&
+      record.context_length > 0
+    ) {
+      tokenConfig[record.id] = {
+        context: Math.floor(record.context_length),
+      } as unknown as EndpointTokenConfig[string];
+      count += 1;
+    }
+  }
+
+  return count > 0 ? tokenConfig : undefined;
+}

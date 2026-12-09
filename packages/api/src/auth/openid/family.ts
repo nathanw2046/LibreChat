@@ -529,8 +529,21 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
           throw new OpenIDFamilyError('OPENID_FAMILY_REAUTH_REQUIRED');
         throw new OpenIDFamilyError('OPENID_FAMILY_UNAVAILABLE');
       }
-      if (retirePrevious)
-        await service.retireRequest({ req: previousRequest, retirementReason: 'new_login' });
+      if (retirePrevious) {
+        try {
+          await service.retireRequest({ req: previousRequest, retirementReason: 'new_login' });
+        } catch (error) {
+          // A fresh, IdP-verified login must not be blocked by stale browser cookies whose
+          // previous family record no longer exists in storage.
+          if (
+            !(
+              error instanceof OpenIDFamilyError &&
+              error.code === 'OPENID_FAMILY_REAUTH_REQUIRED'
+            )
+          )
+            throw error;
+        }
+      }
       freshBindings.set(input.req, {
         familyId: stored.familyId,
         lifecycleRevision: stored.lifecycleRevision,

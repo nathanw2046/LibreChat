@@ -1,6 +1,10 @@
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { EndpointTokenConfig } from '~/types';
-import { getModelMaxTokens, findMatchingPattern } from './tokens';
+import {
+  getModelMaxTokens,
+  findMatchingPattern,
+  extractContextTokenConfig,
+} from './tokens';
 
 describe('Bedrock OpenAI context windows', () => {
   const models = [
@@ -505,5 +509,34 @@ describe('Claude Mythos version boundaries', () => {
 describe('GPT-6 Cyber', () => {
   it('resolves the published context window for configured models', () => {
     expect(getModelMaxTokens('gpt-6-cyber', EModelEndpoint.openAI)).toBe(1050000);
+  });
+});
+
+describe('extractContextTokenConfig (LC-020)', () => {
+  it('extracts positive context_length entries without requiring pricing metadata', () => {
+    const config = extractContextTokenConfig({
+      object: 'list',
+      data: [
+        { id: 'ds-flash', object: 'model', owned_by: 'metactic', context_length: 128000 },
+        { id: 'ds-v4pro', object: 'model', owned_by: 'metactic', context_length: 1048576 },
+        { id: 'no-ctx', object: 'model' },
+        { id: 'bad-ctx', context_length: -10 },
+      ],
+    });
+    expect(config).toEqual({
+      'ds-flash': { context: 128000 },
+      'ds-v4pro': { context: 1048576 },
+    });
+    expect(getModelMaxTokens('ds-flash', EModelEndpoint.custom, config)).toBe(128000);
+    expect(getModelMaxTokens('ds-v4pro', EModelEndpoint.custom, config)).toBe(1048576);
+  });
+
+  it('returns undefined when no model carries a valid context_length', () => {
+    expect(
+      extractContextTokenConfig({
+        object: 'list',
+        data: [{ id: 'model-1', object: 'model' }],
+      }),
+    ).toBeUndefined();
   });
 });

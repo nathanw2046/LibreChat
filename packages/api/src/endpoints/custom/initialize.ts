@@ -293,14 +293,15 @@ export async function initializeCustom(
       endpointConfig.tokenConfig as Record<string, Record<string, number>>,
     );
   } else {
-    const cachedConfig =
-      FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig] &&
-      (await cache.get(tokenKey));
+    const cachedConfig = await cache.get(tokenKey);
     endpointTokenConfig = (cachedConfig as EndpointTokenConfig) || undefined;
   }
 
+  const isFetchTokenConfigEndpoint = Boolean(
+    FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig],
+  );
   if (
-    FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig] &&
+    (isFetchTokenConfigEndpoint || endpointConfig?.models?.strict === true) &&
     endpointConfig &&
     endpointConfig.models?.fetch &&
     !endpointTokenConfig
@@ -314,6 +315,8 @@ export async function initializeCustom(
       name: endpoint,
       user: userId,
       tokenKey,
+      strict: endpointConfig.models?.strict,
+      createTokenConfig: isFetchTokenConfigEndpoint,
       userObject: user,
       // Mirror the security guard in `loadConfigModels`: never forward
       // header overrides when the base URL is user-supplied — configured

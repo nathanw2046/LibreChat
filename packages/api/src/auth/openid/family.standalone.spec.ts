@@ -489,6 +489,19 @@ describe('application family with real standalone Mongo CAS', () => {
     });
   });
 
+  it('allows verified new login to proceed when stale request cookies reference a missing family', async () => {
+    const { family, request, created } = await login();
+    await mongoose.models.OpenIDFamily.deleteOne({ familyId: created.binding.familyId });
+    const callback = req();
+    callback.headers = { cookie: marker(request) };
+    const established = await family.establishFreshLogin({ req: callback, user, tokens: tokens() });
+    expect(established?.binding.familyId).toBeTruthy();
+    expect(established?.binding.familyId).not.toBe(created.binding.familyId);
+    expect((await family.assertRequestCurrent({ req: callback, user }))?.familyId).toBe(
+      established?.binding.familyId,
+    );
+  });
+
   it('accepts only the explicitly configured issuer continuity and rejects a foreign issuer', async () => {
     const canonical = user.openidIssuer;
     const currentIssuer = 'https://fixture-current-cd.invalid';
