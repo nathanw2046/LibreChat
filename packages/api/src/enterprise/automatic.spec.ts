@@ -166,3 +166,26 @@ it('routes an existing legacy grant without requiring the generic SQL resource',
   });
   expect(none.status).toBe('no_match');
 });
+
+it('budgets enough completion tokens for reasoning models and accepts fenced JSON selections', async () => {
+  const invoke = jest.fn(
+    async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '```json\n{"servers":["sales"]}\n```' } }],
+        }),
+      ),
+  );
+  const plan = await selectAutomaticMCP({
+    question: 'Sales this year',
+    native: ['sales'],
+    mapped: new Set(['sales']),
+    settings,
+    invoke,
+  });
+  expect([...plan.tools.keys()]).toEqual(['query_mcp_sales']);
+  expect(invoke).toHaveBeenCalledWith(
+    expect.objectContaining({ max_tokens: 1536 }),
+    expect.anything(),
+  );
+});

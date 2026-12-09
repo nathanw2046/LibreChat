@@ -26,6 +26,13 @@ const completion = z.object({
     .max(10),
 });
 
+/** Unwrap an optional single markdown JSON code fence without scanning arbitrary prose. */
+function parseSelectionContent(content: string): unknown {
+  const trimmed = content.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
+  return JSON.parse(fenced ? fenced[1].trim() : trimmed);
+}
+
 /** Stable schema fingerprint; descriptions never serve as proof of read-only behavior. */
 export function schemaHash(value: unknown): string {
   const canonical = (input: unknown): string => {
@@ -82,7 +89,7 @@ export async function selectAutomaticMCP(input: {
       {
         model: settings.model,
         stream: false,
-        max_tokens: 256,
+        max_tokens: 1536,
         messages: [
           {
             role: 'system',
@@ -104,7 +111,7 @@ export async function selectAutomaticMCP(input: {
     const body = await response.text();
     if (body.length > 65536) throw new AutomaticMCPError();
     const output = completion.parse(JSON.parse(body));
-    const chosen = selection.parse(JSON.parse(output.choices[0].message.content));
+    const chosen = selection.parse(parseSelectionContent(output.choices[0].message.content));
     const ids = [...new Set(chosen.servers)];
     if (ids.length > settings.maxServers) throw new AutomaticMCPError();
     for (const id of ids) {
