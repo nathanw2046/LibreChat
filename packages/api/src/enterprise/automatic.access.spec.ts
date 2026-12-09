@@ -108,3 +108,19 @@ it('invalidates an in-flight plan after a reviewed publication changes', async (
     await expect(access.assertTool('query_mcp_sales')).rejects.toMatchObject({ status: 403 });
   });
 });
+
+it('forwards prior user questions to the selector gateway request', async () => {
+  const { access, run, request } = setup();
+  await run(async () => {
+    await access.automatic('2月呢', async () => ['sales'], undefined, ['3月华衡销售提成复核包']);
+  });
+  const selectorCall = request.mock.calls.find(([url]) => url.endsWith('/v1/chat/completions'));
+  expect(selectorCall).toBeDefined();
+  const body = JSON.parse(String(selectorCall?.[1]?.body)) as {
+    messages: Array<{ role: string; content: string }>;
+  };
+  expect(JSON.parse(body.messages[1].content)).toEqual({
+    prior_user_questions: ['3月华衡销售提成复核包'],
+    current_question: '2月呢',
+  });
+});

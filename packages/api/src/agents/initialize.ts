@@ -132,7 +132,11 @@ import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { resolveToolRoleGrants, checkToolRolePermission } from '~/tools/rolePermissions';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
-import { AutomaticMCPError, assertAutomaticDefinitions } from '~/enterprise/automatic';
+import {
+  AutomaticMCPError,
+  assertAutomaticDefinitions,
+  extractPriorUserQuestions,
+} from '~/enterprise/automatic';
 import { narrowScheduledMCPTools } from '~/schedules/authorization/execution';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -1158,6 +1162,8 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
   ) => Promise<Array<{
     messageId: string;
     parentMessageId?: string;
+    isCreatedByUser?: boolean;
+    text?: string;
     files?: Array<{ file_id: string }>;
   }> | null>;
   /** List skill summaries for catalog injection (paginated, omits body/frontmatter) */
@@ -1649,6 +1655,33 @@ export async function initializeAgent(
       spec?.showInMenu === false
     )
       throw new AutomaticMCPError();
+    let priorUserQuestions: string[] = [];
+    if (
+      conversationId != null &&
+      parentMessageId &&
+      parentMessageId !== Constants.NO_PARENT &&
+      db.getMessages != null
+    ) {
+      try {
+        const priorMessages = await db.getMessages(
+          { conversationId },
+          'messageId parentMessageId isCreatedByUser text',
+        );
+        priorUserQuestions = extractPriorUserQuestions(priorMessages, parentMessageId, {
+          excludeMessageId: runtime.requestBody.messageId,
+          isRegenerate: runtime.requestBody.isRegenerate === true,
+        });
+      } catch (error) {
+        logger.warn(
+          '[automaticMCP] Failed to load prior user questions; continuing with current turn only',
+          {
+            userId: user?.id,
+            conversationId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+      }
+    }
     automaticPlan = await enterpriseAccess.automatic(
       runtime.requestBody.text ?? '',
       async () => {
@@ -1665,11 +1698,14 @@ export async function initializeAgent(
         return db.getAccessibleMcpServerNames!(user.id, user.role);
       },
       params.signal,
+      priorUserQuestions,
     );
     const availability =
       automaticPlan.status === 'no_eligible_resources'
         ? 'Automatic MCP is enabled, but this account has no currently authorized AND reviewed automatic MCP sources. For a request requiring internal data, explicitly explain that the automatic source set is empty; suggest turning automatic mode off to inspect manually available MCPs or asking an administrator to review the automatic catalog. Do not claim that the whole system has no MCPs or that no sales system exists.'
-        : 'Only use the tools supplied for this turn. If no suitable source was selected, ask for the missing business context or explain that no matching automatic source was selected.';
+        : automaticPlan.status === 'no_match'
+          ? 'Automatic MCP is enabled, and no automatic MCP source matched this turn (this is not a permission denial or missing system connector). Only use the tools supplied for this turn. If internal data is needed to answer, clearly explain that automatic source routing did not match a data source for this wording and ask the user to state the business topic/system explicitly or turn automatic MCP off to select manually. Do not claim the user lacks MCP permissions or that the system is missing a connector.'
+          : 'Only use the tools supplied for this turn. If no suitable source was selected, ask for the missing business context or explain that no matching automatic source was selected.';
     agent.instructions = `${agent.instructions ?? ''}\nAutomatic MCP mode: ${availability} Never claim a tool was called unless its actual result is available.`;
     requestedToolNames = [
       ...effectiveToolNames.filter((name) => !name.includes(Constants.mcp_delimiter)),
@@ -2442,12 +2478,21 @@ export async function initializeAgent(
   let hasDeferredTools = loadedHasDeferredTools;
   if (automaticPlan) {
     assertAutomaticDefinitions(automaticPlan, toolDefinitions ?? []);
-    logger.info('[automaticMCP] Selected reviewed tools', {
-      userId: user?.id,
-      conversationId,
-      messageId: runtime.requestBody.messageId,
-      tools: [...automaticPlan.tools.keys()],
-    });
+    const selectedTools = [...automaticPlan.tools.keys()];
+    const status = automaticPlan.status ?? (selectedTools.length > 0 ? 'selected' : 'no_match');
+    logger.info(
+      selectedTools.length > 0
+        ? `[automaticMCP] Selected reviewed tools (status=${status}, toolCount=${selectedTools.length})`
+        : `[automaticMCP] No reviewed tools selected (status=${status}, toolCount=0)`,
+      {
+        userId: user?.id,
+        conversationId,
+        messageId: runtime.requestBody.messageId,
+        status,
+        toolCount: selectedTools.length,
+        tools: selectedTools,
+      },
+    );
   }
 
   /**

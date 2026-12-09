@@ -68,6 +68,7 @@ export interface EnterpriseAccess {
     question: string,
     native: () => Promise<string[]>,
     signal?: AbortSignal,
+    priorUserQuestions?: readonly string[],
   ): Promise<AutomaticPlan>;
 
   skillGate(
@@ -203,6 +204,7 @@ export function createEnterpriseAccess(
     question: string,
     native: () => Promise<string[]>,
     signal?: AbortSignal,
+    priorUserQuestions?: readonly string[],
   ) {
     const scope = storage.getStore();
     const config = settings;
@@ -216,6 +218,7 @@ export function createEnterpriseAccess(
     const token = await currentToken(scope);
     const plan = await selectAutomaticMCP({
       question,
+      priorUserQuestions,
       native: names,
       mapped,
       settings: config.autoMcp,

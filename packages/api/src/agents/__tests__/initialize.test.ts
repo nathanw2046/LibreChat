@@ -7951,4 +7951,87 @@ describe('initializeAgent — automatic MCP routing', () => {
       planner.mockRestore();
     }
   });
+
+  it('passes active-branch prior user questions (excluding assistant replies) to automatic MCP routing and clarifies no_match guidance', async () => {
+    const { agent, req, res, loadTools, db } = createMocks({
+      loadedToolDefinitions: [],
+    });
+    agent.id = encodeEphemeralAgentId({ endpoint: EModelEndpoint.openAI, model: 'test-model' });
+    req.body = {
+      text: '2月呢',
+      messageId: 'u2',
+      ephemeralAgent: { autoMcp: true },
+    };
+    db.getAccessibleMcpServerNames = jest.fn(async () => ['sales']);
+    const getMessages = jest.fn(async () => [
+      {
+        messageId: 'u1',
+        parentMessageId: String(Constants.NO_PARENT),
+        isCreatedByUser: true,
+        text: '请帮我做一份 2024 年 3 月华衡销售提成复核包',
+      },
+      {
+        messageId: 'a1',
+        parentMessageId: 'u1',
+        isCreatedByUser: false,
+        text: 'ASSISTANT_BODY_MUST_NOT_LEAK',
+      },
+      {
+        messageId: 'u-sibling',
+        parentMessageId: String(Constants.NO_PARENT),
+        isCreatedByUser: true,
+        text: 'SIBLING_QUESTION_MUST_NOT_LEAK',
+      },
+    ]);
+    db.getMessages = getMessages;
+    const settings = configSchema.parse({
+      version: '1.3.5',
+      enterpriseAccess: {
+        url: 'https://mt.example/capabilities',
+        autoMcp: {
+          cards: {
+            sales: {
+              description: 'Sales',
+              revision: '1',
+              readOnly: true,
+              tools: { query_mcp_sales: schemaHash({}) },
+            },
+          },
+        },
+      },
+    }).enterpriseAccess!.autoMcp!;
+    const planner = jest.spyOn(enterpriseAccess, 'automatic').mockResolvedValue({
+      tools: new Map(),
+      status: 'no_match',
+      settings,
+    });
+    try {
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          conversationId: 'convo-follow-up',
+          parentMessageId: 'a1',
+          isInitialAgent: true,
+          allowedProviders: new Set([agent.provider]),
+        },
+        db,
+      );
+      expect(getMessages).toHaveBeenCalledWith(
+        { conversationId: 'convo-follow-up' },
+        'messageId parentMessageId isCreatedByUser text',
+      );
+      expect(planner).toHaveBeenCalledWith(
+        '2月呢',
+        expect.any(Function),
+        undefined,
+        ['请帮我做一份 2024 年 3 月华衡销售提成复核包'],
+      );
+      expect(agent.instructions).toContain('not a permission denial');
+    } finally {
+      planner.mockRestore();
+    }
+  });
 });

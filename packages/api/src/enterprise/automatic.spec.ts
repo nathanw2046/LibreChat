@@ -1,5 +1,11 @@
+import { Constants } from 'librechat-data-provider';
 import type { AutomaticSettings } from './automatic';
-import { selectAutomaticMCP, schemaHash, assertAutomaticDefinitions } from './automatic';
+import {
+  selectAutomaticMCP,
+  schemaHash,
+  assertAutomaticDefinitions,
+  extractPriorUserQuestions,
+} from './automatic';
 
 const hash = schemaHash({ type: 'object' });
 const settings: AutomaticSettings = {
@@ -188,4 +194,109 @@ it('budgets enough completion tokens for reasoning models and accepts fenced JSO
     expect.objectContaining({ max_tokens: 1536 }),
     expect.anything(),
   );
+});
+
+describe('extractPriorUserQuestions', () => {
+  it('walks only the active branch, keeps user questions in chronological order, and ignores assistant/sibling turns', () => {
+    const messages = [
+      {
+        messageId: 'u1',
+        parentMessageId: String(Constants.NO_PARENT),
+        isCreatedByUser: true,
+        text: '请帮我做一份 2024 年 3 月华衡销售提成复核包',
+      },
+      {
+        messageId: 'a1',
+        parentMessageId: 'u1',
+        isCreatedByUser: false,
+        text: 'ASSISTANT_SECRET_TOOL_OUTPUT',
+      },
+      {
+        messageId: 'u-sibling',
+        parentMessageId: String(Constants.NO_PARENT),
+        isCreatedByUser: true,
+        text: 'SIBLING_BRANCH_HR_QUESTION',
+      },
+      {
+        messageId: 'u2',
+        parentMessageId: 'a1',
+        isCreatedByUser: true,
+        text: '按销售员许泽怡核对',
+      },
+      {
+        messageId: 'a2',
+        parentMessageId: 'u2',
+        isCreatedByUser: false,
+        text: 'ASSISTANT_REPLY_2',
+      },
+    ];
+    expect(extractPriorUserQuestions(messages, 'a2')).toEqual([
+      '请帮我做一份 2024 年 3 月华衡销售提成复核包',
+      '按销售员许泽怡核对',
+    ]);
+  });
+
+  it('skips the current user message when regenerating or matching excludeMessageId', () => {
+    const messages = [
+      {
+        messageId: 'u1',
+        parentMessageId: String(Constants.NO_PARENT),
+        isCreatedByUser: true,
+        text: '3月销售提成复核包',
+      },
+      { messageId: 'a1', parentMessageId: 'u1', isCreatedByUser: false, text: 'reply' },
+      { messageId: 'u2', parentMessageId: 'a1', isCreatedByUser: true, text: '2月呢' },
+    ];
+    expect(extractPriorUserQuestions(messages, 'u2', { isRegenerate: true })).toEqual([
+      '3月销售提成复核包',
+    ]);
+    expect(extractPriorUserQuestions(messages, 'u2', { excludeMessageId: 'u2' })).toEqual([
+      '3月销售提成复核包',
+    ]);
+  });
+
+  it('bounds prior questions to the 4 most recent turns and handles cycles safely', () => {
+    const messages = [
+      { messageId: 'u1', parentMessageId: String(Constants.NO_PARENT), isCreatedByUser: true, text: 'q1' },
+      { messageId: 'u2', parentMessageId: 'u1', isCreatedByUser: true, text: 'q2' },
+      { messageId: 'u3', parentMessageId: 'u2', isCreatedByUser: true, text: 'q3' },
+      { messageId: 'u4', parentMessageId: 'u3', isCreatedByUser: true, text: 'q4' },
+      { messageId: 'u5', parentMessageId: 'u4', isCreatedByUser: true, text: 'q5' },
+    ];
+    expect(extractPriorUserQuestions(messages, 'u5')).toEqual(['q2', 'q3', 'q4', 'q5']);
+
+    const cyclic = [
+      { messageId: 'm1', parentMessageId: 'm2', isCreatedByUser: true, text: 'loop1' },
+      { messageId: 'm2', parentMessageId: 'm1', isCreatedByUser: true, text: 'loop2' },
+    ];
+    expect(extractPriorUserQuestions(cyclic, 'm2')).toEqual(['loop1', 'loop2']);
+    expect(extractPriorUserQuestions(messages, String(Constants.NO_PARENT))).toEqual([]);
+  });
+});
+
+it('passes bounded prior user questions as structured JSON for elliptical follow-ups without sending assistant text', async () => {
+  const invoke = jest.fn<Promise<Response>, [object, AbortSignal]>(async () => response(['sales']));
+  const longText = 'A'.repeat(700);
+  const plan = await selectAutomaticMCP({
+    question: '2月呢',
+    priorUserQuestions: ['   ', 'q0', 'q1', 'q2', longText, '3月华衡销售提成复核包'],
+    native: ['sales'],
+    mapped: new Set(['sales']),
+    settings,
+    invoke,
+  });
+  expect([...plan.tools.keys()]).toEqual(['query_mcp_sales']);
+  const payload = invoke.mock.calls[0][0] as {
+    messages: Array<{ role: string; content: string }>;
+  };
+  expect(payload.messages[0].content).toContain('prior_user_questions');
+  const parsedUser = JSON.parse(payload.messages[1].content) as {
+    prior_user_questions: string[];
+    current_question: string;
+  };
+  expect(parsedUser.current_question).toBe('2月呢');
+  expect(parsedUser.prior_user_questions).toHaveLength(4);
+  expect(parsedUser.prior_user_questions[0]).toBe('q1');
+  expect(parsedUser.prior_user_questions[2]).toHaveLength(500);
+  expect(parsedUser.prior_user_questions[3]).toBe('3月华衡销售提成复核包');
 });
