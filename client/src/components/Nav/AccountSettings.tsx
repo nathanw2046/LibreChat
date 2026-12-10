@@ -5,6 +5,7 @@ import * as Menu from '@ariakit/react/menu';
 import { GearIcon, Avatar } from '@librechat/client';
 import {
   Archive,
+  Boxes,
   ChevronRight,
   CircleHelp,
   Files,
@@ -182,6 +183,16 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           {localize('com_nav_archived_chats')}
         </Menu.MenuItem>
 
+        {startupConfig?.mtPortalUrl && (
+          <Menu.MenuItem
+            onClick={() => openInNewTab(startupConfig.mtPortalUrl!)}
+            className="select-item text-sm"
+            data-testid="nav-my-resources"
+          >
+            <Boxes className="icon-md" aria-hidden="true" />
+            {localize('com_nav_my_resources')}
+          </Menu.MenuItem>
+        )}
         <Menu.MenuItem
           onClick={() => {
             /** The menu is gone by the time the dialog captures focus, so the

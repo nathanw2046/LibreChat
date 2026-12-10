@@ -235,7 +235,14 @@ function buildCloudFrontStartupConfig() {
 router.get('/', async function (req, res) {
   try {
     res.set('Cache-Control', 'no-store');
-    const preLoginPayload = { ...buildPreLoginPayload(), accountMenu: await readAccountMenu() };
+    const portalOrigin = (process.env.MT_PORTAL_ORIGIN || '').trim().replace(/\/+$/, '');
+    const preLoginPayload = {
+      ...buildPreLoginPayload(),
+      accountMenu: await readAccountMenu(),
+      ...(portalOrigin
+        ? { mtPortalUrl: `${portalOrigin}/api/v1/portal-auth/login?entry=portal_skills` }
+        : {}),
+    };
     const publicSharePayload = buildPublicSharePayload();
 
     if (!req.user) {
