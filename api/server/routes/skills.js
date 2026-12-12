@@ -213,6 +213,7 @@ router.get(
 // Legacy upload and revision-checked editing. Older servers have no POST wildcard route.
 router.post(
   ['/:id/files', '/:id/files/*relativePath'],
+  checkSkillCreate,
   canAccessSkillResource({ requiredPermission: PermissionBits.EDIT }),
   fileUploadIpLimiter,
   fileUploadUserLimiter,
@@ -233,6 +234,7 @@ router.get(
 
 router.delete(
   '/:id/files/*relativePath',
+  checkSkillCreate,
   canAccessSkillResource({ requiredPermission: PermissionBits.EDIT }),
   handlers.deleteFile,
 );

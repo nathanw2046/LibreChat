@@ -11,12 +11,19 @@ const mockGetSkillByIdQuery = jest.fn(() => ({
   data: null as { _id: string; name: string } | null,
 }));
 
+const mockGetStartupConfig = jest.fn(() => ({
+  data: null as { mtPortalUrl?: string } | null,
+}));
+
 jest.mock('librechat-data-provider', () => ({
   PermissionTypes: { SKILLS: 'skills' },
   Permissions: { USE: 'use', CREATE: 'create' },
 }));
 
 jest.mock('@librechat/client', () => ({
+  Button: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) => (
+    <button onClick={onClick}>{children}</button>
+  ),
   Spinner: () => <div data-testid="spinner" />,
   useMediaQuery: (query: string) => mockUseMediaQuery(query),
   useRemScale: () => 1,
@@ -38,6 +45,7 @@ jest.mock('~/hooks', () => ({
 
 jest.mock('~/data-provider', () => ({
   useGetSkillByIdQuery: () => mockGetSkillByIdQuery(),
+  useGetStartupConfig: () => mockGetStartupConfig(),
 }));
 
 jest.mock('~/components/Skills/forms', () => ({
@@ -67,6 +75,8 @@ describe('SkillsView', () => {
     mockUseMediaQuery.mockReturnValue(false);
     mockGetSkillByIdQuery.mockReset();
     mockGetSkillByIdQuery.mockReturnValue({ isLoading: false, isError: false, data: null });
+    mockGetStartupConfig.mockReset();
+    mockGetStartupConfig.mockReturnValue({ data: null });
   });
 
   it('renders the create skill form for /skills/new', () => {
@@ -115,5 +125,24 @@ describe('SkillsView', () => {
     render(<RouterProvider router={router} />);
 
     expect(screen.queryByTestId('open-sidebar')).not.toBeInTheDocument();
+  });
+
+  it('shows managed portal redirect card on /skills/new when SKILLS.CREATE is disabled and mtPortalUrl is set', () => {
+    mockUseHasAccess.mockImplementation((arg: unknown) => {
+      const opts = arg as { permission?: string } | undefined;
+      return opts?.permission !== 'create';
+    });
+    mockGetStartupConfig.mockReturnValue({
+      data: { mtPortalUrl: 'https://console.metactic.ai:5180/api/v1/portal-auth/login?entry=portal_skills' },
+    });
+    const router = createMemoryRouter([{ path: '/skills/new', element: <SkillsView /> }], {
+      initialEntries: ['/skills/new'],
+    });
+
+    render(<RouterProvider router={router} />);
+
+    expect(screen.queryByTestId('create-skill-form')).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_skill_managed_portal_title')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_skill_managed_portal_action')).toBeInTheDocument();
   });
 });

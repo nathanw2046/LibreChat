@@ -1,4 +1,4 @@
-import { Spinner } from '@librechat/client';
+import { Button, Spinner } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Navigate, useNavigate, useParams, useLocation, useSearchParams } from 'react-router-dom';
 import SkillFileViewer from '~/components/Skills/display/SkillFileViewer';
@@ -8,7 +8,7 @@ import SkillDetail from '~/components/Skills/display/SkillDetail';
 import SkillState from '~/components/Skills/display/SkillState';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
-import { useGetSkillByIdQuery } from '~/data-provider';
+import { useGetSkillByIdQuery, useGetStartupConfig } from '~/data-provider';
 
 /**
  * Skill detail / edit / create route content.
@@ -21,8 +21,10 @@ import { useGetSkillByIdQuery } from '~/data-provider';
 export default function SkillsView() {
   const { skillId } = useParams();
   const location = useLocation();
+  const navigate = useNavigate();
   const localize = useLocalize();
   const { user, roles } = useAuthContext();
+  const { data: startupConfig } = useGetStartupConfig();
 
   const hasAccess = useHasAccess({
     permissionType: PermissionTypes.SKILLS,
@@ -49,16 +51,32 @@ export default function SkillsView() {
     return <Navigate to="/c/new" replace />;
   }
 
-  if (isCreate && !hasCreateAccess) {
-    return <Navigate to="/skills" replace />;
+  if ((isCreate || isEdit) && !hasCreateAccess) {
+    if (startupConfig?.mtPortalUrl) {
+      return (
+        <ManagedPortalRedirectView
+          portalUrl={startupConfig.mtPortalUrl}
+          onBack={() => navigate('/c/new')}
+        />
+      );
+    }
+    return <Navigate to={skillId ? `/skills/${skillId}` : '/skills'} replace />;
   }
 
   if (isCreate) {
     return <CreateView />;
   }
 
-  // No skill selected — empty state
+  // No skill selected — empty state (or managed portal redirect when native create is disabled)
   if (!skillId) {
+    if (!hasCreateAccess && startupConfig?.mtPortalUrl) {
+      return (
+        <ManagedPortalRedirectView
+          portalUrl={startupConfig.mtPortalUrl}
+          onBack={() => navigate('/c/new')}
+        />
+      );
+    }
     return (
       <div className="bg-surface-primary-alt flex h-full w-full flex-col">
         <MobileSidebarToggle />
@@ -73,6 +91,43 @@ export default function SkillsView() {
   }
 
   return isEdit ? <EditView skillId={skillId} /> : <DetailView skillId={skillId} />;
+}
+
+function ManagedPortalRedirectView({
+  portalUrl,
+  onBack,
+}: {
+  portalUrl: string;
+  onBack: () => void;
+}) {
+  const localize = useLocalize();
+  return (
+    <div className="bg-surface-primary-alt flex h-full w-full flex-col">
+      <MobileSidebarToggle />
+      <div className="flex flex-1 flex-col items-center justify-center px-6">
+        <div className="border-border-light bg-surface-primary max-w-md rounded-xl border p-6 text-center shadow-xs">
+          <h2 className="text-text-primary text-base font-semibold">
+            {localize('com_ui_skill_managed_portal_title')}
+          </h2>
+          <p className="text-text-secondary mt-2 text-sm leading-relaxed">
+            {localize('com_ui_skill_managed_portal_desc')}
+          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <Button
+              type="button"
+              variant="submit"
+              onClick={() => window.open(portalUrl, '_blank', 'noopener,noreferrer')}
+            >
+              {localize('com_ui_skill_managed_portal_action')}
+            </Button>
+            <Button type="button" variant="outline" onClick={onBack}>
+              {localize('com_ui_skill_managed_portal_back')}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function CreateView() {

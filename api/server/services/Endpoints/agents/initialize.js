@@ -323,7 +323,8 @@ const initializeClientWithProvider = async ({
   const allowedStatefulCodeEnvironments = resolveAllowedStatefulCodeEnvironments(
     appConfig?.endpoints?.[EModelEndpoint.agents]?.statefulCodeSessions?.allowedEnvironments,
   );
-  const ephemeralSkillsToggle = req.body?.ephemeralAgent?.skills === true;
+  const ephemeralSkillsToggle =
+    req.body?.ephemeralAgent?.skills === true || Boolean(appConfig?.config?.enterpriseAccess);
   const skillDbMethods = getSkillDbMethods();
 
   if (!endpointOption.agent) {
@@ -352,17 +353,21 @@ const initializeClientWithProvider = async ({
         requiredPermissions: PermissionBits.VIEW,
       }).then(withDeploymentSkillIds)
     : Promise.resolve([]);
-  const editableSkillIdsPromise = skillsCapabilityEnabled
-    ? findAccessibleResources({
-        userId: req.user.id,
-        role: req.user.role,
-        resourceType: ResourceType.SKILL,
-        requiredPermissions: PermissionBits.EDIT,
-      }).then((ids) => ids.filter((id) => !enterpriseAccess?.isManagedSkill?.(id)))
-    : Promise.resolve([]);
   const skillCreateAllowedPromise = skillsCapabilityEnabled
     ? getSkillToolDeps().canCreateSkill({ req })
     : Promise.resolve(false);
+  const editableSkillIdsPromise = skillsCapabilityEnabled
+    ? skillCreateAllowedPromise.then((canCreate) =>
+        canCreate
+          ? findAccessibleResources({
+              userId: req.user.id,
+              role: req.user.role,
+              resourceType: ResourceType.SKILL,
+              requiredPermissions: PermissionBits.EDIT,
+            }).then((ids) => ids.filter((id) => !enterpriseAccess?.isManagedSkill?.(id)))
+          : [],
+      )
+    : Promise.resolve([]);
   const skillStatesPromise = accessibleSkillIdsPromise.then((accessibleSkillIds) =>
     loadSkillStates({
       userId: req.user.id,

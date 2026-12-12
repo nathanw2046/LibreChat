@@ -1,5 +1,5 @@
 import { renderHook } from '@testing-library/react';
-import { PermissionBits, SystemRoles } from 'librechat-data-provider';
+import { PermissionBits, PermissionTypes, Permissions, SystemRoles } from 'librechat-data-provider';
 import type { TSkill } from 'librechat-data-provider';
 import useSkillPermissions from '../useSkillPermissions';
 
@@ -122,6 +122,30 @@ describe('useSkillPermissions', () => {
     mockPermissions(0);
     const { result } = renderHook(() => useSkillPermissions(undefined));
     expect(result.current.isOwner).toBe(false);
+    expect(result.current.canEdit).toBe(false);
+    expect(result.current.canDelete).toBe(false);
+    expect(result.current.canShare).toBe(false);
+  });
+
+  it('denies edit/delete/share when role explicitly disables SKILLS.CREATE', () => {
+    useAuthContextMock.mockReturnValue({
+      user: { id: 'user-owner', role: SystemRoles.USER },
+      roles: {
+        [SystemRoles.USER]: {
+          permissions: {
+            [PermissionTypes.SKILLS]: {
+              [Permissions.USE]: true,
+              [Permissions.CREATE]: false,
+            },
+          },
+        },
+      },
+    });
+    mockPermissions(
+      PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.DELETE | PermissionBits.SHARE,
+    );
+    const { result } = renderHook(() => useSkillPermissions(makeSkill()));
+    expect(result.current.isOwner).toBe(true);
     expect(result.current.canEdit).toBe(false);
     expect(result.current.canDelete).toBe(false);
     expect(result.current.canShare).toBe(false);
