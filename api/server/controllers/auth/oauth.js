@@ -5,6 +5,7 @@ const {
   getAdminPanelUrl,
   isAdminPanelRedirect,
   generateAdminExchangeCode,
+  shouldUseSecureCookie,
 } = require('@librechat/api');
 const { syncUserEntraGroupMemberships } = require('~/server/services/PermissionService');
 const { setAuthTokens } = require('~/server/services/AuthService');
@@ -97,6 +98,13 @@ function createOAuthHandler(redirectUri = domains.client) {
           req.session.openidLogoutIdToken = req.user.tokenset?.id_token;
         }
       }
+      res.cookie('lc_oauth_login_at', String(Date.now()), {
+        maxAge: 2 * 60 * 1000,
+        httpOnly: false,
+        sameSite: 'lax',
+        secure: shouldUseSecureCookie(req),
+        path: '/',
+      });
       res.redirect(redirectUri);
     } catch (err) {
       logger.error('Error in setting authentication tokens:', err);

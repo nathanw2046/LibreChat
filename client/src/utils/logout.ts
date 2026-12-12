@@ -8,12 +8,49 @@ export const authIssueKeys = {
 } as const;
 export const LOGOUT_INTENT_KEY = 'lc:auth:logout-intent';
 const LOGOUT_CHANNEL = 'lc:auth:logout';
+const OAUTH_LOGIN_MARKER_COOKIE = 'lc_oauth_login_at';
+const OAUTH_LOGIN_CLOCK_SKEW_MS = 5000;
+
+function readCookie(name: string): string | null {
+  if (typeof document === 'undefined' || !document.cookie) return null;
+  const prefix = `${name}=`;
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
+function clearCookie(name: string) {
+  if (typeof document === 'undefined') return;
+  document.cookie = `${name}=; Max-Age=0; path=/; SameSite=Lax`;
+}
+
+function consumeFreshOAuthLoginMarker(logoutAtRaw: string | null): boolean {
+  const markerRaw = readCookie(OAUTH_LOGIN_MARKER_COOKIE);
+  if (!markerRaw) return false;
+  clearCookie(OAUTH_LOGIN_MARKER_COOKIE);
+  const markerTs = Number(markerRaw);
+  if (!Number.isFinite(markerTs) || markerTs <= 0) return false;
+  const logoutTs = logoutAtRaw != null ? Number(logoutAtRaw) : NaN;
+  if (Number.isFinite(logoutTs) && markerTs + OAUTH_LOGIN_CLOCK_SKEW_MS < logoutTs) {
+    return false;
+  }
+  clearLogoutIntent();
+  return true;
+}
 
 export function isLogoutSuppressed() {
+  if (readLogoutIntent() != null) return true;
   try {
-    return localStorage.getItem(LOGOUT_INTENT_KEY) != null || readLogoutIntent() != null;
+    const logoutAtRaw = localStorage.getItem(LOGOUT_INTENT_KEY);
+    if (logoutAtRaw == null) return false;
+    if (consumeFreshOAuthLoginMarker(logoutAtRaw)) return false;
+    return true;
   } catch {
-    return readLogoutIntent() != null;
+    return false;
   }
 }
 
