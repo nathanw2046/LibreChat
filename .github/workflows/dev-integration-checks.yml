@@ -1,7 +1,7 @@
 name: LC employee workspace checks
 on:
   push:
-    branches: [feature/employee-workspace-v2]
+    branches: [main, 'ci/integration-*', feature/employee-workspace-v2]
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,7 +24,7 @@ jobs:
         run: ../../node_modules/.bin/jest --runInBand --runTestsByPath src/enterprise/employeeApp.spec.ts
       - name: Employee attachments
         working-directory: api
-        run: ../node_modules/.bin/jest --runInBand --runTestsByPath server/services/Files/employeeAttachments.spec.js
+        run: ../node_modules/.bin/jest --runInBand --runTestsByPath server/services/Files/employeeAttachments.spec.js server/services/MetacticPublisher.spec.js
       - name: Automatic MCP composer and user preference
         working-directory: client
         run: ../node_modules/.bin/jest --runInBand --runTestsByPath src/hooks/Input/__tests__/useAutoMcp.spec.tsx src/hooks/Input/__tests__/usePaletteEntries.spec.tsx
