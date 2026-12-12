@@ -584,6 +584,19 @@ const startServer = async () => {
         logger.error('[config] Failed to report endpoint overrides:', err);
       });
       await checkMigrations();
+      if (process.env.MT_PUBLISHER_SOCKET) {
+        try {
+          const { startPublisherSocket } = require('./services/MetacticPublisher');
+          const { reloadConfigCaches } = require('./services/Config/app');
+          const publisher = await startPublisherSocket(
+            process.env.MT_PUBLISHER_SOCKET,
+            () => runAsSystem(() => reloadConfigCaches()),
+          );
+          server.once('close', () => publisher.close());
+        } catch (error) {
+          logger.error('[publisher] Local publisher socket unavailable', error.message);
+        }
+      }
 
       const inspectFlags = process.execArgv.some((arg) => arg.startsWith('--inspect'));
       if (inspectFlags || isEnabled(process.env.MEM_DIAG)) {
