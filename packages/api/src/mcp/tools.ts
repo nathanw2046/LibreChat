@@ -50,12 +50,26 @@ export function createMCPStructuredTool(
       const approvalInvocation = await assertToolApprovalExecution(tool, invocation);
       const childConfig = patchConfig(config, { callbacks: runManager?.getChild() });
       childConfig.signal = enterpriseAccess.executionSignal(config?.signal);
+      const started = performance.now();
       const result = await AsyncLocalStorageProviderSingleton.runWithConfig(
         pickRunnableConfigKeys(childConfig),
         () =>
           withToolApprovalTransport(invocation, () => func(input, childConfig), approvalInvocation),
       );
       await enterpriseAccess.assertResult(fields.name);
+      // Measure model-facing content only. Avoid serializing binary artifacts or logging data.
+      const content = Array.isArray(result) && result.length === 2 ? result[0] : result;
+      let resultBytes: number | null = null;
+      try {
+        const text = typeof content === 'string' ? content : JSON.stringify(content);
+        if (text != null) resultBytes = Buffer.byteLength(text);
+      } catch {
+        // A non-serializable result must not change the outcome of the tool call.
+      }
+      logger.info('[MCP] Tool result size', {
+        resultBytes,
+        durationMs: Math.round(performance.now() - started),
+      });
       if (Array.isArray(result) && result.length === 2 && isMCPToolResultError(result)) {
         return [
           new ToolMessage({

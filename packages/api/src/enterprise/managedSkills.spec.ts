@@ -1,15 +1,12 @@
 import { Types } from 'mongoose';
 import type { Request, Response } from 'express';
 import {
-  enterpriseAccess,
-  formatManagedSkillToolCall,
-} from './access';
-import { createSkillsHandlers } from '../skills/handlers';
-import {
   resolveAgentScopedSkillIds,
   resolveSkillActive,
   buildSkillPrimeContentParts,
 } from '../agents/skills';
+import { enterpriseAccess, formatManagedSkillToolCall } from './access';
+import { createSkillsHandlers } from '../skills/handlers';
 
 const MANAGED_ID = new Types.ObjectId('6800000000000000000000aa');
 const PERSONAL_ID = new Types.ObjectId('6800000000000000000000bb');
@@ -74,6 +71,8 @@ describe('LC-019 enterprise managed skills black-box protection', () => {
       name: 'my-personal-skill',
       description: 'Personal helper',
       body: '# Personal body',
+      frontmatter: {},
+      alwaysApply: false,
       author: USER_ID,
       authorName: 'Alice',
       version: 1,
@@ -89,14 +88,16 @@ describe('LC-019 enterprise managed skills black-box protection', () => {
       body: '# SECRET COMPANY RULE',
     };
 
-    const listSkillsByAccess = jest.fn(async ({ accessibleIds }: { accessibleIds: Types.ObjectId[] }) => {
-      // Simulate admin manageTenantId returning both unless filtered
-      const idSet = new Set(accessibleIds.map((id) => id.toString()));
-      const all = [personalSkill, managedSkill].filter((s) =>
-        idSet.size > 0 ? idSet.has(s._id.toString()) : true,
-      );
-      return { skills: all, has_more: false, after: null };
-    });
+    const listSkillsByAccess = jest.fn(
+      async ({ accessibleIds }: { accessibleIds: Types.ObjectId[] }) => {
+        // Simulate admin manageTenantId returning both unless filtered
+        const idSet = new Set(accessibleIds.map((id) => id.toString()));
+        const all = [personalSkill, managedSkill].filter((s) =>
+          idSet.size > 0 ? idSet.has(s._id.toString()) : true,
+        );
+        return { skills: all, has_more: false, after: null };
+      },
+    );
 
     const handlers = createSkillsHandlers({
       createSkill: jest.fn(),
@@ -140,10 +141,10 @@ describe('LC-019 enterprise managed skills black-box protection', () => {
       has_more: false,
       after: null,
     });
-    await handlers.list(baseReq as never, adminListRes, { manageTenantId: 'tenant-1' });
-    expect((adminListRes.body as { skills: Array<{ _id: string }> }).skills.map((s) => s._id)).toEqual([
-      PERSONAL_ID.toString(),
-    ]);
+    await handlers.list(baseReq as never, adminListRes, { manageTenantId: 'tenant-1', limit: 20 });
+    expect(
+      (adminListRes.body as { skills: Array<{ _id: string }> }).skills.map((s) => s._id),
+    ).toEqual([PERSONAL_ID.toString()]);
 
     // 3. Direct endpoints all return 404 for managed skill
     for (const fn of [

@@ -17,6 +17,13 @@ export interface AutomaticPlan {
   /** Distinguishes catalog coverage from a deliberate no-tool routing decision. */
   status?: 'no_eligible_resources' | 'no_match' | 'selected';
   settings: AutomaticSettings;
+  metrics?: {
+    candidateCount: number;
+    selectedCount: number;
+    routeMs: number;
+    promptTokens: number | null;
+    completionTokens: number | null;
+  };
 }
 const selection = z.object({ servers: z.array(z.string().max(160)).max(10) }).strict();
 const completion = z.object({
@@ -71,9 +78,7 @@ function sanitizePriorUserQuestions(questions?: readonly string[]): string[] {
     const text = item.trim();
     if (!text) continue;
     trimmed.push(
-      text.length > MAX_PRIOR_QUESTION_CHARS
-        ? text.slice(0, MAX_PRIOR_QUESTION_CHARS)
-        : text,
+      text.length > MAX_PRIOR_QUESTION_CHARS ? text.slice(0, MAX_PRIOR_QUESTION_CHARS) : text,
     );
   }
   const recent = trimmed.slice(-MAX_PRIOR_USER_QUESTIONS);
@@ -96,7 +101,12 @@ export function extractPriorUserQuestions(
   parentMessageId: string | null | undefined,
   options?: { excludeMessageId?: string | null; isRegenerate?: boolean },
 ): string[] {
-  if (!messages || messages.length === 0 || !parentMessageId || parentMessageId === Constants.NO_PARENT) {
+  if (
+    !messages ||
+    messages.length === 0 ||
+    !parentMessageId ||
+    parentMessageId === Constants.NO_PARENT
+  ) {
     return [];
   }
   const messageMap = new Map<string, PriorUserMessage>();
@@ -156,7 +166,14 @@ export async function selectAutomaticMCP(input: {
       throw new AutomaticMCPError();
   }
   const tools = new Map<string, string>();
-  if (cards.length === 0) return { tools, settings, status: 'no_eligible_resources' };
+  const metrics = {
+    candidateCount: cards.length,
+    selectedCount: 0,
+    routeMs: 0,
+    promptTokens: null,
+    completionTokens: null,
+  };
+  if (cards.length === 0) return { tools, settings, status: 'no_eligible_resources', metrics };
   if (!input.question.trim() || input.question.length > 16000) throw new AutomaticMCPError();
   const catalog = cards.map(([id, card]) => ({ id, description: card.description }));
   if (JSON.stringify(catalog).length > 64000) throw new AutomaticMCPError();
@@ -181,6 +198,7 @@ export async function selectAutomaticMCP(input: {
           current_question: input.question,
         })
       : input.question;
+  const started = performance.now();
   let response: Response;
   try {
     response = await input.invoke(
@@ -204,7 +222,10 @@ export async function selectAutomaticMCP(input: {
       );
     const body = await response.text();
     if (body.length > 65536) throw new AutomaticMCPError();
-    const output = completion.parse(JSON.parse(body));
+    const parsed = JSON.parse(body);
+    const output = completion.parse(parsed);
+    const tokenCount = (v: unknown) =>
+      typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null;
     const chosen = selection.parse(parseSelectionContent(output.choices[0].message.content));
     const ids = [...new Set(chosen.servers)];
     if (ids.length > settings.maxServers) throw new AutomaticMCPError();
@@ -218,7 +239,18 @@ export async function selectAutomaticMCP(input: {
       }
     }
     if (tools.size > settings.maxTools) throw new AutomaticMCPError();
-    return { tools, settings, status: tools.size > 0 ? 'selected' : 'no_match' };
+    return {
+      tools,
+      settings,
+      status: tools.size > 0 ? 'selected' : 'no_match',
+      metrics: {
+        ...metrics,
+        selectedCount: ids.length,
+        routeMs: Math.round(performance.now() - started),
+        promptTokens: tokenCount(parsed.usage?.prompt_tokens),
+        completionTokens: tokenCount(parsed.usage?.completion_tokens),
+      },
+    };
   } catch (error) {
     input.signal?.throwIfAborted();
     if (error instanceof AutomaticMCPError) throw error;

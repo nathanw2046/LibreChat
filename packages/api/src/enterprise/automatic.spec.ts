@@ -257,7 +257,12 @@ describe('extractPriorUserQuestions', () => {
 
   it('bounds prior questions to the 4 most recent turns and handles cycles safely', () => {
     const messages = [
-      { messageId: 'u1', parentMessageId: String(Constants.NO_PARENT), isCreatedByUser: true, text: 'q1' },
+      {
+        messageId: 'u1',
+        parentMessageId: String(Constants.NO_PARENT),
+        isCreatedByUser: true,
+        text: 'q1',
+      },
       { messageId: 'u2', parentMessageId: 'u1', isCreatedByUser: true, text: 'q2' },
       { messageId: 'u3', parentMessageId: 'u2', isCreatedByUser: true, text: 'q3' },
       { messageId: 'u4', parentMessageId: 'u3', isCreatedByUser: true, text: 'q4' },
@@ -299,4 +304,38 @@ it('passes bounded prior user questions as structured JSON for elliptical follow
   expect(parsedUser.prior_user_questions[0]).toBe('q1');
   expect(parsedUser.prior_user_questions[2]).toHaveLength(500);
   expect(parsedUser.prior_user_questions[3]).toBe('3月华衡销售提成复核包');
+});
+
+it('reports routing counts without including user text or provider fields', async () => {
+  const input = {
+    question: 'private text',
+    native: ['sales'],
+    mapped: new Set(['sales']),
+    settings,
+    invoke: async () => response([]),
+  };
+  const none = await selectAutomaticMCP(input);
+  expect(none.metrics).toMatchObject({
+    candidateCount: 1,
+    selectedCount: 0,
+    promptTokens: null,
+    completionTokens: null,
+  });
+  const selected = await selectAutomaticMCP({
+    ...input,
+    invoke: async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"servers":["sales"]}' } }],
+          usage: { prompt_tokens: 98, completion_tokens: 9, raw: 'private text' },
+        }),
+      ),
+  });
+  expect(selected.metrics).toEqual({
+    candidateCount: 1,
+    selectedCount: 1,
+    routeMs: expect.any(Number),
+    promptTokens: 98,
+    completionTokens: 9,
+  });
 });
