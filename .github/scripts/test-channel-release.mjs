@@ -8,10 +8,19 @@ import yaml from 'js-yaml';
 const readWorkflow = (file) =>
   yaml.load(readFileSync(new URL(`../workflows/${file}`, import.meta.url), 'utf8'));
 const manual = readWorkflow('main-image-workflow.yml');
-assert.ok(
-  readWorkflow('retry-docker-builds.yml').on.workflow_run.workflows.includes(manual.name),
-  'the retry workflow must subscribe to the manual release publisher by its current name',
-);
+const retry = readWorkflow('retry-docker-builds.yml');
+assert.deepEqual(retry.on.workflow_run.workflows, [readWorkflow('docker-smoke.yml').name]);
+for (const file of [
+  'dev-images.yml',
+  'dev-branch-images.yml',
+  'dev-staging-images.yml',
+  'main-image-workflow.yml',
+  'tag-images.yml',
+]) {
+  assert.deepEqual(Object.keys(readWorkflow(file).on), ['workflow_dispatch'], file);
+}
+const tagged = readWorkflow('tag-images.yml');
+assert.equal(tagged.jobs.publish.with.checkout_ref, '${{ needs.resolve-tags.outputs.sha }}');
 for (const workflow of [readWorkflow('tag-images.yml')]) {
   const images = JSON.parse(workflow.jobs.publish.with.images);
   const gateway = images.find((image) => image.image_name === 'librechat-channel-gateway');
@@ -39,6 +48,21 @@ try {
   git('remote', 'add', 'origin', fixture);
 
   const output = join(fixture, 'output');
+  const validate = tagged.jobs['resolve-tags'].steps.find((step) => step.id === 'release-tag');
+  function validateTag(tag) {
+    writeFileSync(output, '');
+    execFileSync('bash', ['-e', '-c', validate.run], {
+      cwd: fixture,
+      env: { ...process.env, REF_NAME: tag, GITHUB_OUTPUT: output },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return readFileSync(output, 'utf8').split('\n');
+  }
+  assert.ok(validateTag('v1.2.3').includes('sha=' + release));
+  assert.ok(validateTag('v1.3.0-rc1').includes('sha=' + git('rev-parse', 'HEAD')));
+  assert.throws(() => validateTag('v9.9.9'));
+  assert.throws(() => validateTag('main'));
+
   const resolve = manual.jobs['resolve-tag'].steps.find((step) => step.id === 'tag');
   function resolveRelease() {
     writeFileSync(output, '');
