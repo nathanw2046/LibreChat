@@ -216,10 +216,12 @@ export async function selectAutomaticMCP(input: {
       },
       signal,
     );
-    if (!response.ok)
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       throw new AutomaticMCPError(
         [401, 403, 429].includes(response.status) ? response.status : 503,
       );
+    }
     const body = await response.text();
     if (body.length > 65536) throw new AutomaticMCPError();
     const parsed = JSON.parse(body);

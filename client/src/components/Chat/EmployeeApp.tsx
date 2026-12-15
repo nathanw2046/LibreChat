@@ -1,23 +1,10 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
+import { Button } from '@librechat/client';
 import { resolveComposerKeyDown } from '@librechat/chat';
-import {
-  ChatPane,
-  MessageRow,
-  ComposerFrame,
-  ComposerField,
-  SendButton,
-  composerClearance,
-} from '@librechat/chat/components';
-import { chatDirectionAtom } from '~/store/chatDirection';
-import useComposerBindings from '~/hooks/Input/useComposerBindings';
-import store from '~/store';
-import EmployeeMemoryDialog from './EmployeeMemoryDialog';
-import WorkPlans from './WorkPlans';
-import { WatchCard } from './WorkInbox';
-import ChatHeaderBar from './ChatHeaderBar';
-import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, Bot, Paperclip, RefreshCw, X } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   request,
@@ -27,14 +14,27 @@ import {
   QueryKeys,
   MutationKeys,
 } from 'librechat-data-provider';
+import {
+  ChatPane,
+  MessageRow,
+  ComposerFrame,
+  ComposerField,
+  SendButton,
+  composerClearance,
+} from '@librechat/chat/components';
 import type { AppEmployee } from 'librechat-data-provider';
-import { Button } from '@librechat/client';
-import { ArrowLeft, Bot, Paperclip, RefreshCw, X } from 'lucide-react';
-import { useLocalize } from '~/hooks';
-import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useEmployeeApp, { employeeDirectoryPath, lastEmployeeKey } from '~/hooks/useEmployeeApp';
-import OpenSidebar from './Menus/OpenSidebar';
+import useComposerBindings from '~/hooks/Input/useComposerBindings';
+import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import MarkdownLite from './Messages/Content/MarkdownLite';
+import { chatDirectionAtom } from '~/store/chatDirection';
+import EmployeeMemoryDialog from './EmployeeMemoryDialog';
+import OpenSidebar from './Menus/OpenSidebar';
+import ChatHeaderBar from './ChatHeaderBar';
+import { WatchCard } from './WorkInbox';
+import { useLocalize } from '~/hooks';
+import WorkPlans from './WorkPlans';
+import store from '~/store';
 
 type Proposal = {
   intent: 'schedule' | 'chat' | 'clarify' | 'cancel';
@@ -63,12 +63,15 @@ export default function EmployeeApp() {
   const thread = params.get('chat') || undefined;
   const mobile = useDrawerViewport();
   const { viewer, available, discovery } = useEmployeeApp();
-  const drafts = useMemo(() => new Map<string, string>(), [viewer, available]);
+  const drafts = useMemo(
+    () => (viewer && available ? new Map<string, string>() : null),
+    [viewer, available],
+  );
   const client = useQueryClient();
   useEffect(() => {
     if (viewer && available) client.setQueryData(lastEmployeeKey(viewer), employeeId ?? null);
   }, [client, employeeId, viewer, available]);
-  if (available && employeeId) {
+  if (drafts && employeeId) {
     return (
       <div className="employee-chat-workspace bg-surface-canvas @container relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
         {params.has('memory') && (
@@ -82,7 +85,7 @@ export default function EmployeeApp() {
           <main className="min-h-0 overflow-y-auto p-5">
             <header className="mb-5 flex items-center gap-3">
               {mobile && <OpenSidebar />}
-              <h1 className="text-xl font-semibold">定时任务</h1>
+              <h1 className="text-xl font-semibold">{t('com_mt_employee_plans')}</h1>
             </header>
             <WorkPlans key={viewer + employeeId} viewer={viewer} employeeId={employeeId} />
           </main>
@@ -115,7 +118,7 @@ export default function EmployeeApp() {
           )}
         </div>
       ) : (
-        <p className="text-text-secondary m-auto p-4">选择一位 AI 员工开始对话</p>
+        <p className="text-text-secondary m-auto p-4">{t('com_mt_employee_choose')}</p>
       )}
     </main>
   );
@@ -154,11 +157,14 @@ function EmployeeMessages({
   const history = useQuery(
     historyKey,
     async ({ signal }) => {
-      let page = before
-        ? await employeeAppService.history(employeeId, thread, before)
-        : thread
-          ? await employeeAppService.history(employeeId, thread)
-          : await employeeAppService.history(employeeId);
+      let page: EmployeeHistory;
+      if (before) {
+        page = await employeeAppService.history(employeeId, thread, before);
+      } else if (thread) {
+        page = await employeeAppService.history(employeeId, thread);
+      } else {
+        page = await employeeAppService.history(employeeId);
+      }
       const visited = new Set<string>();
       while (
         source &&
@@ -270,7 +276,7 @@ function EmployeeMessages({
       }
       const saved = await (image ? dataService.uploadImage : dataService.uploadFile)(data);
       setAttachment({ id: saved.file_id, name: file.name });
-      token.current = '';
+      token.current = null;
     } catch {
       setError('附件上传失败，请检查文件类型、大小及上传权限。');
     } finally {
@@ -279,7 +285,7 @@ function EmployeeMessages({
     }
   }
   const [busy, setBusy] = useState(false);
-  const token = useRef('');
+  const token = useRef<{ id: string; reportId: string | null } | null>(null);
   const inFlight = useRef(false);
   const scroll = useRef<HTMLDivElement>(null);
   const last = history.data?.items.at(-1) as DialogueTurn | undefined;
@@ -308,18 +314,22 @@ function EmployeeMessages({
     setBusy(true);
     setError('');
     try {
-      token.current ||= crypto.randomUUID();
+      // MT binds each request ID to its report reference as well as the message text.
+      if (token.current?.reportId !== reportId) {
+        token.current = { id: crypto.randomUUID(), reportId };
+      }
+      const requestId = token.current.id;
       setOutgoing(draft.trim());
       setDraft('');
       if (!attachment && !reportId) {
         const parsed: Proposal = await request.post(scheduleUrl + 'draft', {
           ...(thread ? { conversation_id: thread } : {}),
           text: draft.trim(),
-          request_id: token.current,
+          request_id: requestId,
         });
         if (parsed.intent !== 'chat') {
           remember(parsed.turn);
-          token.current = '';
+          token.current = null;
           return;
         }
       }
@@ -330,17 +340,17 @@ function EmployeeMessages({
       const result = await mutation.mutateAsync({
         ...(reportId ? { report_id: reportId } : {}),
         text: draft.trim(),
-        request_id: token.current,
+        request_id: requestId,
         ...(attachment ? { file_id: attachment.id } : {}),
         ...(historyFiles.length ? { history_file_ids: historyFiles } : {}),
       });
       if (result.status === 'done') {
         setAttachment(null);
-        token.current = '';
+        token.current = null;
       } else {
         setError(t(result.status === 'pending' ? 'com_ui_loading' : 'com_mt_employee_send_failed'));
         if (!drafts.has(draftKey)) setDraft(draft);
-        if (result.status !== 'pending') token.current = '';
+        if (result.status !== 'pending') token.current = null;
       }
     } catch (cause) {
       if (!drafts.has(draftKey)) setDraft(draft);
@@ -351,7 +361,7 @@ function EmployeeMessages({
           ? '这份工作报告暂时无法访问，请从收件箱重新打开或取消引用。'
           : response?.data?.error || t('com_mt_employee_send_failed'),
       );
-      if (response && response.status !== 409) token.current = '';
+      if (response && response.status !== 409) token.current = null;
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -361,12 +371,13 @@ function EmployeeMessages({
   }
   const title = history.isSuccess ? label(history.data.employee) : t('com_mt_employee_app');
   const empty = history.isSuccess && !source && !last && !busy && !confirming;
+  const loadedColumn = empty ? 'landing' : 'messages';
   return (
     <ChatPane
       heading={title}
       view={{
         isLanding: empty,
-        column: history.isLoading ? 'loading' : empty ? 'landing' : 'messages',
+        column: history.isLoading ? 'loading' : loadedColumn,
       }}
       header={
         <ChatHeaderBar>
@@ -410,10 +421,10 @@ function EmployeeMessages({
                   setParams(next);
                 }}
               >
-                返回个人记忆
+                {t('com_mt_employee_back_memory')}
               </button>
               {history.isSuccess && !history.data.items.some((turn) => turn.id === source) && (
-                <span role="status">原消息不可用</span>
+                <span role="status">{t('com_mt_employee_source_missing')}</span>
               )}
             </div>
           )}
@@ -426,12 +437,12 @@ function EmployeeMessages({
                   variant="nav"
                   onClick={() => setBefore(history.data?.next_before ?? undefined)}
                 >
-                  更早消息
+                  {t('com_mt_employee_older')}
                 </Button>
               )}
               {before && (
                 <Button variant="nav" onClick={() => setBefore(undefined)}>
-                  返回最新消息
+                  {t('com_mt_employee_latest')}
                 </Button>
               )}
               {history.data?.items.map((turn) => (
@@ -448,7 +459,7 @@ function EmployeeMessages({
                       className="break-words whitespace-pre-wrap"
                     >
                       {source === turn.id ? (
-                        <mark className="rounded bg-amber-200 px-1 text-neutral-900">
+                        <mark className="bg-status-warning-subtle text-text-primary rounded px-1">
                           {turn.question}
                         </mark>
                       ) : (
@@ -467,7 +478,7 @@ function EmployeeMessages({
                     fullWidth={wide}
                   >
                     {turn.status === 'done' ? (
-                      <div className="markdown prose dark:prose-invert max-w-full min-w-0 break-words">
+                      <div className="markdown prose max-w-full min-w-0 break-words">
                         <MarkdownLite content={turn.answer} codeExecution={false} />
                       </div>
                     ) : (
@@ -486,7 +497,7 @@ function EmployeeMessages({
                           disabled={busy}
                           onClick={() => void approve(last.proposal!)}
                         >
-                          确认开启
+                          {t('com_mt_employee_confirm_plan')}
                         </Button>
                         <Button
                           type="button"
@@ -494,7 +505,7 @@ function EmployeeMessages({
                           disabled={busy}
                           onClick={() => void approve(last.proposal!, true)}
                         >
-                          取消
+                          {t('com_ui_cancel')}
                         </Button>
                       </section>
                     )}
@@ -550,13 +561,13 @@ function EmployeeMessages({
             <>
               {reportId && (
                 <div className="flex items-center gap-1 text-sm">
-                  <span>针对所选工作报告追问</span>
+                  <span>{t('com_mt_employee_follow_report')}</span>
                   <Button type="button" variant="nav" disabled={busy} onClick={clearReport}>
-                    取消引用
+                    {t('com_mt_employee_detach_report')}
                   </Button>
                 </div>
               )}
-              {history.data?.conversation?.archived && <p>会话已归档，恢复后可以继续对话。</p>}
+              {history.data?.conversation?.archived && <p>{t('com_mt_employee_archived')}</p>}
               {error && <p role="alert">{error}</p>}
             </>
           }
@@ -577,7 +588,7 @@ function EmployeeMessages({
                 : t('com_ui_message_input'),
               onChange: (e) => {
                 setDraft(e.target.value);
-                token.current = '';
+                token.current = null;
               },
               onFocus: () => setFocused(true),
               onBlur: () => setFocused(false),
@@ -608,7 +619,7 @@ function EmployeeMessages({
                   if (draft.length - (el.selectionEnd - el.selectionStart) < 8000) {
                     el.setRangeText('\n', el.selectionStart, el.selectionEnd, 'end');
                     setDraft(el.value);
-                    token.current = '';
+                    token.current = null;
                   }
                 }
               },
@@ -648,7 +659,7 @@ function EmployeeMessages({
                   disabled={busy || uploading}
                   onClick={() => {
                     setAttachment(null);
-                    token.current = '';
+                    token.current = null;
                   }}
                 >
                   <X className="size-4" />

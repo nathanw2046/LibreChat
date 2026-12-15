@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
-import { enterpriseAccess } from './access';
 import { employeeAppHandler } from './employeeApp';
+import { enterpriseAccess } from './access';
 
 function response() {
   return {
@@ -44,15 +44,15 @@ describe('employee application bridge', () => {
     jest
       .spyOn(enterpriseAccess, 'employeeAppContext')
       .mockReturnValue({ origin: 'https://mt.example', token: 'test-visitor' });
-    jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new globalThis.Response('private', { status: 403 }));
+    const denied = new globalThis.Response('private', { status: 403 });
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(denied);
     const res = response();
     await employeeAppHandler('employees')(
       { params: {}, query: {}, method: 'GET' } as unknown as Request,
       res,
     );
     expect(res.status).toHaveBeenCalledWith(403);
+    expect(denied.bodyUsed).toBe(true);
     expect(JSON.stringify((res.json as jest.Mock).mock.calls)).not.toContain('private');
   });
 });
@@ -67,6 +67,37 @@ describe('employee workspace proxy', () => {
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(new globalThis.Response('{}'));
   });
   afterEach(() => jest.restoreAllMocks());
+  it.each([
+    ['manage', 'plans/' + thread + '/manage'],
+    ['read', 'inbox/' + thread + '/read'],
+  ] as const)('routes %s to its fixed workspace path', async (operation, path) => {
+    await employeeAppHandler(operation)(
+      { params: { id: thread }, method: 'POST', body: {} } as unknown as Request,
+      response(),
+    );
+    expect(String(jest.mocked(globalThis.fetch).mock.calls[0][0])).toBe(
+      'https://mt.example/api/v1/lc-apps/' + path,
+    );
+  });
+
+  it.each([
+    [413, '附件过大'],
+    [422, '附件或请求不受此模型支持'],
+    [429, '员工模型额度不足'],
+  ] as const)('preserves the localized attachment error for %i', async (status, message) => {
+    jest
+      .mocked(globalThis.fetch)
+      .mockResolvedValueOnce(new globalThis.Response('private', { status }));
+    const res = response();
+    res.locals = { employeeAttachments: { attachment: {} } };
+    await employeeAppHandler('messages')(
+      { params: { id: employee }, method: 'POST', body: {} } as unknown as Request,
+      res,
+    );
+    expect(res.status).toHaveBeenCalledWith(status);
+    expect(res.json).toHaveBeenCalledWith({ error: expect.stringContaining(message) });
+  });
+
   it('forwards validated conversation and pagination cursors while dropping extraneous params', async () => {
     await employeeAppHandler('messages')(
       {

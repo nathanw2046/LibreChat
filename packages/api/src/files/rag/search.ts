@@ -26,7 +26,11 @@ interface SearchHit {
   metadata: { source: string; page?: number | string | null };
 }
 
-type SearchResults = [SearchHit, number][];
+function isSearchHit(value: unknown): value is [SearchHit, number] {
+  if (!Array.isArray(value) || !Number.isFinite(value[1])) return false;
+  const hit = value[0];
+  return typeof hit?.page_content === 'string' && typeof hit.metadata?.source === 'string';
+}
 
 interface SearchOptions {
   query?: string;
@@ -83,21 +87,30 @@ export async function executeFileSearchQuery({
       return body;
     }
     body.entity_id = entity_id;
-    logger.debug(`[${Tools.file_search}] RAG API /query body`, body);
+    logger.debug(`[${Tools.file_search}] Querying agent file`, { k: body.k });
     return body;
   };
 
   const timeout = getOutboundTimeoutMs(appConfig, 'ragMs');
   const queryPromises = files.map((file) =>
     httpClient
-      .post<SearchResults>(`${ragApiUrl}/query`, createQueryBody(file), {
+      .post<unknown>(`${ragApiUrl}/query`, createQueryBody(file), {
         headers: {
           Authorization: `Bearer ${jwtToken}`,
           'Content-Type': 'application/json',
         },
         ...outboundRequestBudget(timeout, 'ragMs'),
       })
-      .then((result) => ({ data: result.data, file_id: file.file_id }))
+      .then(({ data }) => {
+        if (!Array.isArray(data)) return null;
+        const hits = data.filter(isSearchHit);
+        if (hits.length !== data.length) {
+          logger.debug(`[${Tools.file_search}] Skipped malformed hits`, {
+            count: data.length - hits.length,
+          });
+        }
+        return { data: hits, file_id: file.file_id };
+      })
       .catch((error) => {
         logAxiosError({
           message: 'Error encountered in `file_search` while querying file',

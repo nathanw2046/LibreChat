@@ -1,10 +1,6 @@
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { EndpointTokenConfig } from '~/types';
-import {
-  getModelMaxTokens,
-  findMatchingPattern,
-  extractContextTokenConfig,
-} from './tokens';
+import { getModelMaxTokens, findMatchingPattern, extractContextTokenConfig } from './tokens';
 
 describe('Bedrock OpenAI context windows', () => {
   const models = [
@@ -521,6 +517,9 @@ describe('extractContextTokenConfig (LC-020)', () => {
         { id: 'ds-v4pro', object: 'model', owned_by: 'metactic', context_length: 1048576 },
         { id: 'no-ctx', object: 'model' },
         { id: 'bad-ctx', context_length: -10 },
+        { id: 'zero-after-rounding', context_length: 0.5 },
+        { id: 'fraction', context_length: 4096.5 },
+        { id: 'unsafe', context_length: Number.MAX_SAFE_INTEGER + 1 },
       ],
     });
     expect(config).toEqual({

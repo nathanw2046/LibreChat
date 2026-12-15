@@ -830,11 +830,11 @@ export function extractContextTokenConfig(input: unknown): EndpointTokenConfig |
       typeof record.id === 'string' &&
       record.id.length > 0 &&
       typeof record.context_length === 'number' &&
-      Number.isFinite(record.context_length) &&
+      Number.isSafeInteger(record.context_length) &&
       record.context_length > 0
     ) {
       tokenConfig[record.id] = {
-        context: Math.floor(record.context_length),
+        context: record.context_length,
       } as unknown as EndpointTokenConfig[string];
       count += 1;
     }

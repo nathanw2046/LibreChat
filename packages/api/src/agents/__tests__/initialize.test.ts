@@ -8020,15 +8020,13 @@ describe('initializeAgent — automatic MCP routing', () => {
         db,
       );
       expect(getMessages).toHaveBeenCalledWith(
-        { conversationId: 'convo-follow-up' },
+        { conversationId: 'convo-follow-up', user: 'user-1' },
         'messageId parentMessageId isCreatedByUser text',
+        { sort: false },
       );
-      expect(planner).toHaveBeenCalledWith(
-        '2月呢',
-        expect.any(Function),
-        undefined,
-        ['请帮我做一份 2024 年 3 月华衡销售提成复核包'],
-      );
+      expect(planner).toHaveBeenCalledWith('2月呢', expect.any(Function), undefined, [
+        '请帮我做一份 2024 年 3 月华衡销售提成复核包',
+      ]);
       expect(agent.instructions).toContain('not a permission denial');
     } finally {
       planner.mockRestore();

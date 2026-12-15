@@ -1514,6 +1514,29 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       });
     });
 
+    it.each([
+      ['length', { modelFinishState: { outputLengthTruncated: true } }],
+      ['missing_final_answer', { contentParts: [makeToolCallContent({ output: '42' })] }],
+    ])('keeps resumed %s consistent across storage, SSE and scheduling', async (reason, state) => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeScheduledJob());
+      mockInitializeClient.mockResolvedValue({ client: makeClient(state), userMCPAuthMap: {} });
+
+      const res = await post(approveBody());
+      expect(res.status).toBe(200);
+      await settled;
+      await flush();
+
+      const terminal = expect.objectContaining({ unfinished: true, finish_reason: reason });
+      expect(mockSaveMessage).toHaveBeenCalledWith(expect.anything(), terminal, expect.anything());
+      expect(mockGenerationJobManager.publishTerminalClaim).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ responseMessage: terminal }),
+      );
+      expect(mockRecordScheduleOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'interrupted' }),
+      );
+    });
+
     it('records an empty-preempt resumed segment as interrupted, not successful', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(makeScheduledJob());
       mockInitializeClient.mockResolvedValue({

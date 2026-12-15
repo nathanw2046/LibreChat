@@ -74,6 +74,20 @@ describe('authentication UI failure classification', () => {
 });
 
 describe('browser logout coordination', () => {
+  it('keeps a new logout immediately after OAuth login', () => {
+    document.cookie = `lc_oauth_login_at=${Date.now()}; path=/`;
+    expect(isLogoutSuppressed()).toBe(false);
+    publishLogoutIntent();
+    expect(isLogoutSuppressed()).toBe(true);
+  });
+
+  it('allows a fresh OAuth login after logout', () => {
+    publishLogoutIntent();
+    document.cookie = `lc_oauth_login_at=${Date.now()}; path=/`;
+    expect(isLogoutSuppressed()).toBe(false);
+    expect(localStorage.getItem(LOGOUT_INTENT_KEY)).toBeNull();
+  });
+
   it('persists only an opaque stop marker for new or resumed tabs', () => {
     publishLogoutIntent();
     expect(localStorage.getItem(LOGOUT_INTENT_KEY)).not.toBeNull();

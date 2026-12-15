@@ -124,3 +124,24 @@ it('forwards prior user questions to the selector gateway request', async () => 
     current_question: '2月呢',
   });
 });
+
+it('rejects a result when the final catalog recheck consumes the remaining budget', async () => {
+  const { access, run } = setup();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    await run(async () => {
+      const native = jest.fn(async () => ['sales']);
+      await access.automatic('Sales', native);
+      await access.assertTool('query_mcp_sales');
+      native.mockImplementationOnce(async () => {
+        clock.mockReturnValue(1000 + config.autoMcp.durationMs);
+        return ['sales'];
+      });
+      await expect(access.assertResult('query_mcp_sales')).rejects.toMatchObject({
+        code: 'auto_mcp_unavailable',
+      });
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});

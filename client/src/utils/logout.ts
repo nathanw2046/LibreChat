@@ -56,6 +56,12 @@ export function isLogoutSuppressed() {
 
 /** No credentials or account data cross tabs. This is a browser UX stop, not authorization. */
 export function publishLogoutIntent() {
+  // A previous OAuth redirect must never override a later explicit exit within the clock skew.
+  try {
+    clearCookie(OAUTH_LOGIN_MARKER_COOKIE);
+  } catch {
+    /* Cookie access and local storage can be blocked independently. */
+  }
   try {
     localStorage.setItem(LOGOUT_INTENT_KEY, String(Date.now()));
   } catch {

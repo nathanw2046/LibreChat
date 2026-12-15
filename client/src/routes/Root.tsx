@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, startTransition } from 'react';
 import { useRecoilValue } from 'recoil';
-import { Outlet } from 'react-router-dom';
 import { useMediaQuery } from '@librechat/client';
+import { Navigate, Outlet } from 'react-router-dom';
 import {
   useFileMap,
   useAgentsMap,
@@ -48,6 +48,7 @@ import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
 import { TermsAndConditionsModal } from '~/components/ui';
 import useDrawerSwipe from '~/hooks/Nav/useDrawerSwipe';
+import { isLogoutSuppressed } from '~/utils/logout';
 import ChatSettingsProvider from './ChatSettings';
 import { useHealthCheck } from '~/data-provider';
 import Settings from '~/components/Nav/Settings';
@@ -122,7 +123,7 @@ function RootLayout() {
     },
     [setSidebarExpanded],
   );
-  const { isAuthenticated, logout, user } = useAuthContext();
+  const { isAuthenticated, isAuthReady, logout, user } = useAuthContext();
   /** Releases feature-catalog queries after first paint on browser idle. */
   useCatalogWarmup(isAuthenticated);
 
@@ -176,6 +177,10 @@ function RootLayout() {
   };
 
   if (!isAuthenticated) {
+    // A persisted exit skips silent refresh, so no child route can redirect this cold start.
+    if (isAuthReady && isLogoutSuppressed()) {
+      return <Navigate replace to="/login?redirect=false" />;
+    }
     return null;
   }
 

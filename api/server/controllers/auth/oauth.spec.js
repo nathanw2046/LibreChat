@@ -20,6 +20,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  shouldUseSecureCookie: () => false,
   isEnabled: (...args) => mockIsEnabled(...args),
   getAdminPanelUrl: (...args) => mockGetAdminPanelUrl(...args),
   isAdminPanelRedirect: (...args) => mockIsAdminPanelRedirect(...args),
@@ -75,6 +76,7 @@ function buildReq(overrides = {}) {
 function buildRes() {
   return {
     headersSent: false,
+    cookie: jest.fn(),
     redirect: jest.fn(),
   };
 }
@@ -174,6 +176,12 @@ describe('createOAuthHandler', () => {
       req,
       res,
     });
+    expect(next).not.toHaveBeenCalled();
+    expect(res.cookie).toHaveBeenCalledWith(
+      'lc_oauth_login_at',
+      expect.stringMatching(/^\d+$/),
+      expect.objectContaining({ path: '/', httpOnly: false, maxAge: 120000 }),
+    );
     expect(res.redirect).toHaveBeenCalledWith('http://localhost:3080');
   });
 

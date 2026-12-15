@@ -20,7 +20,17 @@ export default async function cleanupUser(user: TUser) {
   applyRuntimeEnv();
   registerBackendAlias();
   /* eslint-disable @typescript-eslint/no-require-imports */
-  const { connectDb } = require('@librechat/backend/db/connect');
+  // The server owns collection/index creation. A short cleanup connection can close
+  // while Mongoose is still building them. The backend reads both flags on import.
+  const { connectDb } = (() => {
+    const env = process.env;
+    try {
+      process.env = { ...env, MONGO_AUTO_INDEX: 'false', MONGO_AUTO_CREATE: 'false' };
+      return require('@librechat/backend/db/connect');
+    } finally {
+      process.env = env;
+    }
+  })();
   const {
     findUser,
     deleteConvos,

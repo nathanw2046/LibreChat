@@ -358,6 +358,12 @@ export async function fetchModels({
     );
 
     const input = res.data;
+    if (
+      !Array.isArray(input?.data) ||
+      input.data.some((item: { id?: unknown }) => typeof item?.id !== 'string')
+    ) {
+      throw new Error('Invalid model catalog');
+    }
 
     const validationResult = inputSchema.safeParse(input);
     const endpointTokenConfig =
@@ -374,12 +380,6 @@ export async function fetchModels({
       } catch (error) {
         logger.warn('[fetchModels] Failed to cache token config:', getSafeErrorMetadata(error));
       }
-    }
-    if (
-      !Array.isArray(input?.data) ||
-      input.data.some((item: { id?: unknown }) => typeof item?.id !== 'string')
-    ) {
-      throw new Error('Invalid model catalog');
     }
     models = input.data.map((item: { id: string }) => item.id);
   } catch (error) {

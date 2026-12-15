@@ -168,10 +168,12 @@ export function createEnterpriseAccess(
         redirect: 'error',
         signal: AbortSignal.timeout(settings.timeoutMs ?? 3000),
       });
-      if (!response.ok)
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         throw new EnterpriseAccessError(
           [401, 403].includes(response.status) ? response.status : 503,
         );
+      }
       const text = await response.text();
       if (text.length > 1024 * 1024) throw new EnterpriseAccessError(503);
       return new Set(decisionSchema.parse(JSON.parse(text)).resource_ids);
@@ -262,6 +264,8 @@ export function createEnterpriseAccess(
     if (Date.now() >= scope.automatic.deadline) throw new AutomaticMCPError();
     const names = await scope.automatic.native();
     const grants = await read(scope);
+    // The asynchronous checks can consume the remaining delivery budget.
+    if (Date.now() >= scope.automatic.deadline) throw new AutomaticMCPError();
     const server = Object.keys(settings?.mcpServers ?? {}).find((id) =>
       name.endsWith(Constants.mcp_delimiter + normalizeServerName(id)),
     );

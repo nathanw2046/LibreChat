@@ -57,7 +57,8 @@ describe('MT enterprise authorization', () => {
   });
 
   it('checks commercial permission before consulting a granted MCP resource', async () => {
-    commercialDecision.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    const denied = new Response('denied', { status: 403 });
+    commercialDecision.mockResolvedValueOnce(denied);
     const request = jest.fn(async () => Response.json({ resource_ids: ['m1'] }));
     const access = createEnterpriseAccess(request);
     access.configure(config);
@@ -69,7 +70,21 @@ describe('MT enterprise authorization', () => {
     );
     await expect(attempt).rejects.toMatchObject({ status: 403 });
     expect(commercialDecision).toHaveBeenCalledTimes(1);
+    expect(denied.bodyUsed).toBe(true);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it('releases a rejected resource response and preserves its status', async () => {
+    const denied = new Response('denied', { status: 401 });
+    const access = createEnterpriseAccess(async () => denied);
+    access.configure(config);
+    const attempt = new Promise<boolean>((resolve, reject) =>
+      access.run(user('alice'), () => {
+        access.allows('skill', 'a').then(resolve, reject);
+      }),
+    );
+    await expect(attempt).rejects.toMatchObject({ status: 401 });
+    expect(denied.bodyUsed).toBe(true);
   });
 
   it('blocks direct calls and Skill-added tools without permission', async () => {

@@ -4,9 +4,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { dataService, employeeAppService, request } from 'librechat-data-provider';
 import EmployeeDirectoryPanel from '~/components/Nav/EmployeeDirectoryPanel';
+import EmployeeAppButton from '~/components/Nav/EmployeeAppButton';
 import EmployeeApp from '../EmployeeApp';
 import WorkInbox from '../WorkInbox';
-import EmployeeAppButton from '~/components/Nav/EmployeeAppButton';
 
 jest.mock('librechat-data-provider', () => {
   const original = jest.requireActual('librechat-data-provider');
@@ -33,15 +33,15 @@ jest.mock('~/hooks/Input/useComposerBindings', () => () => ({
   yieldedChords: new Set(),
 }));
 jest.mock('@librechat/client', () => ({
-  OGDialog: ({children}: any) => <>{children}</>,
-  OGDialogContent: ({children}: any) => <div role="dialog">{children}</div>,
-  OGDialogHeader: ({children}: any) => <>{children}</>,
-  OGDialogTitle: ({children}: any) => <h2>{children}</h2>,
+  OGDialog: ({ children }: any) => <>{children}</>,
+  OGDialogContent: ({ children }: any) => <div role="dialog">{children}</div>,
+  OGDialogHeader: ({ children }: any) => <>{children}</>,
+  OGDialogTitle: ({ children }: any) => <h2>{children}</h2>,
   Tabs: ({ children }: any) => <>{children}</>,
   TabsList: ({ children }: any) => <div>{children}</div>,
   TabsTrigger: ({ children }: any) => <span>{children}</span>,
-  TabsContent: ({ children, value }: any) => value === 'reports' ? <>{children}</> : null,
-  Button: ({ children, variant, asChild, size, ...props }: any) =>
+  TabsContent: ({ children, value }: any) => (value === 'reports' ? <>{children}</> : null),
+  Button: ({ children, variant: _variant, asChild, size: _size, ...props }: any) =>
     asChild ? children : <button {...props}>{children}</button>,
 }));
 jest.mock('@librechat/chat/components', () => ({
@@ -54,7 +54,12 @@ jest.mock('@librechat/chat/components', () => ({
     </>
   ),
   MessageRow: ({ children }: any) => <div>{children}</div>,
-  ComposerFrame: ({ onSubmit, children, hints }: any) => <form onSubmit={onSubmit}>{hints}{children}</form>,
+  ComposerFrame: ({ onSubmit, children, hints }: any) => (
+    <form onSubmit={onSubmit}>
+      {hints}
+      {children}
+    </form>
+  ),
   ComposerField: ({ ariaLabel, textareaProps }: any) => (
     <textarea aria-label={ariaLabel} {...textareaProps} />
   ),
@@ -75,7 +80,7 @@ function setup(path = '/employees') {
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={query}>
         <EmployeeAppButton row />
-        {path === "/employees" && <EmployeeDirectoryPanel/>}
+        {path === '/employees' && <EmployeeDirectoryPanel />}
         <Routes>
           <Route path="/employees/inbox" element={<WorkInbox />} />
           <Route path="/employees/:employeeId?" element={<EmployeeApp />} />
@@ -84,6 +89,13 @@ function setup(path = '/employees') {
     </MemoryRouter>,
   );
 }
+beforeEach(() => {
+  jest.spyOn(employeeAppService, 'conversations').mockResolvedValue({ items: [], total: 0 });
+  jest.spyOn(request, 'get').mockImplementation(async (url) => {
+    if (url.startsWith('/api/models/lc-apps/inbox?')) return { items: [], more: false, unread: 0 };
+    throw new Error('Unexpected employee GET: ' + url);
+  });
+});
 afterEach(() => jest.restoreAllMocks());
 test('hides launcher without app grant and never fetches directory', async () => {
   const discovery = jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: [] });
@@ -142,21 +154,34 @@ test('sends decoded PNG dimensions with the LC upload and the saved file ID with
   const uploaded = jest.spyOn(dataService, 'uploadImage').mockResolvedValue({
     file_id: employee.id,
   } as Awaited<ReturnType<typeof dataService.uploadImage>>);
-  Object.defineProperty(globalThis.crypto, 'randomUUID', {configurable:true, value: () => employee.id});
+  Object.defineProperty(globalThis.crypto, 'randomUUID', {
+    configurable: true,
+    value: () => employee.id,
+  });
   const prior = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap');
   const close = jest.fn();
-  Object.defineProperty(globalThis, 'createImageBitmap', {configurable: true, value: async () => ({width: 240, height: 90, close})});
+  Object.defineProperty(globalThis, 'createImageBitmap', {
+    configurable: true,
+    value: async () => ({ width: 240, height: 90, close }),
+  });
   try {
-    const {container} = setup('/employees/' + employee.id);
-    await screen.findByRole('button',{name:'添加附件'});
-    fireEvent.change(container.querySelector('input[type=file]')!, {target:{files:[new File(['image'], 'sample.png', {type:'image/png'})]}});
+    const { container } = setup('/employees/' + employee.id);
+    await screen.findByRole('button', { name: '添加附件' });
+    fireEvent.change(container.querySelector('input[type=file]')!, {
+      target: { files: [new File(['image'], 'sample.png', { type: 'image/png' })] },
+    });
     await screen.findByText('sample.png');
     const form = uploaded.mock.calls[0][0];
-    expect([form.get('width'), form.get('height')]).toEqual(['240','90']);
+    expect([form.get('width'), form.get('height')]).toEqual(['240', '90']);
     expect(close).toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('textbox'), {target:{value:'读图'}});
-    fireEvent.click(screen.getByRole('button',{name:'com_nav_send_message'}));
-    await waitFor(()=>expect(send).toHaveBeenCalledWith(employee.id, expect.objectContaining({file_id:employee.id,text:'读图'})));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '读图' } });
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
+    await waitFor(() =>
+      expect(send).toHaveBeenCalledWith(
+        employee.id,
+        expect.objectContaining({ file_id: employee.id, text: '读图' }),
+      ),
+    );
   } finally {
     if (prior) Object.defineProperty(globalThis, 'createImageBitmap', prior);
     else Reflect.deleteProperty(globalThis, 'createImageBitmap');
@@ -164,65 +189,88 @@ test('sends decoded PNG dimensions with the LC upload and the saved file ID with
 });
 
 test('opening another employee’s schedules preserves the selected chat and its draft', async () => {
-  const second = { id: '00000000-0000-4000-8000-000000000009', name: '生产助理', username: 'ai-prod' };
-  jest.spyOn(employeeAppService, 'discover').mockResolvedValue({apps:['find-ai-employees']});
-  jest.spyOn(employeeAppService, 'directory').mockResolvedValue({items:[employee,second],total:2});
-  const history=jest.spyOn(employeeAppService, 'history').mockImplementation(async (id) => ({employee:id===second.id?second:employee,items:[]}));
-  const get=jest.spyOn(request, 'get').mockResolvedValue({items:[],more:false,unread:0});
+  const second = {
+    id: '00000000-0000-4000-8000-000000000009',
+    name: '生产助理',
+    username: 'ai-prod',
+  };
+  jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
+  jest
+    .spyOn(employeeAppService, 'directory')
+    .mockResolvedValue({ items: [employee, second], total: 2 });
+  const history = jest.spyOn(employeeAppService, 'history').mockImplementation(async (id) => ({
+    employee: id === second.id ? second : employee,
+    items: [],
+  }));
+  const get = jest.spyOn(request, 'get').mockResolvedValue({ items: [], more: false, unread: 0 });
   setup();
-  fireEvent.click(await screen.findByRole('link',{name:'总经理助理(ai-gm)'}));
-  const input=await screen.findByRole('textbox',{name:'com_ui_message_input'});
-  fireEvent.change(input,{target:{value:'草稿'}});
-  fireEvent.click(screen.getByRole('button',{name:'生产助理(ai-prod)的定时任务'}));
+  fireEvent.click(await screen.findByRole('link', { name: '总经理助理(ai-gm)' }));
+  const input = await screen.findByRole('textbox', { name: 'com_ui_message_input' });
+  fireEvent.change(input, { target: { value: '草稿' } });
+  fireEvent.click(screen.getByRole('button', { name: '生产助理(ai-prod)的定时任务' }));
   await screen.findByText('暂无定时计划');
-  expect(get.mock.calls.some(([url]) => String(url).includes('employee_id='+second.id))).toBe(true);
+  expect(get.mock.calls.some(([url]) => String(url).includes('employee_id=' + second.id))).toBe(
+    true,
+  );
   expect(input).toHaveValue('草稿');
   expect(history).not.toHaveBeenCalledWith(second.id);
-  fireEvent.click(screen.getByRole('link',{name:'生产助理(ai-prod)'}));
-  await screen.findByRole('heading',{name:'生产助理(ai-prod)'});
+  fireEvent.click(screen.getByRole('link', { name: '生产助理(ai-prod)' }));
+  await screen.findByRole('heading', { name: '生产助理(ai-prod)' });
   expect(history).toHaveBeenCalledWith(second.id);
 });
 
 test('shows a bounded report proposal and schedules only after explicit confirmation', async () => {
   jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
   jest.spyOn(employeeAppService, 'directory').mockResolvedValue({ items: [employee], total: 1 });
-  let items: typeof turn[] = [];
-  jest.spyOn(employeeAppService, 'history').mockImplementation(async () => ({employee,items}));
+  let items: (typeof turn)[] = [];
+  jest.spyOn(employeeAppService, 'history').mockImplementation(async () => ({ employee, items }));
   const send = jest.spyOn(employeeAppService, 'send');
-  const proposal = { intent:'schedule',token:'signed',count:3,frequency:'每 10 分钟',
-    spec:{query:'查询2025年全年销售额',source:'aw_sales',minutes:10,duration_minutes:30} };
-  const post = jest.spyOn(request,'post').mockImplementationOnce(async () => {
-    const entry = {...turn,answer:'共 3 次',proposal};
-    items=[entry]; return {...proposal,turn:entry};
-  }).mockImplementationOnce(async () => {
-    const entry = {...turn,answer:'计划已开启'};
-    items=[entry]; return {active:true,turn:entry};
-  });
+  const proposal = {
+    intent: 'schedule',
+    token: 'signed',
+    count: 3,
+    frequency: '每 10 分钟',
+    spec: { query: '查询2025年全年销售额', source: 'aw_sales', minutes: 10, duration_minutes: 30 },
+  };
+  const post = jest
+    .spyOn(request, 'post')
+    .mockImplementationOnce(async () => {
+      const entry = { ...turn, answer: '共 3 次', proposal };
+      items = [entry];
+      return { ...proposal, turn: entry };
+    })
+    .mockImplementationOnce(async () => {
+      const entry = { ...turn, answer: '计划已开启' };
+      items = [entry];
+      return { active: true, turn: entry };
+    });
   setup();
-  fireEvent.click(await screen.findByRole('link', {name:'总经理助理(ai-gm)'}));
+  fireEvent.click(await screen.findByRole('link', { name: '总经理助理(ai-gm)' }));
   const field = await screen.findByRole('textbox');
   await waitFor(() => expect(field).toBeEnabled());
-  fireEvent.change(field,{target:{value:'接下来30分钟，每10分钟给我发一次2025年全年销售额'}});
-  fireEvent.click(screen.getByRole('button',{name:'com_nav_send_message'}));
-  const approve = await screen.findByRole('button',{name:'确认开启'});
+  fireEvent.change(field, {
+    target: { value: '接下来30分钟，每10分钟给我发一次2025年全年销售额' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
+  const approve = await screen.findByRole('button', { name: 'com_mt_employee_confirm_plan' });
   expect(post).toHaveBeenCalledTimes(1);
   expect(screen.getByText(/共 3 次/)).toBeInTheDocument();
   fireEvent.click(approve);
   await screen.findByText(/计划已开启/);
-  expect(post).toHaveBeenLastCalledWith(expect.stringMatching(/schedule-confirm$/),{token:'signed'});
+  expect(post).toHaveBeenLastCalledWith(expect.stringMatching(/schedule-confirm$/), {
+    token: 'signed',
+  });
   expect(send).not.toHaveBeenCalled();
 });
 
 test('switching to a private thread scopes history, schedule parsing and message submission', async () => {
   const thread = 'aaaabbbb-0000-4000-8000-000000000001';
   jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
-  const history = jest
-    .spyOn(employeeAppService, 'history')
-    .mockResolvedValue({
-      employee,
-      items: [],
-      conversation: { id: thread, title: '审批检查', archived: false },
-    });
+  const history = jest.spyOn(employeeAppService, 'history').mockResolvedValue({
+    employee,
+    items: [],
+    conversation: { id: thread, title: '审批检查', archived: false },
+  });
   const post = jest.spyOn(request, 'post').mockResolvedValue({ intent: 'chat' });
   const send = jest.spyOn(employeeAppService, 'send').mockResolvedValue(turn);
   setup('/employees/' + employee.id + '?chat=' + thread);
@@ -246,13 +294,11 @@ test('switching to a private thread scopes history, schedule parsing and message
 test('archived deep links preserve history and disable new work', async () => {
   const thread = 'aaaabbbb-0000-4000-8000-000000000009';
   jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
-  jest
-    .spyOn(employeeAppService, 'history')
-    .mockResolvedValue({
-      employee,
-      items: [turn],
-      conversation: { id: thread, title: '历史审批', archived: true },
-    });
+  jest.spyOn(employeeAppService, 'history').mockResolvedValue({
+    employee,
+    items: [turn],
+    conversation: { id: thread, title: '历史审批', archived: true },
+  });
   setup('/employees/' + employee.id + '?chat=' + thread);
   await screen.findByText('收到');
   expect(screen.getByRole('textbox', { name: 'com_ui_message_input' })).toBeDisabled();
@@ -278,7 +324,7 @@ test('a conflict keeps the unsaved memory draft until the user explicitly reload
   setup();
   fireEvent.click(await screen.findByRole('link', { name: '总经理助理(ai-gm)' }));
   fireEvent.click(await screen.findByRole('button', { name: '个人记忆' }));
-  fireEvent.click(await screen.findByRole('button', {name:'编辑'}));
+  fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
   const entry = await screen.findByRole('textbox', { name: '个人记忆' });
   expect(entry).toHaveValue('原文');
   fireEvent.change(entry, { target: { value: '我的草稿' } });
@@ -298,13 +344,11 @@ test('each conversation restores its own unsent draft when returning from anothe
   jest
     .spyOn(employeeAppService, 'conversations')
     .mockResolvedValue({ items: [one, two], total: 2 });
-  jest
-    .spyOn(employeeAppService, 'history')
-    .mockImplementation(async (_id, thread) => ({
-      employee,
-      items: [],
-      conversation: thread === one.id ? one : thread === two.id ? two : null,
-    }));
+  jest.spyOn(employeeAppService, 'history').mockImplementation(async (_id, thread) => ({
+    employee,
+    items: [],
+    conversation: [one, two].find((item) => item.id === thread) ?? null,
+  }));
   setup();
   fireEvent.click(await screen.findByRole('link', { name: '总经理助理(ai-gm)' }));
   fireEvent.click(await screen.findByRole('link', { name: one.title }));
@@ -358,31 +402,29 @@ test.each([
   expect(body.report_id).toBe(reportId);
   expect(body.conversation_id).toBe(thread ?? undefined);
   expect(post.mock.calls.every(([url]) => url.endsWith('/read'))).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: '取消引用' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_mt_employee_detach_report' }));
   await waitFor(() => expect(screen.queryByText('针对所选工作报告追问')).toBeNull());
 });
 
 test('a report without a known source stays readable without linking to a different chat', async () => {
   jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
-  jest
-    .spyOn(request, 'get')
-    .mockResolvedValue({
-      items: [
-        {
-          id: 'one',
-          employee: '员工',
-          origin_available: false,
-          evidence: {
-            kind: 'scheduled_query',
-            title: '旧报告',
-            text: '历史内容',
-            sequence: 1,
-            source: 'test',
-          },
+  jest.spyOn(request, 'get').mockResolvedValue({
+    items: [
+      {
+        id: 'one',
+        employee: '员工',
+        origin_available: false,
+        evidence: {
+          kind: 'scheduled_query',
+          title: '旧报告',
+          text: '历史内容',
+          sequence: 1,
+          source: 'test',
         },
-      ],
-      more: false,
-    });
+      },
+    ],
+    more: false,
+  });
   jest.spyOn(request, 'post').mockResolvedValue({});
   setup('/employees/inbox');
   fireEvent.click(await screen.findByRole('button', { name: /旧报告/ }));
@@ -404,7 +446,7 @@ test('hourly production confirmation loads and saves only the current conversati
   await waitFor(() => expect(input).toBeEnabled());
   fireEvent.change(input, { target: { value: '每小时跟进生产进度，有变化再汇报' } });
   fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
-  const confirm = await screen.findByRole('button', { name: '确认开启' });
+  const confirm = await screen.findByRole('button', { name: 'com_mt_employee_confirm_plan' });
   await waitFor(() => expect(confirm).toBeEnabled());
   expect(get).toHaveBeenCalledWith(expect.stringContaining('/watch?conversation_id=' + thread));
   fireEvent.click(confirm);
@@ -419,16 +461,67 @@ test('hourly production confirmation loads and saves only the current conversati
 });
 
 test('memory source finds the exact older message and omits background plans from the dialog', async () => {
-  jest.spyOn(employeeAppService, 'discover').mockResolvedValue({apps:['find-ai-employees']});
-  const target = {...turn, id:'origin', question:'记住：汇报要简短。'};
-  const history = jest.spyOn(employeeAppService,'history').mockImplementation(async (_id,_thread,before) => before ? {employee,items:[target]} : {employee,items:[turn],has_more:true,next_before:'older'});
-  jest.spyOn(employeeAppService,'memory').mockResolvedValue({content:'汇报要简短。', revision:1,filename:'demo.memory',entries:[{text:'汇报要简短。',saved_at:'',source:'chat',conversation_id:'source-chat',request_id:'origin'}],agreements:[{id:'p',name:'后台约定',lifecycle:'running',next_due:null,conversation_id:null}]});
-  setup('/employees/'+employee.id+'?memory=1');
-  fireEvent.click(await screen.findByRole('link',{name:'查看原对话'}));
+  jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
+  const target = { ...turn, id: 'origin', question: '记住：汇报要简短。' };
+  const history = jest
+    .spyOn(employeeAppService, 'history')
+    .mockImplementation(async (_id, _thread, before) =>
+      before
+        ? { employee, items: [target] }
+        : { employee, items: [turn], has_more: true, next_before: 'older' },
+    );
+  jest.spyOn(employeeAppService, 'memory').mockResolvedValue({
+    content: '汇报要简短。',
+    revision: 1,
+    filename: 'demo.memory',
+    entries: [
+      {
+        text: '汇报要简短。',
+        saved_at: '',
+        source: 'chat',
+        conversation_id: 'source-chat',
+        request_id: 'origin',
+      },
+    ],
+    agreements: [
+      { id: 'p', name: '后台约定', lifecycle: 'running', next_due: null, conversation_id: null },
+    ],
+  });
+  setup('/employees/' + employee.id + '?memory=1');
+  fireEvent.click(await screen.findByRole('link', { name: '查看原对话' }));
   const quote = await screen.findByText(target.question);
   expect(quote.tagName).toBe('MARK');
-  expect(history).toHaveBeenCalledWith(employee.id,'source-chat','older');
-  fireEvent.click(screen.getByRole('button',{name:'返回个人记忆'}));
-  await screen.findByRole('link',{name:'查看原对话'});
+  expect(history).toHaveBeenCalledWith(employee.id, 'source-chat', 'older');
+  fireEvent.click(screen.getByRole('button', { name: '返回个人记忆' }));
+  await screen.findByRole('link', { name: '查看原对话' });
   expect(screen.queryByText('后台约定')).toBeNull();
+});
+
+test('retains the request ID across retries but rotates it when a report is detached', async () => {
+  let sequence = 0;
+  Object.defineProperty(globalThis.crypto, 'randomUUID', {
+    configurable: true,
+    value: () => 'request-' + ++sequence,
+  });
+  jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
+  jest.spyOn(employeeAppService, 'history').mockResolvedValue({ employee, items: [] });
+  jest.spyOn(request, 'post').mockResolvedValue({ intent: 'chat' });
+  const send = jest.spyOn(employeeAppService, 'send').mockRejectedValue(new Error('offline'));
+  setup('/employees/' + employee.id + '?report=report-1');
+  const input = await screen.findByRole('textbox', { name: 'com_ui_message_input' });
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.change(input, { target: { value: '再解释一下' } });
+  const submit = screen.getByRole('button', { name: 'com_nav_send_message' });
+  for (let i = 1; i <= 3; i++) {
+    if (i === 3)
+      fireEvent.click(screen.getByRole('button', { name: 'com_mt_employee_detach_report' }));
+    fireEvent.click(submit);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(i));
+    await waitFor(() => expect(submit).toBeEnabled());
+  }
+  const [first, retry, detached] = send.mock.calls.map(([, body]) => body);
+  expect(first.report_id).toBe('report-1');
+  expect(retry.request_id).toBe(first.request_id);
+  expect(detached.report_id).toBeUndefined();
+  expect(detached.request_id).not.toBe(first.request_id);
 });

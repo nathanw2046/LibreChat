@@ -14,6 +14,8 @@ export async function assertMetacticCommercial() {
   if (response?.ok) {
     const decision = await response.json().catch(() => null);
     if (decision?.commercial === true && decision.allowed === true) return;
+  } else {
+    await response?.body?.cancel().catch(() => undefined);
   }
   const status = response?.status === 403 ? 403 : 503;
   const message =

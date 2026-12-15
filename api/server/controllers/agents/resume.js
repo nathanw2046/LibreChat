@@ -9,6 +9,7 @@ const {
   PermissionBits,
 } = require('librechat-data-provider');
 const {
+  applyFinalAnswerGuard,
   checkAccess,
   GenerationJobManager,
   GENERATION_RECOVERY_FAILED_ERROR,
@@ -490,11 +491,12 @@ async function finalizeResumedTurn({
   const outputLengthTruncated =
     client?.outputLengthTruncated === true ||
     client?.modelFinishState?.outputLengthTruncated === true;
-  const resumeFinishReason = stepLimitReached
-    ? Constants.TOOL_CALL_LIMIT_FINISH_REASON
-    : outputLengthTruncated
-      ? Constants.OUTPUT_LENGTH_FINISH_REASON
-      : undefined;
+  let resumeFinishReason;
+  if (stepLimitReached) {
+    resumeFinishReason = Constants.TOOL_CALL_LIMIT_FINISH_REASON;
+  } else if (outputLengthTruncated) {
+    resumeFinishReason = Constants.OUTPUT_LENGTH_FINISH_REASON;
+  }
 
   const responseMessage = {
     messageId: responseMessageId,
@@ -574,6 +576,11 @@ async function finalizeResumedTurn({
   }
   let terminalPublicationStarted = false;
   try {
+    // Resume bypasses BaseClient. Apply the same terminal guard only after winning the claim.
+    applyFinalAnswerGuard(responseMessage, {
+      interrupted: responseMessage.unfinished,
+      question: userMessage?.text,
+    });
     const savedResponseMessage = await saveMessage(
       {
         userId,
@@ -694,7 +701,7 @@ async function finalizeResumedTurn({
         scheduledFor: meta.scheduledFor,
         streamId,
         jobCreatedAt: job.createdAt,
-        status: preemptIncomplete || stepLimitReached ? 'interrupted' : 'success',
+        status: responseMessage.unfinished ? 'interrupted' : 'success',
         conversationId,
         ...(preemptIncomplete && {
           error: 'Scheduled run was interrupted before completion',

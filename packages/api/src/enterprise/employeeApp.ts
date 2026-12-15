@@ -72,6 +72,7 @@ export function employeeAppHandler(
         return operation === 'me' ? res.json({ apps: [] }) : res.sendStatus(404);
       }
       const id = req.params.id;
+      let path: string = operation;
       if (
         [
           'memory',
@@ -82,26 +83,13 @@ export function employeeAppHandler(
           'manage',
           'schedule-draft',
           'schedule-confirm',
-        ].includes(operation) &&
-        (typeof id !== 'string' || !uuid.test(id))
+        ].includes(operation)
       ) {
-        return res.sendStatus(404);
+        if (typeof id !== 'string' || !uuid.test(id)) return res.sendStatus(404);
+        if (operation === 'manage') path = 'plans/' + id + '/manage';
+        else if (operation === 'read') path = 'inbox/' + id + '/read';
+        else path = 'employees/' + id + '/' + operation;
       }
-      const path =
-        operation === 'manage'
-          ? 'plans/' + id + '/manage'
-          : operation === 'read'
-            ? 'inbox/' + id + '/read'
-            : [
-                  'conversations',
-                  'memory',
-                  'watch',
-                  'messages',
-                  'schedule-draft',
-                  'schedule-confirm',
-                ].includes(operation)
-              ? 'employees/' + id + '/' + operation
-              : operation;
       const url = new URL('/api/v1/lc-apps/' + path, context.origin);
       if (['employees', 'conversations', 'inbox', 'plans'].includes(operation)) {
         for (const param of ['q', 'offset', 'limit']) {
@@ -133,17 +121,18 @@ export function employeeAppHandler(
         body: req.method === 'POST' ? JSON.stringify(upstreamBody(operation, req, res)) : undefined,
         signal: AbortSignal.timeout(req.method === 'POST' ? 195000 : 15000),
       });
-      if (!upstream.ok)
-        return res.status(upstream.status).json({
-          error:
-            upstream.status === 429
-              ? '员工模型额度不足，请降低输出上限或申请额度。'
-              : upstream.status === 413
-                ? '附件过大，请拆分后重试。'
-                : upstream.status === 422 && res.locals?.employeeAttachments?.attachment
-                  ? '附件或请求不受此模型支持，请检查文件后重试。'
-                  : '应用请求未完成，请检查权限、模型配置或稍后重试。',
-        });
+      if (!upstream.ok) {
+        await upstream.body?.cancel().catch(() => undefined);
+        let error = '应用请求未完成，请检查权限、模型配置或稍后重试。';
+        if (upstream.status === 429) {
+          error = '员工模型额度不足，请降低输出上限或申请额度。';
+        } else if (upstream.status === 413) {
+          error = '附件过大，请拆分后重试。';
+        } else if (upstream.status === 422 && res.locals?.employeeAttachments?.attachment) {
+          error = '附件或请求不受此模型支持，请检查文件后重试。';
+        }
+        return res.status(upstream.status).json({ error });
+      }
       return res.json(await upstream.json());
     } catch (error) {
       return res.sendStatus(error instanceof EnterpriseAccessError ? error.status : 503);

@@ -1157,8 +1157,9 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
   ) => Promise<unknown[]>;
   /** Get messages for a conversation (supports select for field projection) */
   getMessages?: (
-    filter: { conversationId: string },
+    filter: { conversationId: string; user?: string },
     select?: string,
+    options?: { sort: false },
   ) => Promise<Array<{
     messageId: string;
     parentMessageId?: string;
@@ -1664,8 +1665,10 @@ export async function initializeAgent(
     ) {
       try {
         const priorMessages = await db.getMessages(
-          { conversationId },
+          { conversationId, user: user.id },
           'messageId parentMessageId isCreatedByUser text',
+          // The parent chain determines branch order, irrespective of timestamps.
+          { sort: false },
         );
         priorUserQuestions = extractPriorUserQuestions(priorMessages, parentMessageId, {
           excludeMessageId: runtime.requestBody.messageId,

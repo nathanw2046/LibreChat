@@ -127,15 +127,17 @@ it('blocks missing, changed, expanded and oversized loaded tool definitions', ()
 });
 it('preserves trusted gateway auth/quota status without exposing provider bodies', async () => {
   for (const status of [401, 403, 429]) {
+    const denied = new Response('SECRET', { status });
     await expect(
       selectAutomaticMCP({
         question: 'Sales',
         native: ['sales'],
         mapped: new Set(['sales']),
         settings,
-        invoke: async () => new Response('SECRET', { status }),
+        invoke: async () => denied,
       }),
     ).rejects.toMatchObject({ statusCode: status, code: 'auto_mcp_unavailable' });
+    expect(denied.bodyUsed).toBe(true);
   }
 });
 

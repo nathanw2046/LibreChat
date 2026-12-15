@@ -277,6 +277,23 @@ describe('custom Anthropic discovery', () => {
 });
 
 describe('fetchModels', () => {
+  it('does not publish partial context metadata from a rejected strict catalog', async () => {
+    mockedAxios.get.mockResolvedValueOnce({
+      data: { data: [{ id: 'alias', context_length: 128000 }, { context_length: 4096 }] },
+    });
+    await expect(
+      fetchModels({
+        user: 'user123',
+        apiKey: 'testApiKey',
+        baseURL: 'https://api.test.com',
+        name: 'TestAPI',
+        strict: true,
+        tokenKey: 'strict-catalog',
+      }),
+    ).rejects.toThrow('Model catalog unavailable');
+    expect(mockTokenConfigSet).not.toHaveBeenCalled();
+  });
+
   it('fetches models successfully from the API', async () => {
     const models = await fetchModels({
       user: 'user123',
