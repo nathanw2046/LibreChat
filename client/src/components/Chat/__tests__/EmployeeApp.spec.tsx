@@ -19,7 +19,13 @@ jest.mock('../Messages/Content/MarkdownLite', () => ({
   __esModule: true,
   default: ({ content }: { content: string }) => <div>{content}</div>,
 }));
-jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('~/hooks', () => {
+  const labels = jest.requireActual('~/locales/zh-Hans/translation.json');
+  return {
+    useLocalize: () => (key: string) =>
+      key.startsWith('com_mt_employee_') ? (labels[key] ?? key) : key,
+  };
+});
 jest.mock('~/store', () => ({
   __esModule: true,
   default: { maximizeChatSpace: 'wide', enterToSend: 'enter' },
@@ -252,7 +258,7 @@ test('shows a bounded report proposal and schedules only after explicit confirma
     target: { value: '接下来30分钟，每10分钟给我发一次2025年全年销售额' },
   });
   fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
-  const approve = await screen.findByRole('button', { name: 'com_mt_employee_confirm_plan' });
+  const approve = await screen.findByRole('button', { name: '确认开启' });
   expect(post).toHaveBeenCalledTimes(1);
   expect(screen.getByText(/共 3 次/)).toBeInTheDocument();
   fireEvent.click(approve);
@@ -402,7 +408,7 @@ test.each([
   expect(body.report_id).toBe(reportId);
   expect(body.conversation_id).toBe(thread ?? undefined);
   expect(post.mock.calls.every(([url]) => url.endsWith('/read'))).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: 'com_mt_employee_detach_report' }));
+  fireEvent.click(screen.getByRole('button', { name: '取消引用' }));
   await waitFor(() => expect(screen.queryByText('针对所选工作报告追问')).toBeNull());
 });
 
@@ -446,7 +452,7 @@ test('hourly production confirmation loads and saves only the current conversati
   await waitFor(() => expect(input).toBeEnabled());
   fireEvent.change(input, { target: { value: '每小时跟进生产进度，有变化再汇报' } });
   fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
-  const confirm = await screen.findByRole('button', { name: 'com_mt_employee_confirm_plan' });
+  const confirm = await screen.findByRole('button', { name: '确认开启' });
   await waitFor(() => expect(confirm).toBeEnabled());
   expect(get).toHaveBeenCalledWith(expect.stringContaining('/watch?conversation_id=' + thread));
   fireEvent.click(confirm);
@@ -513,8 +519,7 @@ test('retains the request ID across retries but rotates it when a report is deta
   fireEvent.change(input, { target: { value: '再解释一下' } });
   const submit = screen.getByRole('button', { name: 'com_nav_send_message' });
   for (let i = 1; i <= 3; i++) {
-    if (i === 3)
-      fireEvent.click(screen.getByRole('button', { name: 'com_mt_employee_detach_report' }));
+    if (i === 3) fireEvent.click(screen.getByRole('button', { name: '取消引用' }));
     fireEvent.click(submit);
     await waitFor(() => expect(send).toHaveBeenCalledTimes(i));
     await waitFor(() => expect(submit).toBeEnabled());
