@@ -189,4 +189,5 @@ export * from './enterprise/access';
 export { employeeAppHandler } from './enterprise/employeeApp';
 export { schemaHash } from './enterprise/automatic';
 
+export { isKnowledgeHistory } from './enterprise/knowledge';
 export { applyFinalAnswerGuard } from './enterprise/finalAnswer';

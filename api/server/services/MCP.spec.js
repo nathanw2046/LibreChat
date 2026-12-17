@@ -1667,6 +1667,46 @@ describe('User parameter passing tests', () => {
   });
 
   describe('createMCPTool', () => {
+    // Real wrappers enforce MT admission before invoking even ordinary MCP tools.
+    const {
+      mockCommercialAdmission,
+    } = require('../../../packages/api/src/enterprise/commercial.helper');
+    beforeEach(() => {
+      mockCommercialAdmission();
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    it('binds the MT knowledge endpoint and rejects a call outside a registered turn', async () => {
+      const { enterpriseAccess } = require('@librechat/api');
+      const begin = jest.spyOn(enterpriseAccess, 'beginKnowledge');
+      const toolKey = `knowledge_search${D}mt_knowledge`;
+      const url = 'https://mt.example/api/v1/integrations/librechat/knowledge/mcp';
+      const tool = await createMCPTool({
+        res: { write: jest.fn(), flush: jest.fn() },
+        user: { id: 'knowledge-reader', role: 'USER' },
+        config: { url },
+        toolKey,
+        provider: 'openai',
+        userMCPAuthMap: {},
+        availableTools: {
+          [toolKey]: {
+            function: {
+              description: 'Cached tool',
+              parameters: { type: 'object', properties: {} },
+            },
+          },
+        },
+      });
+
+      await expect(tool.invoke({})).rejects.toThrow('Enterprise resource access');
+      expect(begin).toHaveBeenCalledWith(toolKey, {
+        serverName: 'mt_knowledge',
+        serverToolName: 'knowledge_search',
+        url,
+      });
+      expect(mockGetMCPManager).not.toHaveBeenCalled();
+    });
+
     it('preserves the full MCP tuple for the Assistants required-action sink', async () => {
       const mockUser = { id: 'assistants-app-user', role: 'USER' };
       const mockRes = { write: jest.fn(), flush: jest.fn() };

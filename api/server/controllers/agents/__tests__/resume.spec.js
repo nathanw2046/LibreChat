@@ -3695,6 +3695,58 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       });
     });
 
+    it('restores an ordinary approval segment when knowledge was offered but never used', async () => {
+      const { KnowledgeTurn } = require('../../../../../packages/api/src/enterprise/knowledge');
+      const seed = [{ type: 'text', text: 'before approval' }];
+      const action = makeToolApprovalJob();
+      action.metadata.pendingAction.knowledgeSegment = new KnowledgeTurn(
+        seed,
+        '',
+        jest.fn(),
+        jest.fn(),
+      ).pause();
+      const parts = [];
+      const knowledge = new KnowledgeTurn(parts, '', jest.fn(), jest.fn(), true);
+      const client = makeClient({
+        options: { knowledge },
+        contentParts: knowledge.publicParts,
+        resumeCompletion: jest.fn(async ({ seedContent, knowledgeSegment }) => {
+          knowledge.restore(knowledgeSegment, seedContent);
+          parts.push({ type: 'text', text: 'after approval' });
+        }),
+      });
+      mockGenerationJobManager.getJob.mockResolvedValue(action);
+      mockInitializeClient.mockResolvedValue({ client, userMCPAuthMap: {} });
+      await post(approveBody());
+      await settled;
+      await flush();
+      const [, event] = mockGenerationJobManager.publishTerminalClaim.mock.calls[0];
+      expect(event.responseMessage.content).toEqual([
+        ...seed,
+        { type: 'text', text: 'after approval' },
+      ]);
+      expect(knowledge.publicParts).toEqual([]);
+    });
+
+    it('never restores unverified knowledge from a paused segment on final publication', async () => {
+      const { KnowledgeTurn } = require('../../../../../packages/api/src/enterprise/knowledge');
+      const draft = [{ type: 'text', text: 'unverified [E01]' }];
+      const knowledge = new KnowledgeTurn(draft, '', jest.fn(), jest.fn(), true);
+      const client = makeClient({ options: { knowledge }, contentParts: knowledge.publicParts });
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockResolvedValue({ client, userMCPAuthMap: {} });
+      await post(approveBody());
+      await settled;
+      await flush();
+      const [, event] = mockGenerationJobManager.publishTerminalClaim.mock.calls[0];
+      const saved = mockSaveMessage.mock.calls.find(
+        ([, row]) => row.messageId === RESPONSE_MSG_ID,
+      )[1];
+      expect(saved.content[0].text).toContain('无法确认');
+      expect(event.responseMessage.content).toEqual(saved.content);
+      expect(JSON.stringify(event)).not.toContain('unverified');
+    });
+
     it('persists the response, claims terminal ownership, emits done, finishes, and prunes', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
       await post(approveBody());

@@ -312,7 +312,7 @@ const recoverResumedResponseReference = (
 async function resolveSegmentContent(client, streamId, expectedCreatedAt) {
   const liveContent = Array.isArray(client?.contentParts) ? client.contentParts : [];
   const rawContent =
-    liveContent.length > 0
+    client?.options?.knowledge || liveContent.length > 0
       ? liveContent
       : ((await GenerationJobManager.getResumeState(streamId, expectedCreatedAt))
           ?.aggregatedContent ?? []);
@@ -460,7 +460,7 @@ async function finalizeResumedTurn({
   // flight. Fall back to the aggregated store content only when the live array is empty.
   const liveContent = Array.isArray(client?.contentParts) ? client.contentParts : [];
   const rawContent =
-    liveContent.length > 0
+    client?.options?.knowledge || liveContent.length > 0
       ? liveContent
       : ((await GenerationJobManager.getResumeState(streamId, job.createdAt))?.aggregatedContent ??
         []);
@@ -577,10 +577,13 @@ async function finalizeResumedTurn({
   let terminalPublicationStarted = false;
   try {
     // Resume bypasses BaseClient. Apply the same terminal guard only after winning the claim.
-    applyFinalAnswerGuard(responseMessage, {
+    const delivery = {
       interrupted: responseMessage.unfinished,
       question: userMessage?.text,
-    });
+      signal: job.abortController?.signal,
+    };
+    await client?.options?.knowledge?.seal(responseMessage, delivery);
+    applyFinalAnswerGuard(responseMessage, delivery);
     const savedResponseMessage = await saveMessage(
       {
         userId,
@@ -1133,6 +1136,15 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     resumeState = await GenerationJobManager.getResumeState(streamId, job.createdAt, {
       validateEarlyBufferRecovery: true,
     });
+    const segment = pendingAction.knowledgeSegment;
+    if (segment) {
+      // Reuse only a server-side segment, through the normal content preflight.
+      resumeState = {
+        ...resumeState,
+        aggregatedContent:
+          segment.ordinary === true && Array.isArray(segment.parts) ? segment.parts : [],
+      };
+    }
     const batchedAnswer =
       mapped.resumeValue?.answers != null &&
       typeof mapped.resumeValue.answers === 'object' &&
@@ -1986,6 +1998,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         // replays it rather than repeating it, so linked-prompt usage is not
         // recorded again. Resolution itself still runs, cache-first.
         isResume: true,
+        guardedResume: pendingAction.knowledgeSegment != null,
       });
       client = result.client;
 
@@ -2020,6 +2033,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
             decisions: req.body.decisions ?? [],
           },
           seedContent,
+          knowledgeSegment: pendingAction.knowledgeSegment,
           runSteps: resumeState?.runSteps ?? [],
           storedMessages,
           abortController: job.abortController,

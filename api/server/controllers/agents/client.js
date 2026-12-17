@@ -8,6 +8,7 @@ const {
   isEnabled,
   checkAccess,
   buildRunToolSet,
+  isKnowledgeHistory,
   logToolError,
   sanitizeTitle,
   payloadParser,
@@ -2386,13 +2387,15 @@ class AgentClient extends BaseClient {
       this.compactionSemanticIndexSnapshot = undefined;
     }
     /** Always pass mapMethod; getMessagesForConversation applies it only to messages with addedConvo flag */
-    const orderedMessages = this.constructor.getMessagesForConversation({
-      messages,
-      parentMessageId,
-      summary: this.shouldSummarize,
-      mapMethod: createMultiAgentMapper(this.options.agent, this.agentConfigs),
-      mapCondition: (message) => message.addedConvo === true,
-    });
+    const orderedMessages = this.constructor
+      .getMessagesForConversation({
+        messages,
+        parentMessageId,
+        summary: this.shouldSummarize,
+        mapMethod: createMultiAgentMapper(this.options.agent, this.agentConfigs),
+        mapCondition: (message) => message.addedConvo === true,
+      })
+      .filter((message) => !isKnowledgeHistory?.(message));
     /**
      * Answers the user gave to earlier `ask_user_question` calls. Read from the
      * rows before `messages` is narrowed to `orderedMessages`; when those rows
@@ -4515,6 +4518,9 @@ class AgentClient extends BaseClient {
       },
     );
     pendingAction.toolApprovalBindings = toolApprovalBindings;
+    if (this.options.knowledge) {
+      pendingAction.knowledgeSegment = this.options.knowledge.pause();
+    }
 
     // Job-replacement guard: streamId == conversationId is reused per conversation, so a
     // newer request can replace this run's job. If this (older) run hits an interrupt
@@ -5180,7 +5186,7 @@ class AgentClient extends BaseClient {
           this._resolveRun = null;
         }
 
-        if (streamId && run.Graph) {
+        if (streamId && run.Graph && !this.options.knowledge) {
           GenerationJobManager.setGraph(streamId, run.Graph, this.jobCreatedAt);
         }
 
@@ -5462,6 +5468,7 @@ class AgentClient extends BaseClient {
     resumeValue,
     reviewedToolApprovals,
     seedContent = [],
+    knowledgeSegment,
     runSteps = [],
     storedMessages = [],
     abortController = null,
@@ -5558,8 +5565,12 @@ class AgentClient extends BaseClient {
 
       // Seed pre-pause content so the in-memory job store reports the complete turn
       // (Redis aggregates across the pause via its append log; this covers in-memory).
+      if (this.options.knowledge)
+        seedContent = this.options.knowledge.restore(knowledgeSegment, seedContent)
+          ? seedContent
+          : [];
       if (Array.isArray(seedContent) && seedContent.length > 0) {
-        this.contentParts.push(...seedContent);
+        if (!this.options.knowledge) this.contentParts.push(...seedContent);
       }
 
       const tokenCounter = withRetainedAnswerTokenCounter(

@@ -121,6 +121,43 @@ describe('resumable event generation fencing', () => {
     jest.clearAllMocks();
   });
 
+  it.each([null, 'conversation-1'])(
+    'isolates knowledge drafts from SSE, job replay and child activity (%s)',
+    async (streamId) => {
+      const { GenerationJobManager, sendEvent } = require('@librechat/api');
+      const { GraphEvents, createContentAggregator } = jest.requireActual('@librechat/agents');
+      const { KnowledgeTurn } = require('../../../../../packages/api/src/enterprise/knowledge');
+      const { getDefaultHandlers } = require('../callbacks');
+      const privateState = createContentAggregator();
+      const knowledge = new KnowledgeTurn(privateState.contentParts, '', jest.fn(), jest.fn());
+      const publish = jest.fn();
+      const handlers = getDefaultHandlers({
+        ...privateState,
+        knowledge,
+        res: { write: jest.fn() },
+        toolEndCallback: jest.fn(),
+        collectedUsage: [],
+        streamId,
+        jobCreatedAt: 1234,
+        eventChildActivity: { publish },
+      });
+      const id = 'step-1';
+      const step = {
+        id,
+        index: 0,
+        stepDetails: { type: 'message_creation', message_creation: { message_id: id } },
+      };
+      await handlers[GraphEvents.ON_RUN_STEP].handle(GraphEvents.ON_RUN_STEP, step);
+      const delta = { id, delta: { content: [{ type: 'text', text: 'unverified [E01]' }] } };
+      await handlers[GraphEvents.ON_MESSAGE_DELTA].handle(GraphEvents.ON_MESSAGE_DELTA, delta);
+      expect(JSON.stringify(privateState.contentParts)).toContain('unverified');
+      expect(knowledge.publicParts).toEqual([]);
+      expect(GenerationJobManager.emitChunk).not.toHaveBeenCalled();
+      expect(sendEvent).not.toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
+    },
+  );
+
   it('forwards the originating job epoch with run-step events', async () => {
     const { GenerationJobManager } = require('@librechat/api');
     const { GraphEvents } = jest.requireActual('@librechat/agents');

@@ -1,14 +1,15 @@
+import { EventEmitter } from 'node:events';
 import type { Request, Response } from 'express';
 import { employeeAppHandler } from './employeeApp';
 import { enterpriseAccess } from './access';
 
 function response() {
-  return {
+  return Object.assign(new EventEmitter(), {
     set: jest.fn(),
     json: jest.fn(),
     sendStatus: jest.fn(),
     status: jest.fn().mockReturnThis(),
-  } as unknown as Response;
+  }) as unknown as Response;
 }
 describe('employee application bridge', () => {
   afterEach(() => jest.restoreAllMocks());
@@ -33,6 +34,7 @@ describe('employee application bridge', () => {
       } as unknown as Request,
       res,
     );
+    expect(res.listenerCount('close')).toBe(0);
     expect(String(call.mock.calls[0][0])).toBe(
       'https://mt.example/api/v1/lc-apps/employees/' + id + '/messages',
     );
@@ -137,6 +139,60 @@ describe('employee workspace proxy', () => {
       { conversation_id: thread },
     ]);
   });
+  it('cancels a private turn on disconnect and discards a late body', async () => {
+    const res = response();
+    const timeout = jest.spyOn(AbortSignal, 'timeout');
+    const upstream = new globalThis.Response('{}');
+    jest.spyOn(upstream, 'json').mockImplementation(async () => {
+      res.emit('close');
+      return { answer: 'late' };
+    });
+    jest.mocked(globalThis.fetch).mockResolvedValueOnce(upstream);
+    await employeeAppHandler('messages')(
+      { params: { id: employee }, method: 'POST', body: {} } as unknown as Request,
+      res,
+    );
+    expect(timeout).toHaveBeenCalledWith(195000);
+    expect(jest.mocked(globalThis.fetch).mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(res.listenerCount('close')).toBe(0);
+    expect(res.json).not.toHaveBeenCalled();
+    expect(res.sendStatus).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch a turn if the downstream already closed', async () => {
+    const res = response();
+    res.destroyed = true;
+    await employeeAppHandler('messages')(
+      { params: { id: employee }, method: 'POST', body: {} } as unknown as Request,
+      res,
+    );
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(res.listenerCount('close')).toBe(0);
+  });
+
+  it.each([
+    [504, '本轮处理超时', ''],
+    [422, '本轮查询达到上限', 'budget'],
+    [422, '应用请求未完成', 'other'],
+  ] as const)(
+    'reports turn limits without forwarding the error body (%i)',
+    async (status, text, reason) => {
+      const upstream = new globalThis.Response('private', {
+        status,
+        headers: { 'X-MT-Turn-Limit': reason },
+      });
+      jest.mocked(globalThis.fetch).mockResolvedValueOnce(upstream);
+      const res = response();
+      await employeeAppHandler('messages')(
+        { params: { id: employee }, method: 'POST', body: {} } as unknown as Request,
+        res,
+      );
+      expect(res.status).toHaveBeenCalledWith(status);
+      expect(res.json).toHaveBeenCalledWith({ error: expect.stringContaining(text) });
+      expect(res.listenerCount('close')).toBe(0);
+    },
+  );
+
   it('rejects malformed cursors', async () => {
     const res = response();
     await employeeAppHandler('messages')(

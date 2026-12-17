@@ -11,6 +11,7 @@ const mockGenerationJobManager = {
   isRedis: false,
   detachedAgentEventActionStoreMode: 'process_local',
   supportsDetachedAgentEventActions: true,
+  setContentParts: jest.fn(),
   createJob: jest.fn(),
   getJob: jest.fn(),
   emitError: jest.fn(),
@@ -7373,6 +7374,7 @@ describe('ResumableAgentController resume metadata', () => {
       addTitle: suppliedAddTitle,
       clientOverrides,
       databaseResult,
+      question = 'First message',
       responseContent = [{ type: 'text', text: 'Truncated answer' }],
     } = {}) => {
       let signalFinished;
@@ -7399,10 +7401,10 @@ describe('ResumableAgentController resume metadata', () => {
             messageId: 'user-msg',
             parentMessageId: Constants.NO_PARENT,
             conversationId: options.conversationId,
-            text: 'First message',
+            text: question,
           };
           options.onStart(userMessage, 'response-msg');
-          return {
+          const response = {
             messageId: 'response-msg',
             parentMessageId: 'user-msg',
             conversationId: options.conversationId,
@@ -7413,12 +7415,16 @@ describe('ResumableAgentController resume metadata', () => {
               },
             ),
           };
+          if (client.options?.knowledge) {
+            await options.beforeResponsePersistence(response);
+          }
+          return response;
         }),
       };
       const req = {
         user: { id: 'user-123' },
         body: {
-          text: 'First message',
+          text: question,
           messageId: 'user-msg',
           parentMessageId: Constants.NO_PARENT,
           conversationId: 'new',
@@ -7600,6 +7606,62 @@ describe('ResumableAgentController resume metadata', () => {
       const published = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1);
       expect(published).toBeDefined();
       expect(JSON.stringify(published)).toContain(Constants.TOOL_CALL_LIMIT_FINISH_REASON);
+    });
+
+    it('persists and publishes the same successful knowledge citation', async () => {
+      const { KnowledgeTurn } = require('../../../../../packages/api/src/enterprise/knowledge');
+      const claim = '机房温度为 25 °C。';
+      const path = '/api/v1/knowledge/citations/doc/snapshot/1';
+      const portal = 'https://portal.example';
+      const page =
+        '<h1>Manual.pdf</h1><p>分块 1</p><pre>' +
+        claim +
+        '</pre><nav aria-label="资料来源"><a href="' +
+        path +
+        '/source">原文</a></nav>';
+      const parts = [{ type: 'text', text: claim + ' [E01]无需记录。' }];
+      const read = jest.fn(async () => page);
+      const knowledge = new KnowledgeTurn(parts, portal, read, jest.fn());
+      knowledge.begin(true)(
+        JSON.stringify({
+          count: 1,
+          items: [
+            { title: 'Manual.pdf', chunk_ordinal: 1, citation_url: portal + path, text: claim },
+          ],
+        }),
+      );
+      await runFirstTurn({
+        question: '机房温度是多少？',
+        clientOverrides: { options: { knowledge }, contentParts: knowledge.publicParts },
+        responseContent: [],
+      });
+      const saved = savedResponseRow();
+      expect(saved.content[0].text).toContain(
+        claim + ' [E01 · Manual.pdf · 第1块](' + portal + path + ')',
+      );
+      expect(saved.content[0].text).not.toContain('无需记录');
+      expect(read).toHaveBeenCalledTimes(1);
+      const [, event] = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1);
+      expect(event.responseMessage.content).toEqual(saved.content);
+      expect(mockGenerationJobManager.setContentParts.mock.calls.at(-1)[1]).toEqual([]);
+    });
+
+    it('seals a knowledge reply once before the saved row and terminal event', async () => {
+      const { KnowledgeTurn } = require('../../../../../packages/api/src/enterprise/knowledge');
+      const parts = [{ type: 'text', text: 'unverified [E01]' }];
+      const knowledge = new KnowledgeTurn(parts, '', jest.fn(), jest.fn());
+      const seal = jest.spyOn(knowledge, 'seal');
+      await runFirstTurn({
+        clientOverrides: { options: { knowledge }, contentParts: knowledge.publicParts },
+        responseContent: parts,
+      });
+      expect(seal).toHaveBeenCalledTimes(1);
+      const saved = savedResponseRow();
+      expect(saved.content[0].text).toContain('无法确认');
+      const [, event] = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1);
+      expect(event.responseMessage.content).toEqual(saved.content);
+      expect(JSON.stringify(event)).not.toContain('unverified');
+      expect(knowledge.publicParts).toEqual([]);
     });
 
     it('saves and publishes a tool-only answer as incomplete with a visible notice', async () => {

@@ -238,6 +238,7 @@ const initializeClientWithProvider = async ({
   upstreamTokenProvider,
   upstreamTokenProviderResolver,
   isResume,
+  guardedResume,
 }) => {
   if (!endpointOption) {
     throw new Error('Endpoint option not provided');
@@ -2074,8 +2075,31 @@ const initializeClientWithProvider = async ({
   await primeAttachments([primaryConfig, ...agentConfigs.values()], { signal });
 
   const modelFinishState = { outputLengthTruncated: false };
+  // A rolling upgrade must not send raw knowledge through an older API package.
+  if (
+    typeof enterpriseAccess?.prepareKnowledge !== 'function' &&
+    (guardedResume ||
+      rootSubagentConfigs.some(
+        (config) =>
+          config?.toolDefinitions?.some(
+            (tool) => tool.name === 'knowledge_search_mcp_mt_knowledge',
+          ) ||
+          config?.toolRegistry?.has?.('knowledge_search_mcp_mt_knowledge') ||
+          config?.mcpAvailableTools?.mt_knowledge,
+      ))
+  ) {
+    throw new Error('Knowledge verification is unavailable');
+  }
+  const knowledge = enterpriseAccess?.prepareKnowledge?.(
+    rootSubagentConfigs,
+    contentParts,
+    process.env.MT_PORTAL_ORIGIN,
+    isResume,
+    guardedResume,
+  );
   const eventHandlers = getDefaultHandlers({
     res,
+    knowledge,
     contentParts,
     stepMap,
     toolInputValidationErrors,
@@ -2103,7 +2127,8 @@ const initializeClientWithProvider = async ({
     req,
     res,
     sender,
-    contentParts,
+    knowledge,
+    contentParts: knowledge?.publicParts ?? contentParts,
     stepMap,
     agentConfigs,
     eventHandlers,

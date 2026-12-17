@@ -13,8 +13,10 @@ import type { JsonSchemaType, SubagentExecutionContext } from '@librechat/agents
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { LCAvailableTools, LCFunctionTool, ParsedServerConfig } from './types';
 import type { MCPClientCapabilityProfile } from './capabilities';
+import type { KnowledgeIdentity } from '~/enterprise/knowledge';
 import { assertToolApprovalExecution, withToolApprovalTransport } from '~/tools/approval';
 import { canUseAppConnection, requiresEphemeralUserConnection } from './utils';
+import { knowledgeGuide, knowledgeTool } from '~/enterprise/knowledge';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from './zod';
 import { STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { getMCPToolCatalogGeneration } from './toolsChanged';
@@ -31,11 +33,17 @@ export function createMCPStructuredTool(
     config?: Parameters<DynamicStructuredToolFunction>[2],
   ) => ReturnType<DynamicStructuredToolFunction>,
   fields: Omit<DynamicStructuredToolFields, 'func'>,
+  identity?: KnowledgeIdentity,
 ): DynamicStructuredTool<unknown> {
   const tool = new DynamicStructuredTool({
     ...fields,
-    description: fields.description || `${fields.name} tool`,
+    description:
+      fields.name === knowledgeTool ? knowledgeGuide : fields.description || `${fields.name} tool`,
     func: async (input, runManager, config) => {
+      const accept =
+        fields.name === knowledgeTool
+          ? enterpriseAccess.beginKnowledge(fields.name, identity)
+          : undefined;
       await enterpriseAccess.assertTool(fields.name);
       const invocation = config as typeof config & {
         toolCall?: { id?: string };
@@ -57,6 +65,12 @@ export function createMCPStructuredTool(
           withToolApprovalTransport(invocation, () => func(input, childConfig), approvalInvocation),
       );
       await enterpriseAccess.assertResult(fields.name);
+      if (accept) {
+        if (!Array.isArray(result) || result.length !== 2 || isMCPToolResultError(result)) {
+          throw new Error('Knowledge lookup unavailable');
+        }
+        return [accept(result[0]), undefined];
+      }
       // Measure model-facing content only. Avoid serializing binary artifacts or logging data.
       const content = Array.isArray(result) && result.length === 2 ? result[0] : result;
       let resultBytes: number | null = null;

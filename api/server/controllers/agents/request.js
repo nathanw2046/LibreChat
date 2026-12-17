@@ -1917,6 +1917,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
      * overwrite this with the complete response using the same messageId pattern.
      */
     const persistDisconnectSnapshot = async (aggregatedContent) => {
+      if (client?.options?.knowledge) return;
       /** Empty content is rejected only after the snapshot mode is known: a
        *  reconciled compaction synthesizes its terminal outcome from nothing,
        *  while a live run has nothing persistable. Whether an earlier live
@@ -2273,6 +2274,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       }
       terminalPersistenceChecked = true;
       if (client?.pendingApproval) {
+        client?.options?.knowledge?.clear(responseMessage);
         // AgentClient installed a durable pause-persistence barrier in the
         // running→requires_action CAS. BaseClient must not start its ordinary
         // `unfinished:false` response write; the HITL branch persists the
@@ -2295,7 +2297,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         jobCreatedAt,
         { persistencePending: true },
       );
-      missingFinalAnswer ||= applyFinalAnswerGuard(responseMessage, {
+      const delivery = {
         interrupted:
           terminalWasAborted ||
           preemptIncomplete ||
@@ -2303,7 +2305,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           outputLengthTruncated ||
           terminalClaim == null,
         question: req.body.text,
-      });
+        signal: job.abortController.signal,
+      };
+      await client?.options?.knowledge?.seal(responseMessage, delivery);
+      missingFinalAnswer ||= applyFinalAnswerGuard(responseMessage, delivery);
       return terminalClaim != null;
     };
     const disposeBackgroundClient = () => {
@@ -3149,11 +3154,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           stepLimitReached ||
           outputLengthTruncated ||
           missingFinalAnswer;
-        const terminalFinishReason = stepLimitReached
-          ? Constants.TOOL_CALL_LIMIT_FINISH_REASON
-          : outputLengthTruncated
-            ? Constants.OUTPUT_LENGTH_FINISH_REASON
-            : undefined;
+        let terminalFinishReason;
+        if (stepLimitReached) {
+          terminalFinishReason = Constants.TOOL_CALL_LIMIT_FINISH_REASON;
+        } else if (outputLengthTruncated) {
+          terminalFinishReason = Constants.OUTPUT_LENGTH_FINISH_REASON;
+        }
         const savedResponseMessage = await saveMessage(
           reqCtx,
           {

@@ -1009,6 +1009,7 @@ export function toClientPendingAction(
     return undefined;
   }
   const {
+    knowledgeSegment: _knowledgeSegment,
     projectContextKey: _projectContextKey,
     requestFingerprint: _requestFingerprint,
     requestFingerprintV2: _requestFingerprintV2,
@@ -1018,7 +1019,7 @@ export function toClientPendingAction(
     toolApprovalBindings: _toolApprovalBindings,
     toolApprovalAliases: _toolApprovalAliases,
     ...clientSafe
-  } = pendingAction;
+  } = pendingAction as Agents.PendingAction & { knowledgeSegment?: unknown };
   return clientSafe;
 }
 

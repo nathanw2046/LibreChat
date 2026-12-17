@@ -3,6 +3,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Constants, normalizeServerName } from 'librechat-data-provider';
 import type { IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction } from 'express';
+import type { KnowledgeAgent, KnowledgeIdentity } from './knowledge';
+import { KnowledgeTurn, hasKnowledgeTool, knowledgeGuide, knowledgeTool } from './knowledge';
 import { assertMetacticCommercial } from './commercial';
 type SkillRequest = Request<Record<string, string>> & { user?: Partial<IUser> };
 import { extractOpenIDTokenInfo } from '~/utils/oidc';
@@ -17,6 +19,7 @@ interface Settings {
   autoMcp?: AutomaticSettings;
 }
 interface Scope {
+  knowledge?: KnowledgeTurn;
   userId: string;
   token?: string;
   decision?: Promise<ReadonlySet<string>>;
@@ -61,6 +64,17 @@ export interface EnterpriseAccess {
   allows(kind: 'mcp' | 'skill', id: string, userId?: string): Promise<boolean>;
   filterIds<T>(kind: 'mcp' | 'skill', ids: T[], userId?: string): Promise<T[]>;
   filterServers<T>(servers: Record<string, T>, userId: string): Promise<Record<string, T>>;
+  prepareKnowledge(
+    agents: KnowledgeAgent[],
+    parts: ConstructorParameters<typeof KnowledgeTurn>[0],
+    portal?: string,
+    resumed?: boolean,
+    guardedResume?: boolean,
+  ): KnowledgeTurn | undefined;
+  beginKnowledge(
+    name: string,
+    identity?: KnowledgeIdentity,
+  ): ((raw: unknown) => string) | undefined;
   assertTool(name: string): Promise<void>;
   assertResult(name: string): Promise<void>;
   executionSignal(signal?: AbortSignal): AbortSignal | undefined;
@@ -285,6 +299,88 @@ export function createEnterpriseAccess(
     )
       throw new EnterpriseAccessError();
   }
+  const prepareKnowledge: EnterpriseAccess['prepareKnowledge'] = (
+    agents,
+    parts,
+    portal,
+    resumed,
+    guardedResume,
+  ) => {
+    if (!guardedResume && !agents.some(hasKnowledgeTool)) return;
+    for (const agent of agents) {
+      if (agent?.toolDefinitions?.some((t) => t.name === knowledgeTool)) {
+        agent.toolDefinitions = agent.toolDefinitions.map((t) =>
+          t.name === knowledgeTool ? { ...t, description: knowledgeGuide } : t,
+        );
+      }
+    }
+    const scope = storage.getStore();
+    const config = settings;
+    const resource = config?.mcpServers?.mt_knowledge;
+    const origin =
+      portal?.trim().replace(/\/+$/, '') || (config && new URL(config.url).origin) || '';
+    const turn: KnowledgeTurn = new KnowledgeTurn(
+      parts,
+      origin,
+      async (path, signal) => {
+        if (
+          !scope ||
+          scope !== storage.getStore() ||
+          scope.knowledge !== turn ||
+          !config ||
+          settings !== config ||
+          !resource
+        )
+          throw new EnterpriseAccessError();
+        const timeout = AbortSignal.timeout(config.timeoutMs ?? 3000);
+        const token = await currentToken(scope);
+        const response = await request(new URL(path, config.url).href, {
+          headers: { Authorization: 'Bearer ' + token, Accept: 'text/html' },
+          redirect: 'error',
+          signal: executionSignal(signal ? AbortSignal.any([signal, timeout]) : timeout),
+        });
+        if (
+          response.status !== 200 ||
+          response.redirected ||
+          !/^text\/html(?:;|$)/i.test(response.headers.get('content-type') ?? '')
+        ) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new EnterpriseAccessError();
+        }
+        return response.text();
+      },
+      async () => {
+        await assertMetacticCommercial();
+        if (
+          !scope ||
+          scope !== storage.getStore() ||
+          scope.knowledge !== turn ||
+          !resource ||
+          settings !== config ||
+          resource !== settings?.mcpServers?.mt_knowledge
+        )
+          throw new EnterpriseAccessError();
+        if (scope.automatic) await assertResult(knowledgeTool);
+        else if (!(await fresh('mt_knowledge'))) throw new EnterpriseAccessError();
+      },
+      resumed,
+    );
+    if (scope) scope.knowledge = turn;
+    return turn;
+  };
+
+  function beginKnowledge(name: string, identity?: KnowledgeIdentity) {
+    if (name !== knowledgeTool) return;
+    const turn = storage.getStore()?.knowledge;
+    if (!turn) throw new EnterpriseAccessError();
+    return turn.begin(
+      !!settings?.mcpServers?.mt_knowledge &&
+        identity?.serverName === 'mt_knowledge' &&
+        identity.serverToolName === 'knowledge_search' &&
+        identity.url === new URL('/api/v1/integrations/librechat/knowledge/mcp', settings.url).href,
+    );
+  }
+
   async function assertTool(name: string): Promise<void> {
     await assertMetacticCommercial();
     const scope = storage.getStore();
@@ -354,6 +450,8 @@ export function createEnterpriseAccess(
     allows,
     filterIds,
     filterServers,
+    prepareKnowledge,
+    beginKnowledge,
     assertTool,
     assertResult,
     executionSignal,

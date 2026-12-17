@@ -1,0 +1,405 @@
+import { z } from 'zod';
+import { checkClaim, locateExcerpt } from './claims';
+
+export const knowledgeTool = 'knowledge_search_mcp_mt_knowledge';
+export const knowledgeGuide =
+  '仅依据本轮检索结果回答。先核对各问点、条件及例外，直接证据已齐就停止检索，只围绕明确缺口继续，不按同一问题反复查库。只选直接回答问题的必要原文，每行逐字引述一个完整独立段落或条款；长文可用完整原句定位，保留全角空格，不用复制整块，行末加本轮编号如 [E01]。保留主语、数字、单位、前提、例外、否定和转引，不拼接、不推断。先答有依据的部分，未提及的另行说明无法确认。不要写链接、图片、页码或其他来源，系统核验后附上。';
+
+export interface KnowledgeIdentity {
+  serverName: string;
+  serverToolName: string;
+  url?: string;
+}
+export interface KnowledgeAgent {
+  toolDefinitions?: { name: string; description?: string }[];
+  tools?: (string | { name?: string })[];
+  toolRegistry?: { has(name: string): boolean };
+  mcpAvailableTools?: Record<string, Record<string, unknown>>;
+}
+
+export function hasKnowledgeTool(agent: KnowledgeAgent): boolean {
+  return !!(
+    agent?.toolDefinitions?.some((tool) => tool.name === knowledgeTool) ||
+    agent?.toolRegistry?.has(knowledgeTool) ||
+    agent?.tools?.some((tool) => (typeof tool === 'string' ? tool : tool.name) === knowledgeTool) ||
+    agent?.mcpAvailableTools?.mt_knowledge?.[knowledgeTool]
+  );
+}
+
+const unavailable = '本轮未能核实知识来源或访问权限，无法确认。请重新查询。';
+const unknown = '当前资料无法确认其余内容。';
+const marker = /\[E\d+|knowledge_search_mcp_mt_knowledge|knowledge\/citations|citation_url/i;
+
+export function isKnowledgeHistory(message: {
+  isCreatedByUser?: boolean;
+  text?: string;
+  content?: unknown;
+}): boolean {
+  return (
+    !message.isCreatedByUser &&
+    (marker.test(message.text ?? '') || marker.test(JSON.stringify(message.content ?? [])))
+  );
+}
+
+const receipt = z.object({
+  count: z.number().int().min(0).max(10),
+  items: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(512),
+        chunk_ordinal: z.number().int().positive(),
+        text: z.string().min(1).max(8192),
+        citation_url: z.string().max(1024),
+        figures: z
+          .array(z.object({ image_url: z.string().max(2048) }))
+          .max(100)
+          .optional(),
+      }),
+    )
+    .max(10),
+});
+
+interface Source {
+  id: string;
+  title: string;
+  text: string;
+  ordinal: number;
+  path: string;
+  figures: string[];
+}
+
+interface Part {
+  type?: string;
+  text?: string;
+  tool_call?: { name?: string };
+}
+interface Reply {
+  text?: string;
+  content?: Part[];
+  unfinished?: boolean;
+}
+interface Delivery {
+  interrupted: boolean;
+  question?: string;
+  signal?: AbortSignal;
+}
+
+function html(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#x27;');
+}
+function markdown(value: string): string {
+  return value.replace(/[\\[\]()*_<>!#|~$&\x60]/g, '\\$&');
+}
+
+const address =
+  /(?:[a-z][a-z0-9+.-]*:\/|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}\b|@|\/api\/|image_url|[?&]sig=)/i;
+
+function render(source: Source, origin: string, page: string): string {
+  const { path, title, text, ordinal, id } = source;
+  const expected =
+    '<h1>' +
+    html(title) +
+    '</h1><p>分块 ' +
+    ordinal +
+    '</p><pre>' +
+    html(text) +
+    '</pre><nav aria-label="资料来源">';
+  const start = page.indexOf(expected);
+  const end = page.indexOf('</nav>', start);
+  if (start < 0 || end < 0) throw new Error(unavailable);
+  const navigation = page.slice(start + expected.length, end);
+  if (!navigation.startsWith('<a href="' + path + '/source">')) throw new Error(unavailable);
+  const links = [
+    '[' + id + ' · ' + markdown(title) + ' · 第' + ordinal + '块](' + origin + path + ')',
+  ];
+  for (const suffix of source.figures) {
+    if (!navigation.includes('<a href="' + path + suffix + '">')) continue;
+    const [, number, figure] = suffix.match(/^\/pages\/(\d+)\?figure=(\d+)$/)!;
+    links.push('[第' + number + '页 · 图' + figure + '](' + origin + path + suffix + ')');
+  }
+  return links.join(' ');
+}
+
+/** Only a direct, simple field question can be promoted beyond an attributed quotation. */
+function relevance(question: string, claim: string): 'answer' | 'excerpt' | undefined {
+  const query = question
+    .trim()
+    .replace(/^请问[，, ]?/, '')
+    .replace(/[?？。]$/, '');
+  const subject = claim.match(/^([一-鿿]{2,24}?)(?:为|是|负责|应当|必须|可以|须|应)/)?.[1];
+  if (
+    subject &&
+    query.startsWith(subject) &&
+    /^(?:为|是)?(?:多少|什么|哪些|几|谁|什么内容|负责什么)?$/.test(query.slice(subject.length))
+  )
+    return /多少|几/.test(query) &&
+      !/^(?:为|是) *[+\-−]?[0-9一二三四五六七八九十百千万两]/.test(claim.slice(subject.length))
+      ? 'excerpt'
+      : 'answer';
+  const quantity = query.match(/^(.{2,}?)(?:几|多少)(.{1,})$/);
+  if (quantity && claim.includes(quantity[1])) {
+    const value = claim.split(quantity[1])[1]?.match(/^[0-9一二三四五六七八九十百千万两]+/);
+    if (value && claim.includes(quantity[1] + value[0] + quantity[2])) return 'answer';
+  }
+  const target = query.replace(/(?:为|是)?(?:多少|什么|哪些|几|谁|如何|吗|呢)$/, '');
+  if ((subject && query.includes(subject)) || (target.length >= 2 && claim.includes(target)))
+    return 'excerpt';
+  if (subject && /(?:多少|什么|哪些|谁)$/.test(query)) return undefined;
+  // A shared literal span can select a *labelled excerpt* only.
+  if (
+    target.length <= 300 &&
+    target.match(/[\p{L}\p{N}]{3,}/gu)?.some((word) => {
+      for (let i = 0; i <= word.length - 3; i++)
+        if (claim.includes(word.slice(i, i + 3))) return true;
+      return false;
+    })
+  )
+    return 'excerpt';
+  return undefined;
+}
+
+export class KnowledgeTurn {
+  // The mutable aggregator is confined to this run. Never register it with a job store.
+  readonly publicParts: Part[] = [];
+  private readonly sources = new Map<string, Source>();
+  private readonly ids = new Map<string, Source>();
+  private pending = 0;
+  private sealed = false;
+  private used = false;
+
+  constructor(
+    private readonly parts: Part[],
+    private readonly origin: string,
+    private readonly readPage: (path: string, signal?: AbortSignal) => Promise<string>,
+    private readonly authorize: () => Promise<void>,
+    private resumed = false,
+  ) {}
+
+  begin(valid: boolean): (raw: unknown) => string {
+    this.pending++;
+    this.used = true;
+    if (this.sealed || !valid) throw new Error(unavailable);
+    let received = false;
+    return (raw) => {
+      if (received || this.sealed) throw new Error(unavailable);
+      received = true;
+      try {
+        if (typeof raw !== 'string' || raw.length > 1024 * 1024) throw new Error(unavailable);
+        const { count, items } = receipt.parse(JSON.parse(raw));
+        if (count !== items.length) throw new Error(unavailable);
+        const results = items.map((item) => this.register(item));
+        this.pending--;
+        return JSON.stringify({ items: results, notice: knowledgeGuide });
+      } catch {
+        // Do not propagate parser diagnostics containing original material.
+        throw new Error(unavailable);
+      }
+    };
+  }
+
+  private register(item: z.infer<typeof receipt>['items'][number]) {
+    const { title, text, chunk_ordinal: ordinal, citation_url: url } = item;
+    const parsed = new URL(url);
+    const path = parsed.pathname;
+    const match = path.match(
+      /^\/api\/v1\/knowledge\/citations\/[a-z0-9-]{1,36}\/[a-z0-9-]{1,36}\/([1-9]\d{0,8})$/i,
+    );
+    if (
+      !/^https?:$/.test(parsed.protocol) ||
+      parsed.origin !== this.origin ||
+      !match ||
+      Number(match[1]) !== ordinal ||
+      url !== this.origin + path ||
+      /[\p{C}\r\n]/u.test(title) ||
+      address.test(title.replace(/\.(?:pdf|docx?|pptx?|xlsx?|txt|md)$/i, '')) ||
+      marker.test(title) ||
+      marker.test(text) ||
+      /[?&]sig=/i.test(text)
+    )
+      throw new Error(unavailable);
+    const figures = (item.figures ?? []).map(({ image_url: image }) => {
+      if (!image.startsWith(url + '/pages/')) throw new Error(unavailable);
+      const found = image
+        .slice(url.length)
+        .match(
+          /^(\/pages\/[1-9]\d{0,8}\?figure=[1-9]\d{0,8})&uid=[\w%-]+&exp=\d+&sig=[a-f0-9]{32}$/,
+        );
+      if (!found) throw new Error(unavailable);
+      return found[1];
+    });
+    let source = this.sources.get(path);
+    if (
+      source &&
+      (title !== source.title || text !== source.text || figures.join() !== source.figures.join())
+    )
+      throw new Error(unavailable);
+    if (!source) {
+      if (this.sources.size >= 99) throw new Error(unavailable);
+      const id = 'E' + String(this.sources.size + 1).padStart(2, '0');
+      source = { id, title, text, ordinal, path, figures };
+      this.sources.set(path, source);
+      this.ids.set(id, source);
+    }
+    return { id: source.id, text };
+  }
+
+  // Snapshot only a server-observed, knowledge-free segment. A missing proof on
+  // resume must never be interpreted as evidence that no earlier call ran.
+  private ordinary(): boolean {
+    return (
+      !this.used &&
+      !this.pending &&
+      !this.resumed &&
+      !this.sources.size &&
+      !isKnowledgeHistory({ content: this.parts }) &&
+      !isKnowledgeHistory({ content: this.publicParts })
+    );
+  }
+
+  pause(): { ordinary: true; parts: Part[] } | { ordinary: false } {
+    return this.ordinary()
+      ? { ordinary: true, parts: structuredClone(this.parts) }
+      : { ordinary: false };
+  }
+
+  restore(segment: { ordinary?: boolean; parts?: Part[] } | undefined, seed: Part[]): boolean {
+    if (
+      !this.resumed ||
+      this.used ||
+      segment?.ordinary !== true ||
+      !Array.isArray(segment.parts) ||
+      !Array.isArray(seed) ||
+      isKnowledgeHistory({ content: segment.parts }) ||
+      isKnowledgeHistory({ content: seed }) ||
+      seed.length < segment.parts.length
+    )
+      return false;
+    this.resumed = false;
+    this.parts.push(...seed);
+    return true;
+  }
+
+  clear(reply: Reply): void {
+    reply.text = '';
+    reply.content = [];
+  }
+
+  async seal(reply: Reply, options: Delivery): Promise<void> {
+    if (!this.sealed && this.ordinary() && !isKnowledgeHistory(reply)) {
+      this.sealed = true;
+      if (this.parts.length) {
+        reply.text = '';
+        reply.content = [...this.parts, ...(reply.content ?? [])];
+      }
+      return;
+    }
+    this.clear(reply);
+    let text = unavailable;
+    if (!this.sealed && !options.interrupted && !reply.unfinished && !options.signal?.aborted) {
+      this.sealed = true;
+      try {
+        text = await this.answer(options);
+      } catch {
+        text = unavailable;
+      }
+    }
+    this.sealed = true;
+    reply.content = [{ type: 'text', text: options.signal?.aborted ? unavailable : text }];
+  }
+
+  private async answer({ question = '', signal }: Delivery): Promise<string> {
+    if (this.pending || this.resumed) return unavailable;
+    const last = this.parts.reduce((n, p, i) => (p?.type === 'tool_call' ? i : n), -1);
+    const draft = this.parts
+      .slice(last + 1)
+      .filter((p) => p?.type === 'text')
+      .map((p) => p.text)
+      .join('\n')
+      .trim();
+    if (!this.used) return unavailable;
+    if (!this.ids.size) return '本轮检索未命中可用资料，无法确认。';
+    if (!draft || draft.length > 32768 || !question) return unavailable;
+    const selected = new Set<Source>();
+    const lines = new Map<string, { body: string; bound: Source[] }>();
+    let partial = false;
+    const keep = (claim: string, bound: Source[]) => {
+      let kind = relevance(question, claim);
+      if (!claim || !kind || address.test(claim) || marker.test(claim)) return false;
+      const blocks = bound.map((s) => s.text);
+      let body = markdown(claim);
+      if (!checkClaim(claim, blocks)) {
+        const excerpt = locateExcerpt(claim, blocks);
+        if (!excerpt || marker.test(excerpt.text) || address.test(excerpt.text)) return false;
+        kind = 'excerpt';
+        body = excerpt.revised
+          ? markdown(excerpt.text)
+          : (excerpt.omittedBefore ? '…' : '') +
+            markdown(excerpt.before) +
+            '**' +
+            markdown(excerpt.focus) +
+            '**' +
+            markdown(excerpt.after) +
+            (excerpt.omittedAfter ? '…' : '');
+      }
+      if (kind === 'excerpt')
+        body = '原文摘引（无法确认完整结论，请核对原文中的适用条件、例外和时效）\n\n' + body;
+      for (const source of bound) selected.add(source);
+      lines.set(body + bound.map((s) => s.id).join(), { body, bound });
+      return true;
+    };
+    for (const raw of draft.split(/\r?\n/)) {
+      let offset = 0;
+      for (const match of raw.matchAll(/\[E\d{2}\](?:[ \t]*\[E\d{2}\])*/g)) {
+        const claim = raw
+          .slice(offset, match.index)
+          .trim()
+          .replace(/^[-*] +/, '');
+        offset = match.index + match[0].length;
+        const ids = new Set(match[0].match(/E\d{2}/g));
+        const bound = Array.from(ids, (id) => this.ids.get(id)).filter((s): s is Source => !!s);
+        if (
+          /^[ \t]*(?:\(|https?:\/\/|\/api\/)/i.test(raw.slice(offset)) ||
+          !bound.length ||
+          bound.length !== ids.size ||
+          bound.length > 16
+        ) {
+          partial = true;
+          continue;
+        }
+        if (keep(claim, bound)) continue;
+        // Only a complete sentence can survive a mixed group. Recheck each
+        // against the entire original, never against a model-split source.
+        partial = true;
+        if (marker.test(claim) || address.test(claim)) continue;
+        const stops = Array.from(claim.slice(0, 512).matchAll(/。/g)).filter(
+          (m) => m.index + 1 < claim.length,
+        );
+        if (stops.length <= 16) {
+          for (const stop of stops.reverse()) {
+            if (keep(claim.slice(0, stop.index + 1), bound)) break;
+          }
+        }
+      }
+      if (raw.slice(offset).trim()) partial = true;
+    }
+    if (!lines.size) return '当前资料无法核实所问内容。';
+    const links = new Map<Source, string>();
+    await Promise.all(
+      Array.from(selected, async (source) => {
+        links.set(source, render(source, this.origin, await this.readPage(source.path, signal)));
+      }),
+    );
+    await this.authorize();
+    const output = Array.from(
+      lines.values(),
+      ({ body, bound }) => body + ' ' + bound.map((source) => links.get(source)).join(' '),
+    );
+    if (partial) output.push(unknown);
+    return output.join('\n\n');
+  }
+}

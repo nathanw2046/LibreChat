@@ -502,6 +502,38 @@ describe('initializeClient — processAgent ACL gate', () => {
     expect(resolveUpstreamTokenProvider).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    'isolates the knowledge aggregator only for eligible tools (%s)',
+    async (enabled) => {
+      const agent = makePrimaryConfig([]);
+      if (enabled) {
+        agent.toolDefinitions = [
+          { name: 'knowledge_search_mcp_mt_knowledge', description: 'old signed link rule' },
+        ];
+      }
+      mockInitializeAgent.mockResolvedValue(agent);
+      await initializeClient({
+        req: makeReq(),
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: makeEndpointOption(),
+      });
+      const { knowledge, contentParts } = capturedDefaultHandlerOptions;
+      expect(agentClientArgs.knowledge).toBe(knowledge);
+      contentParts.push({ type: 'text', text: 'model draft' });
+      if (enabled) {
+        expect(agentClientArgs.contentParts).toBe(knowledge.publicParts);
+        expect(agentClientArgs.contentParts).toEqual([]);
+        expect(agentClientArgs.agent.toolDefinitions[0].description).toContain(
+          '直接证据已齐就停止检索',
+        );
+      } else {
+        expect(knowledge).toBeUndefined();
+        expect(agentClientArgs.contentParts).toBe(contentParts);
+      }
+    },
+  );
+
   it('forwards the linked-instructions resolver and records usage by default', async () => {
     mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
 

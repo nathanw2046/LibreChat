@@ -1491,12 +1491,16 @@ function createToolInstance({
     }
   };
 
-  const toolInstance = createMCPStructuredTool(_call, {
-    schema,
-    name: normalizedToolKey,
-    description: description || '',
-    responseFormat: AgentConstants.CONTENT_AND_ARTIFACT,
-  });
+  const toolInstance = createMCPStructuredTool(
+    _call,
+    {
+      schema,
+      name: normalizedToolKey,
+      description: description || '',
+      responseFormat: AgentConstants.CONTENT_AND_ARTIFACT,
+    },
+    { serverName, serverToolName, url: capturedServerConfig?.url },
+  );
   toolInstance.mcp = true;
   toolInstance.mcpRawServerName = serverName;
   createMCPToolApprovalMetadata().bindInstance(toolInstance, {

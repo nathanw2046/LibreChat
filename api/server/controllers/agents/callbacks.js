@@ -366,6 +366,7 @@ async function maybeEmitSandboxStarting(emitForJob, data, metadata) {
  */
 function getDefaultHandlers({
   res,
+  knowledge,
   aggregateContent,
   contentParts = null,
   stepMap = null,
@@ -524,6 +525,8 @@ function getDefaultHandlers({
       });
   };
   const emitForJob = (eventData) => {
+    // Drafts must never enter SSE, job replay, or child-activity snapshots.
+    if (knowledge && eventData.event !== UsageEvents.ON_TOKEN_USAGE) return Promise.resolve();
     publishEventChildActivity(eventData);
     return emitEvent(res, streamId, eventData, jobCreatedAt);
   };
@@ -736,7 +739,11 @@ function getDefaultHandlers({
             delete toolCall.attachments;
           }
         }
-        stampCommandExecutor(toolExecuteOptions?.attachedCommandStepIds, safeData?.result, toolCall);
+        stampCommandExecutor(
+          toolExecuteOptions?.attachedCommandStepIds,
+          safeData?.result,
+          toolCall,
+        );
         if (safeData?.result != null) {
           await emitForJob({ event, data: safeData });
         } else if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
@@ -802,6 +809,7 @@ function getDefaultHandlers({
      * chain is configured to suppress intermediates.
      */
     handle: async (event, data, metadata) => {
+      if (knowledge) return;
       const isLastAgent = checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node);
       const visible = isLastAgent || !metadata?.hide_sequential_outputs;
       /**
@@ -1064,7 +1072,10 @@ function createToolEndCallback({
       return;
     }
 
-    if (typeof output.tool_call_id === 'string' && managedSkillToolCalls?.has(output.tool_call_id)) {
+    if (
+      typeof output.tool_call_id === 'string' &&
+      managedSkillToolCalls?.has(output.tool_call_id)
+    ) {
       return;
     }
 

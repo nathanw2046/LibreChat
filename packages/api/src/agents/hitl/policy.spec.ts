@@ -548,7 +548,9 @@ describe('toClientPendingAction', () => {
       toolApprovalAliases: [{ name: 'shell', aliasName: 'legacy_shell' }],
     });
 
-    const clientSafe = toClientPendingAction(full);
+    const paused = { ...full, knowledgeSegment: { ordinary: true, parts: [{ type: 'file' }] } };
+    const clientSafe = toClientPendingAction(paused);
+    expect(clientSafe).not.toHaveProperty('knowledgeSegment');
     expect(clientSafe).toBeDefined();
     expect(clientSafe?.resumeContext).toBeUndefined();
     expect(clientSafe?.requestFingerprint).toBeUndefined();

@@ -66,8 +66,16 @@ export function employeeAppHandler(
 ): (req: Request, res: Response) => Promise<Response> {
   return async (req: Request, res: Response) => {
     res.set('Cache-Control', 'no-store');
+    const turn = operation === 'messages' && req.method === 'POST';
+    const disconnect = turn ? new AbortController() : undefined;
+    const abort = () => disconnect?.abort();
+    if (turn) {
+      if (res.destroyed) return res;
+      res.once('close', abort);
+    }
     try {
       const context = await enterpriseAccess.employeeAppContext();
+      if (disconnect?.signal.aborted) return res;
       if (!context) {
         return operation === 'me' ? res.json({ apps: [] }) : res.sendStatus(404);
       }
@@ -114,17 +122,28 @@ export function employeeAppHandler(
         if (typeof employee !== 'string' || !uuid.test(employee)) return res.sendStatus(400);
         url.searchParams.set('employee_id', employee);
       }
+      const timeout = AbortSignal.timeout(req.method === 'POST' ? 195000 : 15000);
+      const signal = disconnect ? AbortSignal.any([timeout, disconnect.signal]) : timeout;
       const upstream = await fetch(url, {
         method: req.method,
         redirect: 'error',
         headers: { Authorization: 'Bearer ' + context.token, 'Content-Type': 'application/json' },
         body: req.method === 'POST' ? JSON.stringify(upstreamBody(operation, req, res)) : undefined,
-        signal: AbortSignal.timeout(req.method === 'POST' ? 195000 : 15000),
+        signal,
       });
       if (!upstream.ok) {
         await upstream.body?.cancel().catch(() => undefined);
+        if (disconnect?.signal.aborted) return res;
         let error = '应用请求未完成，请检查权限、模型配置或稍后重试。';
-        if (upstream.status === 429) {
+        if (turn && upstream.status === 504) {
+          error = '本轮处理超时，请缩小问题范围。';
+        } else if (
+          turn &&
+          upstream.status === 422 &&
+          upstream.headers.get('X-MT-Turn-Limit') === 'budget'
+        ) {
+          error = '本轮查询达到上限，请缩小问题范围。';
+        } else if (upstream.status === 429) {
           error = '员工模型额度不足，请降低输出上限或申请额度。';
         } else if (upstream.status === 413) {
           error = '附件过大，请拆分后重试。';
@@ -133,9 +152,14 @@ export function employeeAppHandler(
         }
         return res.status(upstream.status).json({ error });
       }
-      return res.json(await upstream.json());
+      const data = await upstream.json();
+      if (turn) signal.throwIfAborted();
+      return res.json(data);
     } catch (error) {
+      if (disconnect?.signal.aborted) return res;
       return res.sendStatus(error instanceof EnterpriseAccessError ? error.status : 503);
+    } finally {
+      if (turn) res.off('close', abort);
     }
   };
 }

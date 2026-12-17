@@ -1,8 +1,14 @@
 import { z } from 'zod';
 import { ToolMessage } from '@librechat/agents/langchain/messages';
+import { mockCommercialAdmission } from '~/enterprise/commercial.helper';
 import { markMCPToolResultError, isMCPToolResultError } from './status';
 import { createMCPStructuredTool } from './tools';
 import { formatToolContent } from './parsers';
+
+beforeEach(() => {
+  mockCommercialAdmission();
+});
+afterEach(() => jest.restoreAllMocks());
 
 test('protocol errors retain content and status through the structured-tool adapter', async () => {
   const formatted = markMCPToolResultError(
