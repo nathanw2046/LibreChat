@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { IUser } from '@librechat/data-schemas';
 import { isKnowledgeHistory, knowledgeTool, knowledgeGuide, KnowledgeTurn } from './knowledge';
+import { assertAutomaticDefinitions, schemaHash } from './automatic';
 import { createEnterpriseAccess, enterpriseAccess } from './access';
 import { mockCommercialAdmission } from './commercial.helper';
 import { createMCPStructuredTool } from '~/mcp/tools';
@@ -525,4 +526,835 @@ test('a cancellation during the last permission check discards the selected mate
   const result = reply();
   await turn.seal(result, { question, interrupted: false, signal: controller.signal });
   expect(result.content[0].text).not.toContain('60%');
+});
+
+describe('multi-part knowledge replies', () => {
+  const first = '仓库温度上限为 28 °C。';
+  const both = first + ' [E01]\n' + main + ' [E01]';
+  const questions = '机房湿度上限是多少？仓库温度上限是多少？';
+  test.each([questions, '请问机房湿度上限、仓库温度上限分别是多少？'])(
+    'answers independent fields in question order with a source per point: %s',
+    async (query) => {
+      const f = fixture(both);
+      f.accept();
+      const answer = await f.seal(query);
+      expect(answer).toContain('逐项回答');
+      expect(answer).toContain(main + ' [E01');
+      expect(answer).toContain(first + ' [E01');
+      expect(answer.indexOf(main)).toBeLessThan(answer.indexOf(first));
+      expect(answer).not.toMatch(/摘引|无法确认/);
+      expect(f.read).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test('shows missing points even when the draft is silent or cites the wrong field', async () => {
+    for (const draft of [main + ' [E01]', main + ' [E01]\n' + first + ' [E09]']) {
+      const f = fixture(draft);
+      f.accept();
+      const answer = await f.seal(questions);
+      expect(answer).toContain(main + ' [E01');
+      expect(answer).toMatch(/第 2 项.*无法确认/);
+      expect(answer).not.toMatch(/逐项回答|28 °C/);
+    }
+  });
+
+  test('one excerpt can cover several points without dropping context or claiming an answer', async () => {
+    const text = '仅在试运行期间适用。' + first + main + '检修时除外。见图 5。';
+    const f = fixture(both, text);
+    f.accept();
+    const answer = await f.seal(questions);
+    expect(answer).toContain('原文摘引');
+    expect(answer).toContain(text);
+    expect(answer).toContain('图中内容');
+    expect(answer.split(portal + path + ')')).toHaveLength(2);
+    expect(answer).not.toContain('逐项回答');
+  });
+});
+
+describe.each(['automatic', 'manual'])('multi-source delivery via %s MCP', (mode) => {
+  const endpoint = 'http://internal.example/api/v1/integrations/librechat/knowledge/mcp';
+  const second = path.replace('doc-one', 'doc-two');
+  const west = '西区的存放上限为 58 件。';
+  const east = '东区的存放上限为 40 件。';
+  const query = '东区与西区的存放上限分别是多少？';
+  const settings = {
+    url: 'https://mt.example/access',
+    mcpServers: { mt_knowledge: 'reader' },
+    autoMcp: {
+      model: 'deepseek',
+      timeoutMs: 1000,
+      maxServers: 2,
+      maxTools: 12,
+      maxCalls: 1,
+      durationMs: 90000,
+      maxSchemaBytes: 32000,
+      cards: {
+        mt_knowledge: {
+          description: 'Knowledge',
+          revision: '1',
+          readOnly: true as const,
+          tools: { [knowledgeTool]: schemaHash({}) },
+        },
+      },
+    },
+  };
+  test.each(['ok', 'denied', 'revoked', 'changed', 'unavailable'])(
+    'revalidates the entire selection: %s',
+    async (scenario) => {
+      mockCommercialAdmission();
+      let granted = scenario !== 'denied';
+      const request = jest.fn(async (url: string, options: RequestInit) => {
+        expect(options.redirect).toBe('error');
+        expect(new Headers(options.headers).get('Authorization')).toBe('Bearer synthetic');
+        if (url.endsWith('/v1/chat/completions')) {
+          return Response.json({
+            choices: [{ message: { content: '{"servers":["mt_knowledge"]}' } }],
+          });
+        }
+        if (url === settings.url) return Response.json({ resource_ids: granted ? ['reader'] : [] });
+        const other = url === 'https://mt.example' + second;
+        if (!other) expect(url).toBe('https://mt.example' + path);
+        if (other && scenario === 'unavailable') throw new Error('private details');
+        if (scenario === 'revoked') granted = false;
+        const current = scenario === 'changed' ? '新版' : east;
+        const text = other ? current : west;
+        return new Response(page(text).replaceAll(path, other ? second : path), {
+          headers: { 'Content-Type': 'text/html' },
+        });
+      });
+      const access = createEnterpriseAccess(request);
+      access.loadConfig({
+        enterpriseAccess: settings,
+        mcpServers: { mt_knowledge: { url: endpoint } },
+      });
+      jest.spyOn(enterpriseAccess, 'beginKnowledge').mockImplementation(access.beginKnowledge);
+      jest.spyOn(enterpriseAccess, 'assertTool').mockImplementation(access.assertTool);
+      jest.spyOn(enterpriseAccess, 'assertResult').mockImplementation(access.assertResult);
+      jest.spyOn(enterpriseAccess, 'executionSignal').mockImplementation(access.executionSignal);
+      const invoke = jest.fn(async () =>
+        formatToolContent(
+          {
+            content: [
+              {
+                type: 'text',
+                text: payload([
+                  { ...record, text: west },
+                  { ...record, text: east, citation_url: portal + second, figures: [] },
+                ]),
+              },
+            ],
+          },
+          'openai',
+        ),
+      );
+      const tool = createMCPStructuredTool(
+        invoke,
+        {
+          name: knowledgeTool,
+          description: '',
+          schema: z.object({}),
+          responseFormat: 'content_and_artifact',
+        },
+        { ...identity, url: endpoint },
+      );
+      const run = async () => {
+        if (mode === 'automatic') {
+          const plan = await access.automatic(query, async () => ['mt_knowledge']);
+          if (scenario === 'denied') expect(plan.tools.size).toBe(0);
+          else assertAutomaticDefinitions(plan, [{ name: knowledgeTool, parameters: {} }]);
+        }
+        const turn = access.prepareKnowledge(
+          [{ tools: [knowledgeTool] }],
+          [{ type: 'text', text: west + ' [E01]\n' + east + ' [E02]' }],
+          portal,
+        )!;
+        const call = tool.invoke({ name: knowledgeTool, args: {}, id: 'read', type: 'tool_call' });
+        if (scenario === 'denied') {
+          await expect(call).rejects.toThrow();
+          expect(invoke).not.toHaveBeenCalled();
+        } else {
+          const result = await call;
+          expect(result.content).toContain('E02');
+          expect(result.content).not.toMatch(/sig=|https:/);
+        }
+        const response = reply();
+        await turn.seal(response, { question: query, interrupted: false });
+        const answer = response.content[0].text;
+        expect(turn.publicParts).toEqual([]);
+        if (scenario !== 'ok') {
+          expect(answer).toContain('未能核实');
+          expect(answer).not.toMatch(/private|东区|西区|https:|操作手册/);
+          return;
+        }
+        expect(answer).toContain('逐项回答');
+        expect(answer).toContain(east + ' [E02 · 操作手册 · 第8块](' + portal + second + ')');
+        expect(answer).toContain(west + ' [E01 · 操作手册 · 第8块](' + portal + path + ')');
+        expect(answer.indexOf(east)).toBeLessThan(answer.indexOf(west));
+        expect(answer).not.toMatch(/摘引|无法确认|sig=|18 件/);
+        expect(request.mock.calls.filter(([url]) => url.includes('citations'))).toHaveLength(2);
+      };
+      await new Promise<void>((resolve, reject) =>
+        access.run(
+          { id: 'user' },
+          () => {
+            run().then(resolve, reject);
+          },
+          'Bearer synthetic',
+        ),
+      );
+    },
+  );
+});
+
+describe('multi-part evidence boundaries', () => {
+  const second = path.replace('doc-one', 'doc-two');
+  const humidity = '机房湿度上限为 48%。';
+  const other = '装配员负责核对清单。';
+  const query = '机房湿度上限是多少？装配员负责什么？';
+  async function deliver(a: string, b: string, draft: string, question = query) {
+    const read = jest.fn(async (url: string) => page(url === second ? b : a).replaceAll(path, url));
+    const turn = new KnowledgeTurn([{ type: 'text', text: draft }], portal, read, jest.fn());
+    turn.begin(true)(
+      payload([
+        { ...record, text: a, figures: [] },
+        { ...record, text: b, citation_url: portal + second, figures: [] },
+      ]),
+    );
+    const response = reply();
+    await turn.seal(response, { question, interrupted: false });
+    return response.content[0].text;
+  }
+  test('expands explicit parallel fields within a longer question in the original order', async () => {
+    const temp = '仓库温度上限为 28 °C。';
+    const answer = await deliver(
+      block,
+      other,
+      other + ' [E02]\n' + temp + ' [E01]\n' + main + ' [E01]',
+      '机房湿度上限、仓库温度上限分别是多少？装配员负责什么？',
+    );
+    expect(answer).toContain('逐项回答');
+    expect(answer.indexOf(main)).toBeLessThan(answer.indexOf(temp));
+    expect(answer.indexOf(temp)).toBeLessThan(answer.indexOf(other));
+    expect(answer).toContain('第 3 项');
+  });
+
+  test('a shared condition on a separate line prevents a context-free answer', async () => {
+    const answer = await deliver(
+      main,
+      other,
+      main + ' [E01]\n' + other + ' [E02]',
+      '仅在试运行期间，\n' + query,
+    );
+    expect(answer).toContain('仅能提供原文摘引');
+    expect(answer).not.toMatch(/逐项回答|可核实的回答/);
+  });
+
+  test('answers only independently checked sentences grouped under a shared ID', async () => {
+    const original = main + '\n\n' + other;
+    const f = fixture(other + main + ' [E01]', original);
+    f.accept();
+    const answer = await f.seal(query);
+    expect(answer).toContain('逐项回答');
+    expect(answer).toContain(main + ' [E01');
+    expect(answer).toContain(other + ' [E01');
+  });
+  test('does not use two sources as a shared citation for unrelated statements', async () => {
+    expect(await deliver(main, other, main + other + ' [E01][E02]')).toMatch(/^当前资料无法/);
+  });
+  test('marks distinct values as uncertain and cites both without choosing a winner', async () => {
+    const answer = await deliver(main, humidity, main + ' [E01]\n' + humidity + ' [E02]');
+    expect(answer).toContain('各来源记载不同');
+    expect(answer).toContain(main + ' [E01');
+    expect(answer).toContain(humidity + ' [E02');
+    expect(answer).not.toContain('逐项回答');
+  });
+  test('an unselected conflicting receipt can block promotion but never supply an answer', async () => {
+    const answer = await deliver(main, humidity, main + ' [E01]');
+    expect(answer).toContain('仅能提供原文摘引');
+    expect(answer).not.toMatch(/48%|E02|各来源记载不同/);
+  });
+  test('keeps missing values, unverified notes, and conflicting qualifications out of direct answers', async () => {
+    const text = '机房湿度上限为待定。';
+    const answer = await deliver(text, other, text + ' [E01]\n' + other + ' [E02]\n不用复查。');
+    expect(answer).toContain('原文摘引');
+    expect(answer).toContain(other + ' [E02');
+    expect(answer).toContain('无法确认其余');
+    expect(answer).not.toMatch(/逐项回答|不用复查/);
+  });
+  test('does not attribute a similar model to an unmatched point', async () => {
+    const wrong = 'RX-12的机房湿度上限为 48%。';
+    const answer = await deliver(
+      wrong,
+      other,
+      wrong + ' [E01]\n' + other + ' [E02]',
+      'RX-1的机房湿度上限是多少？装配员负责什么？',
+    );
+    expect(answer).toMatch(/第 1 项.*无法确认/);
+    expect(answer).toContain(other);
+    expect(answer).not.toMatch(/RX-12|E01|48%/);
+  });
+  test('keeps a correction and a conditional negative with their own verified sources', async () => {
+    const correction = '自新标准生效之日起改为 50%。';
+    const condition = '未授权时不得打开面板。';
+    const answer = await deliver(
+      main + correction,
+      condition,
+      main + ' [E01]\n' + condition + ' [E02]',
+      '机房湿度上限是多少？能打开面板吗？',
+    );
+    expect(answer).toContain(main + correction + ' [E01');
+    expect(answer).toContain(condition + ' [E02');
+    expect(answer).not.toContain('逐项回答');
+  });
+  test('does not declare coverage for an overlong list or a partial draft', async () => {
+    const draft = main + ' [E01]\n' + other + ' [E02]';
+    const many = query + '备用件在哪里？'.repeat(20);
+    expect(await deliver(main, other, draft, many)).not.toContain('逐项回答');
+    const answer = await deliver(main, other, draft + '\n任意添加。');
+    expect(answer).not.toMatch(/逐项回答|任意添加/);
+    expect(answer).toContain('无法确认其余');
+  });
+});
+
+describe('scope, conflicting mentions and ungrouped excerpts', () => {
+  const job = '装配员负责核对清单。';
+  const query = '机房湿度上限是多少？装配员负责什么？';
+  const selected = [main, job];
+  async function deliver(question: string, originals: string[], claims = originals) {
+    const items = originals.map((text, i) => ({
+      ...record,
+      text,
+      figures: [],
+      citation_url: portal + path.replace('doc-one', 'doc-' + i),
+    }));
+    const draft = claims.map((claim, i) => claim + ' [E0' + (i + 1) + ']').join('\n');
+    const read = jest.fn(async (url: string) => {
+      const item = items.find((entry) => entry.citation_url === portal + url)!;
+      return page(item.text).replaceAll(path, url);
+    });
+    const turn = new KnowledgeTurn([{ type: 'text', text: draft }], portal, read, jest.fn());
+    turn.begin(true)(payload(items));
+    const response = reply();
+    await turn.seal(response, { question, interrupted: false });
+    return response.content[0].text;
+  }
+  test.each([
+    '机房的湿度上限不得超过 48%。',
+    '机房的湿度上限为 48%。',
+    '机房湿度 上限为 48%。',
+    '机房　湿度上限为 48%。',
+  ])(
+    'blocks a definite value on another mention without normalizing the quote: %s',
+    async (variant) => {
+      const originals = [...selected, variant];
+      const both = await deliver(query, originals);
+      expect(both).toContain(variant + ' [E03');
+      expect(both).toMatch(/第 1 项 · 原文摘引/);
+      expect(both).toContain(job + ' [E02');
+      const omitted = await deliver(query, originals, selected);
+      expect(omitted).toMatch(/第 1 项 · 原文摘引/);
+      expect(omitted).not.toMatch(/48%|E03|逐项回答/);
+      const sameBlock = await deliver(query, [main + '\n\n' + variant, job], selected);
+      expect(sameBlock).toMatch(/第 1 项 · 原文摘引/);
+      const changed = await deliver(query, [variant, job], ['机房湿度上限为 48%。', job]);
+      expect(changed).not.toContain('E01');
+    },
+  );
+  test.each(['机房湿度不得超过 48%。', '机房的湿度不得超过 48%。'])(
+    'does not drop a shorter qualification: %s',
+    async (limit) => {
+      const originals = [...selected, limit];
+      const answer = await deliver(query, originals);
+      expect(answer).toContain(limit + ' [E03');
+      expect(answer).toMatch(/第 1 项 · 原文摘引/);
+      expect(answer).not.toContain('逐项回答');
+      const omitted = await deliver(query, originals, selected);
+      expect(omitted).toMatch(/第 1 项 · 原文摘引/);
+      expect(omitted).not.toMatch(/48%|E03|逐项回答/);
+    },
+  );
+
+  test.each(['请仅依据冬季标准；' + query, query + '只看冬季', query + '请以当前条件为准'])(
+    'requires explicit fields for every fragment: %s',
+    async (question) => {
+      const answer = await deliver(question, selected);
+      expect(answer).toContain('仅能提供原文摘引');
+      expect(answer).not.toMatch(/逐项回答|可核实的回答/);
+    },
+  );
+
+  test('open questions cannot be used to introduce unrelated verified quotes', async () => {
+    const question = '展板有哪些悬挂位置？需要哪些零件？';
+    const answer = await deliver(question, selected);
+    expect(answer).toMatch(/^当前资料无法/);
+    const related = '展板可挂在墙面或横梁上。';
+    const mixed = await deliver(question, [related, ...selected]);
+    expect(mixed).toContain(related + ' [E01');
+    expect(mixed).not.toMatch(/机房|装配员|E02|E03/);
+  });
+
+  test('an open second question must not admit a different model', async () => {
+    const question = 'RX-1展板有哪些悬挂位置？需要哪些零件？';
+    const answer = await deliver(question, ['RX-12展板可挂在墙面上。', 'RX-12需要支柱。']);
+    expect(answer).toMatch(/^当前资料无法/);
+  });
+
+  test.each([
+    '请附文档名、页码和可打开的出处。未记载时请明确说明。',
+    '请给出条款或图表对应的引用。无法确认的部分请说明。',
+    '只按现有材料回答，并列出原文链接。',
+  ])('formatting is not a question or a reason to cite extraneous material: %s', async (format) => {
+    const irrelevant = ['操作说明可查阅原文链接。', '此处可以打开文档名称目录。'];
+    const single = await deliver('库房门牌上的字母代表哪个工区？' + format, irrelevant);
+    expect(single).toMatch(/^当前资料无法/);
+    const answer = await deliver(query + format, selected);
+    expect(answer).toContain('逐项回答');
+    expect(answer).toContain(main + ' [E01');
+    expect(answer).toContain(job + ' [E02');
+  });
+  test('an output request with a substantive restriction blocks a complete answer', async () => {
+    const answer = await deliver(query + '请依据夜间规则给出原文出处。', selected);
+    expect(answer).not.toContain('逐项回答');
+  });
+  test('ordinary words shared with open questions cannot supply a topic', async () => {
+    const answer = await deliver('请说明车辆有哪些保养方式？可以安装在哪里？', [
+      '产品说明可以放在柜子中。',
+      '操作人员可以打开手册。',
+    ]);
+    expect(answer).toMatch(/^当前资料无法/);
+  });
+  test('does not treat general verbs as a subject or a shared span for an open question', async () => {
+    const answer = await deliver('请说明车辆有哪些保养方式？可以安装在哪里？', [
+      '说明是通用字段。',
+      '请说明电池容量。',
+      '设备可以安装驱动。',
+    ]);
+    expect(answer).toMatch(/^当前资料无法/);
+  });
+
+  test('preserves open-question relevance even without repeating a brand in every line', async () => {
+    const originals = ['进入设备间应刷卡。', '清理设备间必须断电。'];
+    const answer = await deliver(
+      'Atlas 700 的设备间入口在哪里？清理时应注意什么？请附上出处。',
+      originals,
+    );
+    expect(answer).toContain(originals[0] + ' [E01');
+    expect(answer).toContain(originals[1] + ' [E02');
+    expect(answer).not.toContain('逐项回答');
+  });
+  const format = '请附文档名称、页码及可打开的原文。若无法确认请说明。';
+  function expectPairedExcerpts(answer: string, originals: string[]) {
+    expect(answer).toContain('仅能提供原文摘引');
+    for (const i of [0, 1]) {
+      const url = portal + path.replace('doc-one', 'doc-' + i);
+      expect(answer).toContain(
+        originals[i] + ' [E0' + (i + 1) + ' · 操作手册 · 第8块](' + url + ')',
+      );
+    }
+    expect(answer).not.toContain(originals[2]);
+    expect(answer).not.toMatch(/E03|逐项回答|可核实的回答/);
+  }
+  test('compares separately grounded objects including a short name and its exception', async () => {
+    const originals = [
+      '访客证可在服务台领取。',
+      '工牌只在工作日办理，假日除外。',
+      '普通说明可以补充。',
+    ];
+    const answer = await deliver(
+      '工牌和访客证能在何时办理？分别有哪些领取条件？' + format,
+      originals,
+    );
+    expect(answer).toContain('仅能提供原文摘引');
+    expect(answer).toContain('**工牌 · 原文摘引**');
+    expect(answer).toContain('**访客证 · 原文摘引**');
+    expect(answer.indexOf(originals[1])).toBeLessThan(answer.indexOf(originals[0]));
+    expectPairedExcerpts(answer, originals);
+  });
+  test('keeps a joint context together without assigning the exception to one object', async () => {
+    const text = '主仓仅在白天开放。副仓夜间开放。节假日除外。';
+    const f = fixture('主仓仅在白天开放。 [E01]\n副仓夜间开放。 [E01]', text);
+    f.accept();
+    const answer = await f.seal('主仓与副仓能否夜间开放？有哪些例外？');
+    expect(answer).toContain('**主仓、副仓 · 原文摘引**');
+    expect(answer).toContain(text);
+    expect(answer.split(portal + path + ')')).toHaveLength(2);
+    expect(answer).not.toContain('逐项回答');
+  });
+
+  test('recovers both actions for an explicit short subject without citing unrelated instructions', async () => {
+    const originals = [
+      '两侧泵阀应先断电。',
+      '检修泵阀务必由专人操作。',
+      '设备操作说明可以自行下载。',
+    ];
+    const answer = await deliver(
+      '设备完成试运转，泵阀应先做什么？检修由谁操作？' + format,
+      originals,
+    );
+    expectPairedExcerpts(answer, originals);
+    expect(answer).not.toMatch(/第 \d+ 项/);
+  });
+
+  test('pairs numbered references with their literal legends and refuses a longer number', async () => {
+    const originals = ['出水口（表中 5）', '进水口（表中 3）', '无关位置（表中 30）'];
+    const answer = await deliver('表中 3 和 5 分别指什么？各自如何调节？' + format, originals);
+    expect(answer).toContain('**表中 3 · 原文摘引**');
+    expectPairedExcerpts(answer, originals);
+    expect(answer.indexOf(originals[1])).toBeLessThan(answer.indexOf(originals[0]));
+  });
+
+  test('does not match a shared numeric prefix through the whole-question fallback', async () => {
+    const answer = await deliver('步骤3与5能否互换？各自如何执行？', ['步骤30与50不能互换。']);
+    expect(answer).toMatch(/^当前资料无法/);
+  });
+  test('keeps a common location separate from each listed role', async () => {
+    const originals = ['复核人只核对金额。', '经办人登记单号。', '一般操作说明。'];
+    const answer = await deliver(
+      '登记表里经办人、复核人各核什么？各自交付什么？' + format,
+      originals,
+    );
+    expect(answer).toContain('**经办人 · 原文摘引**');
+    expect(answer).toContain('**复核人 · 原文摘引**');
+    expect(answer.indexOf(originals[1])).toBeLessThan(answer.indexOf(originals[0]));
+    expectPairedExcerpts(answer, originals);
+    expect(answer).not.toMatch(/逐项回答|可核实的回答/);
+  });
+
+  test('does not read a title or a later sentence as a fact about an unrelated object', async () => {
+    const answer = await deliver('工牌和访客证能否补发？各有什么限制？', [
+      '工牌不允许补发。',
+      '普通说明可以补充。',
+    ]);
+    expect(answer).toContain('工牌不允许补发。 [E01');
+    expect(answer).not.toMatch(/E02|访客证 · 原文摘引|逐项回答/);
+  });
+
+  test('does not treat a shared restriction as another question', async () => {
+    const answer = await deliver('仅限冬季；' + query, selected);
+    expect(answer).toContain('仅能提供原文摘引');
+    expect(answer).not.toMatch(/逐项回答|可核实的回答|第 3 项/);
+  });
+  test('does not match a suffix of a numeric identifier', async () => {
+    const wrong = '123号' + main;
+    const answer = await deliver('23号' + query, [wrong, job]);
+    expect(answer).not.toMatch(/123号|E01/);
+    expect(answer).toMatch(/第 1 项.*无法确认/);
+  });
+  test('does not treat a pending assignment as the person in charge', async () => {
+    const answer = await deliver('负责人是谁？装配员负责什么？', ['负责人为待安排。', job]);
+    expect(answer).toMatch(/第 1 项 · 原文摘引/);
+    expect(answer).not.toContain('逐项回答');
+  });
+  test('retains verified lines for open questions without guessing a point from word overlap', async () => {
+    const originals = ['展板可挂在墙面或横梁上。', '吊装展板应使用吊索。', '吊装时应保持水平。'];
+    const answer = await deliver(
+      '请查询企业知识库，展板有哪些悬挂位置？各位置需要哪些零件？吊装过程中有哪些共同要求？',
+      originals,
+    );
+    expect(answer).toContain('仅能提供原文摘引');
+    expect(answer).not.toMatch(/第 \d+ 项|逐项回答/);
+    for (const [i, text] of originals.entries()) expect(answer).toContain(text + ' [E0' + (i + 1));
+    const changed = await deliver('展板有哪些悬挂位置？需要哪些零件？', originals, [
+      originals[0],
+      '吊装展板无需吊索。',
+      originals[2],
+    ]);
+    expect(changed).not.toMatch(/无需|E02/);
+  });
+});
+
+describe('evidence inside an attributed passage', () => {
+  const format = '请列出文档名和可打开的引用。无法确认请说明。';
+  const table =
+    '岗位安排如下。\n岗位 | 任务 | 时段\n领班 | 发钥匙 | 白天\n值班员 | 核对证件 | 夜间\n访客除外。';
+  const duties = '轮班表里领班、值班员各做什么，各在什么时候上班？' + format;
+  const link = ' [E01 · 操作手册 · 第8块](' + portal + path + ')';
+  test('keeps verified table roles and exceptions together when only the lead line was cited', async () => {
+    const f = fixture('岗位安排如下。 [E01]', table);
+    f.accept();
+    const answer = await f.seal(duties);
+    expect(answer).toContain('**领班、值班员 · 原文摘引**');
+    expect(answer).toContain(table.replaceAll('|', '\\|') + link);
+    expect(answer).not.toMatch(/逐项回答|可核实的回答|\*\*岗位安排/);
+    expect(f.read).toHaveBeenCalledTimes(1);
+  });
+  test.each(['岗位安排如上。', '岗位安排', '岗位安排如下。 [E02]'])(
+    'does not recover a table from an unverified, partial or misattributed anchor %s',
+    async (anchor) => {
+      const f = fixture(anchor + ' [E01]', table);
+      f.accept();
+      expect(await f.seal(duties)).toMatch(/^当前资料无法/);
+      expect(f.read).not.toHaveBeenCalled();
+    },
+  );
+  test('never searches unrelated parts of the receipt to rescue an irrelevant anchor', async () => {
+    const f = fixture('目录。 [E01]', '目录。第一章。第二章。第三章。领班管理钥匙。值班员登记。');
+    f.accept();
+    expect(await f.seal(duties)).toMatch(/^当前资料无法/);
+    expect(f.read).not.toHaveBeenCalled();
+  });
+  test('keeps the conditions of an action with reordered terms but rejects general overlap', async () => {
+    const lines = ['部分到货的批次暂缓验收。', '部分记录可以查阅。', '请确认部分说明。'];
+    const query = '材料只到了一部分。先检查什么？可以按数量验收吗？' + format;
+    for (const [i, line] of lines.entries()) {
+      const f = fixture(line + ' [E01]', line);
+      f.accept();
+      const answer = await f.seal(query);
+      if (i) expect(answer).toMatch(/^当前资料无法/);
+      else {
+        expect(answer).toContain(line + link);
+        expect(answer).not.toMatch(/逐项回答|可核实的回答/);
+      }
+    }
+  });
+  test('recognizes two questions sharing a comma and a verb before or after its object', async () => {
+    const header = '保管单位：档案室。使用权限：登记人员。';
+    const f = fixture('保管单位：档案室。 [E01]', header);
+    f.accept();
+    const answer = await f.seal('文件由哪个单位保管，首页标的使用权限是什么？' + format);
+    expect(answer).toContain('仅能提供原文摘引');
+    expect(answer).toContain('保管单位：档案室。');
+    expect(answer).toContain('使用权限：登记人员。');
+    expect(answer).toContain(link);
+    expect(answer).not.toContain('逐项回答');
+  });
+  test('does not borrow two scattered terms from unrelated lines or an incompatible identifier', async () => {
+    for (const text of [
+      '文件编号。部分申请待核。验收以后登记。',
+      'RX-12只接收部分到货，暂缓验收。',
+    ]) {
+      const f = fixture(text + ' [E01]', text);
+      f.accept();
+      expect(await f.seal('RX-1只到了一部分。怎么办？能按数量验收吗？')).toMatch(/^当前资料无法/);
+    }
+  });
+  const fields = '北门写有什么？南门写有什么？';
+  const north = '北门写有蓝色字母 N。';
+  const south = '南门写有红色字母 S。';
+  const draft = south + ' [E01]\n' + north + ' [E01]';
+  test('shows distinct selected whole sentences in one source with a link per field', async () => {
+    const f = fixture(draft, north + south);
+    f.accept();
+    const answer = await f.seal(fields);
+    expect(answer).toContain('仅能提供原文摘引');
+    expect(answer).toContain('**第 1 项 · 原文摘引**（无法确认完整结论）\n\n' + north + link);
+    expect(answer).toContain('**第 2 项 · 原文摘引**（无法确认完整结论）\n\n' + south + link);
+    expect(answer.indexOf(north)).toBeLessThan(answer.indexOf(south));
+    expect(answer).not.toMatch(/逐项回答|可核实的回答/);
+    expect(f.read).toHaveBeenCalledTimes(1);
+  });
+  test('does not treat the adjacent unselected field as a selected answer', async () => {
+    const f = fixture(north + ' [E01]', north + south);
+    f.accept();
+    const answer = await f.seal(fields);
+    expect(answer).toMatch(/第 2 项.*无法确认/);
+    expect(answer).not.toMatch(/第 2 项 · 原文摘引|逐项回答/);
+  });
+  test.each(['仅适用于演练。', '北门写有灰色字母 Q。', '修订后以现场为准。'])(
+    'keeps the shared passage intact on a qualifier or conflict: %s',
+    async (extra) => {
+      const text = extra + north + south;
+      const f = fixture(draft, text);
+      f.accept();
+      const answer = await f.seal(fields);
+      expect(answer).toContain(text + link);
+      expect(answer).not.toMatch(/逐项回答|第 2 项 · 原文摘引/);
+    },
+  );
+});
+
+describe('introductory fields and cross-referenced tables', () => {
+  const question = '档案交接规程由哪个单位保管，第一页的使用权限是什么？';
+  const metadata = '保管单位　档案室　使用权限　登记人员';
+  const quote = '每日登记两次。';
+  const prefix = (title: string) => title + '\n\n' + metadata + '\n\n**办理条件**\n\n';
+  function prepare(
+    texts: string[],
+    draft: string,
+    secondPath = path.replace('/8', '/2'),
+    stale = false,
+  ) {
+    const items = texts.map((text, i) => ({
+      ...record,
+      text,
+      figures: [],
+      chunk_ordinal: i ? Number(secondPath.split('/').pop()) : 1,
+      citation_url: portal + (i ? secondPath : path.replace('/8', '/1')),
+    }));
+    const read = jest.fn(async (url: string) => {
+      const item = items.find((entry) => entry.citation_url === portal + url)!;
+      return page(stale && item.chunk_ordinal === 1 ? '已失效。' : item.text)
+        .replaceAll(path, url)
+        .replace('分块 8', '分块 ' + item.chunk_ordinal);
+    });
+    const turn = new KnowledgeTurn([{ type: 'text', text: draft }], portal, read, jest.fn());
+    turn.begin(true)(payload(items));
+    const seal = async (q: string) => {
+      const result = reply();
+      await turn.seal(result, { question: q, interrupted: false });
+      return result.content[0].text;
+    };
+    return { seal, read };
+  }
+  test('requires the named title and shows the contiguous front matter only on its own path', async () => {
+    const right = prefix('档案交接、登记与调阅规程') + quote;
+    const wrong = prefix('合同借阅规程') + quote;
+    const draft = quote + ' [E01]\n' + quote + ' [E02]';
+    const f = prepare(
+      [right, wrong],
+      draft,
+      path.replace('doc-one', 'doc-two').replace('/8', '/1'),
+    );
+    const answer = await f.seal(question);
+    expect(answer).toContain('档案交接、登记与调阅规程\n\n' + metadata);
+    expect(answer).toContain(quote + ' [E01');
+    expect(answer).not.toMatch(/E02|合同借阅|可核实的回答|逐项回答/);
+    expect(f.read).toHaveBeenCalledTimes(1);
+    const missing = await prepare(
+      [right, wrong],
+      quote + ' [E02]',
+      path.replace('doc-one', 'doc-two').replace('/8', '/1'),
+    ).seal(question);
+    expect(missing).toMatch(/^当前资料无法/);
+  });
+  test('does not bridge a separate section or an altered anchor for an introductory answer', async () => {
+    const first = prefix('档案交接规程');
+    for (const [text, draft] of [
+      [first + quote, '每日登记三次。'],
+      [first + '正文。另一节。更多内容。' + quote, quote],
+    ]) {
+      const f = prepare([text], draft + ' [E01]');
+      expect(await f.seal(question)).toMatch(/^当前资料无法/);
+      expect(f.read).not.toHaveBeenCalled();
+    }
+  });
+  const guide = '按下表执行。';
+  const table = '| 甲库 | 早班 |\n| 乙库 | 晚班 |';
+  const query = '甲库和乙库能否同时开放？各自安排是什么？';
+  const draft = guide + ' [E01]\n| 甲库 | 早班 | [E02]';
+  test('requires both selected originals for a forward reference and rechecks both URLs', async () => {
+    const f = prepare([guide, table], draft);
+    const answer = await f.seal(query);
+    expect(answer).toContain(guide + ' [E01');
+    expect(answer).toContain('早班');
+    expect(answer).toContain('晚班');
+    expect(answer).toContain(' [E02');
+    expect(answer).not.toContain('逐项回答');
+    expect(f.read).toHaveBeenCalledTimes(2);
+    const stale = await prepare([guide, table], draft, undefined, true).seal(query);
+    expect(stale).toContain('未能核实');
+    expect(stale).not.toMatch(/甲库|早班|E02/);
+  });
+  test.each([
+    [path.replace('view-2/8', 'view-3/2'), draft],
+    [path.replace('doc-one/view-2/8', 'doc-two/view-2/2'), draft],
+    [path.replace('/8', '/3'), draft],
+    [path.replace('/8', '/2'), draft.replace(guide, '以新下表为准。')],
+    [path.replace('/8', '/2'), '| 甲库 | 早班 | [E02]'],
+  ])(
+    'does not borrow an unselected, changed or non-adjacent introduction %s %s',
+    async (url, input) => {
+      const answer = await prepare([guide, table], input, url).seal(query);
+      expect(answer).toContain(' [E02');
+      expect(answer).not.toMatch(/E01|为准/);
+    },
+  );
+  test('a requested object in a receipt cannot validate a table without a selected row', async () => {
+    const f = prepare([guide, table], guide + ' [E01]');
+    expect(await f.seal(query)).toMatch(/^当前资料无法/);
+    expect(f.read).not.toHaveBeenCalled();
+  });
+  test('points to each selected sentence and preserves one shared context in a longer block', async () => {
+    const first = '北门写有蓝色字母 N。',
+      second = '南门写有红色字母 S。';
+    const paragraph = first + second;
+    const text = '库房标志\n\n' + paragraph + '\n\n进入前须登记。';
+    const f = fixture(first + ' [E01]\n' + second + ' [E01]', text);
+    f.accept();
+    const answer = await f.seal('南门写有什么？北门写有什么？');
+    expect(answer).toContain('**第 1 项 · 原文摘引**　见下文以“南门写有”开头的原句。 [E01');
+    expect(answer).toContain('**第 2 项 · 原文摘引**　见下文以“北门写有”开头的原句。 [E01');
+    expect(answer.split(paragraph)).toHaveLength(2);
+    expect(answer).toContain('进入前须登记。');
+    expect(answer).not.toMatch(/逐项回答|可核实的回答/);
+    expect(f.read).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('explicit title and table proximity', () => {
+  test.each([
+    ['《档案 保管规定》', '外地档案保管规定'],
+    ['档案保管规定', '档案保管规定补充通知'],
+    ['档案保管规定', '其他文件'],
+    ['档案保管规定.pdf', '外地档案保管规定.pdf'],
+    ['档案保管规定.DOCX', '档案保管规定补充通知.docx'],
+    ['《档案 保管规定》.xlsx', '档案保管规定.pdf.docx'],
+    ['档案保管规定.txt', '档案保管规定.unknown'],
+  ])(
+    'matches a quoted source title in full and never borrows a body mention from %s',
+    async (right, wrong) => {
+      const names = [right, wrong];
+      const items = names.map((title, i) => ({
+        ...record,
+        title,
+        figures: [],
+        chunk_ordinal: 1,
+        citation_url: portal + path.replace('doc-one/view-2/8', 'doc-' + i + '/rev/1'),
+        text:
+          title +
+          '\n保管单位：' +
+          (i ? '分部' : '总部') +
+          '。\n' +
+          (i ? '参见《档案保管规定》，使用权限：全部人员。' : '使用权限：内部人员。'),
+      }));
+      const read = jest.fn(async (url: string) => {
+        const item = items.find((entry) => entry.citation_url === portal + url)!;
+        return page(item.text)
+          .replaceAll(path, url)
+          .replace('分块 8', '分块 1')
+          .replace('操作手册', item.title);
+      });
+      const draft = items
+        .map(({ text }, i) => text.split('\n')[2] + ' [E0' + (i + 1) + ']')
+        .join('\n');
+      const turn = new KnowledgeTurn([{ type: 'text', text: draft }], portal, read, jest.fn());
+      turn.begin(true)(payload(items));
+      const r = reply();
+      await turn.seal(r, {
+        question: '请查询《档案保管规定》由哪个单位保管，首页标的使用权限是什么？',
+        interrupted: false,
+      });
+      expect(r.content[0].text).toContain('内部人员。');
+      expect(r.content[0].text).toContain('E01 · ' + right + ' · 第1块');
+      expect(r.content[0].text).toContain('总部。');
+      expect(r.content[0].text).not.toMatch(/分部|全部人员|E02/);
+      expect(read).toHaveBeenCalledTimes(1);
+    },
+  );
+  const table = '岗位 | 任务 | 时段\n领班 | 发钥匙 | 白天\n值班员 | 核对证件 | 夜间';
+  const q = '轮班登记表里领班、值班员各做什么，各在什么时候上班？';
+  const lead = '岗位安排如下。';
+  test.each([
+    ['索引。', '索引。甲章。乙章。丙章。\n' + lead + '\n' + table],
+    ['索引。', '索引。\n' + table],
+    ['无关条目。', table + '\n\n无关条目。'],
+    [lead, lead + '\n' + table + '\n\n货品 | 规格 | 数量\n垫圈 | 大 | 8'],
+    [lead, lead + '\n货品 | 规格 | 数量\n垫圈 | 大 | 8\n\n' + table],
+  ])('a non-adjacent or ambiguous table cannot establish relevance: %s', async (claim, text) => {
+    const f = fixture(claim + ' [E01]', text);
+    f.accept();
+    expect(await f.seal(q)).toMatch(/^当前资料无法/);
+    expect(f.read).not.toHaveBeenCalled();
+  });
+  test('retains an immediately following table note only with the matching section and roles', async () => {
+    const title = '第五节　轮班登记与审批';
+    const note = '工作日有效。';
+    const f = fixture(note + ' [E01]', title + '\n\n' + table + '\n\n' + note);
+    f.accept();
+    const answer = await f.seal(q);
+    expect(answer).toContain('领班');
+    expect(answer).toContain('核对证件');
+    expect(answer).toContain(note + ' [E01');
+    expect(answer).not.toContain('逐项回答');
+  });
 });

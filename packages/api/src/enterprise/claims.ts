@@ -16,6 +16,18 @@ function quote(text: string): string {
   return text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '').replace(/。$/, '');
 }
 
+export const maxEvidence = 16;
+const amount = /^[+−-]?[0-9]+(?:\.[0-9]+)?(?: ?[a-zA-Z°℃%‰²³一-鿿]{1,8})?$/;
+
+/** Multi-part answers need an explicit value, without qualifications or cross-references. */
+export function isDirectValue(claim: string, value: string, request: string): boolean {
+  if (dependency.test(claim) || amendment.test(claim) || /待|暂缺|空缺|空白|尚缺/.test(claim))
+    return false;
+  const text = quote(value);
+  if (amount.test(text)) return request === '多少' || request === '什么';
+  return request !== '多少' && /^[一-鿿]{2,48}$/.test(text) && !verb.test(text);
+}
+
 /** Only a blank line can separate clauses. Check even the unselected paragraphs. */
 function independent(line: string, block: string): boolean {
   const parts = block
@@ -32,7 +44,6 @@ function independent(line: string, block: string): boolean {
     const subject = sentence.slice(0, predicate.index);
     const value = sentence.slice(predicate.index + predicate[0].length, -1).trim();
     if (!/^[一-鿿]{2,24}$/.test(subject) || subjects.has(subject) || verb.test(value)) return false;
-    const amount = /^[+−-]?[0-9]+(?:\.[0-9]+)?(?: ?[a-zA-Z°℃%‰²³一-鿿]{1,8})?$/;
     if (!/^[一-鿿]{2,48}$/.test(value) && !(/[为是]/.test(predicate[0]) && amount.test(value)))
       return false;
     subjects.add(subject);
@@ -47,7 +58,7 @@ export function checkClaim(claim: string, evidence: string[]): boolean {
     claim.length > 512 ||
     !Array.isArray(evidence) ||
     !evidence.length ||
-    evidence.length > 16
+    evidence.length > maxEvidence
   )
     return false;
   const line = quote(claim);
@@ -62,7 +73,23 @@ const amendment =
   /撤销|撤回|废止|废除|作废|废弃|取消|失效|无效|已撤|错误|修订|修正|更正|变更|改为|调整为|修改|取代|替代|不再|停止执行|停用|终止|为准|生效|到期|新规|旧规|新政策|(?:年|月|日|即日|现在)\s*起|自.{1,20}起/;
 const context =
   /仅|只限|前提|条件|适用|例外|除|不|禁止|未|严禁|无须|无需|若|如果|必须|须先|否则|但|参照|参见|详见|下列|上述|如下|图号|表头|附录|[|｜\t]|(?:图|表)\s*[0-9一二三四五六七八九十]/;
-export function locateExcerpt(anchor: string, evidence: string[]) {
+
+/** Only an entire unqualified source can be displayed as separate quotations.
+ * With surrounding material, index the selected paragraph in its intact context. */
+export function excerptLayout(block: string, sentences: string[]) {
+  if (
+    sentences.length < 2 ||
+    sentences.some((s) => !/^[^。！？\r\n]+。$/.test(s)) ||
+    amendment.test(block)
+  )
+    return;
+  const paragraph = sentences.join('');
+  if (context.test(paragraph)) return;
+  if (block.trim() === paragraph && !dependency.test(block)) return 'separate';
+  if (block.split(/\r?\n[ \t]*\r?\n/).some((part) => part.trim() === paragraph)) return 'index';
+}
+
+export function locateExcerpt(anchor: string, evidence: string[], includeHeading = false) {
   if (!plain(anchor) || anchor.length > 512 || evidence.length !== 1 || !plain(evidence[0])) return;
   const block = evidence[0];
   const target = anchor.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
@@ -115,6 +142,9 @@ export function locateExcerpt(anchor: string, evidence: string[]) {
     lines[hi + 1].index + lines[hi + 1][0].length - lines[lo].index <= 1024
   )
     hi++;
+  // An explicitly requested title may include introductory field lines
+  // without terminal punctuation. Keep the whole contiguous preamble or none.
+  if (includeHeading && lo > 0 && start <= 256 && !/[。！？!?]/.test(block.slice(0, start))) lo = 0;
   const begin = lines[lo].index,
     finish = lines[hi].index + lines[hi][0].length;
   if (finish - begin > 1024) return;

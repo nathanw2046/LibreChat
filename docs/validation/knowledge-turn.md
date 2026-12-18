@@ -1,6 +1,6 @@
 # 普通聊天知识引用离线验证
 
-[LibreChat #27](https://github.com/nathanw2046/LibreChat/issues/27)
+[LibreChat #27](https://github.com/nathanw2046/LibreChat/issues/27) · [#28](https://github.com/nathanw2046/LibreChat/issues/28) · [#29](https://github.com/nathanw2046/LibreChat/issues/29)
 
 本轮引用需要同时更新 `@librechat/api` 和 Express 控制器。声明构建覆盖 `KnowledgeTurn.pause` 的普通回合与知识回合返回类型。测试均使用合成请求、回执和页面。知识来源、授权状态和商业准入在测试进程内模拟。
 
@@ -15,24 +15,80 @@
 | 普通聊天与审批 | 知识可用时隔离草稿、推理、工具内容、Graph 和可恢复任务数组。回调同时覆盖 SSE 和任务发布。普通未查库回合保留正文、工具、文件、图片与错误。服务端暂停状态不发前端，只有可证未查库的普通段能经预检恢复。曾查库、缺证明或失权须重新查询。未启用知识工具时仍走原流式路径。 |
 | 落库与发布 | 实际请求控制器调用保存前回调后，合成成功引用和拒答的保存正文分别等于终态发布正文。审批恢复控制器验证普通段恢复和知识旧稿拦截。AI 员工私聊保持 MT 答复和 LC 代理已有实现。 |
 
-## 复跑
+## 多问点与跨来源
 
-使用 Node.js 24、锁文件对应的依赖和独立测试环境。在仓库根目录用 Bash 依次运行以下命令。控制器测试需要本地 MongoDB 测试二进制和回环连接。普通 MCP 工具同样经过商业准入，`createMCPTool` 测试复用模拟准入，另验证知识工具的服务器名、工具名、地址和回合绑定。未注册回合时，调用应在请求发送前被拒绝。
+以 `c22f3b15d` 为基线，在隔离源码副本上运行。原有知识交付测试 46 项通过。加入两种并列提问、漏答及图文限制共 4 项后，原版均未通过新增项。新版本对本轮已绑定的完整原文执行逐项核对。以下为合成用例的检查口径。
+
+| 情形 | 交付判据 |
+| --- | --- |
+| 可逐项回答 | 同块独立段落或不同块分别回答明确的字段。草稿和提问顺序相反时按问点排序，逐项有对应的稳定原文链接。同一块只回查一次。并列字段之后还有其他问句时继续逐项核对 |
+| 仅能摘引 | 所有分句都能识别为独立字段问题才可逐项作答。前缀、尾注、修订、否定、例外、相互冲突的值、同一对象的缩略限制语或非独立段落不作确定结论。同块重叠上下文合并时保留问点和原文顺序。开放式提问只保留与问题有关的已核原文和出处，排除无关材料和近似型号，不用词语重叠推断各自回答了哪一问。图位仅在原文导航和回执一致时显示，不据图号推断图意 |
+| 部分有据或缺证 | 漏项、数值不明、近似型号、未核补充和借用其他行的引用均不能计为完整作答。对前置季节范围、纯数字编号边界、待安排职责及同块和跨块的不同记载分别检查。不同说法分别保留已核出处。未选中的回执只可阻止确定结论，不能生成新的答文或引用 |
+| 交付失败 | 自动和手动模式均通过真实工具包装、合成服务响应及两条独立原文路径验证。调用前拒绝不执行工具，交付前撤权、任一路径换版或回查故障均作废整答。商业准入、选源模型和 MT 使用本地替身 |
+
+### 开放式多问的证据覆盖
+
+R2 联验出现漏引与无关引用。另附的输出要求被算成问点，通用二字片段也能通过相关性检查。现将可完整识别的独立出处、定位与缺证说明从末尾分离，保留任何无法解释的适用范围。开放式多问保留整问相关性，短主语须有明确的语法位置。并列对象和编号必须在已核原文中出现才可作对照标题，不能据此确定结论。共同上下文只显示一次。
+
+在主干和候选版本上分别给同一 `KnowledgeTurn` 输入以下四组固定草稿。每组两条目标原文、一条无关对照，分别绑定独立稳定地址。只有完整原句及其紧邻的编号、文档、块号和实际路径全部对应才记为覆盖。用例见 `knowledge.spec.ts` 的 `expectPairedExcerpts`，其中顺序按对象对照，无法归类的材料不推断序号。
+
+| 合成问法 | 主干配对 | 候选配对 | 对照 |
+| --- | --- | --- | --- |
+| 短主语与两条操作要求 | 1/2 | 2/2 | 排除通用说明 |
+| 共享前缀的两个编号 | 0/2 | 2/2 | 排除更长编号 |
+| 带共同位置的两种角色 | 2/2 | 2/2 | 分组保留核对动作 |
+| 两种证件的办理条件 | 1/2 | 2/2 | 保留例外与各自出处 |
+
+四组候选均仅作摘引，两版均排除四条无关原文。同一问题追加或删除独立出处说明不应改变配对。另验无对应原文时拒答、仅通用词重叠、开放式追问混入近似型号、范围限制不能因含“出处”而丢失。独立评测仍须使用实际检索回执、同一草稿与授权上下文，对照检查每个问点需要的事实与稳定原文是否成对保留，分别记录漏引、误引和未命中。
+
+### 同块多句、表格与页首信息
+
+上一轮只看草稿单句的相关性，漏掉已核原文中的角色表和条件。以下用例保留单句核对和授权终检，用稳定原文地址与实际展示内容共同判断。
+
+| 核对项 | 正控与反例 |
+| --- | --- |
+| 独立字段确答 | 问“机房湿度上限是多少？仓库温度上限是多少？”。合成块按空行分为“仓库温度上限为 28 °C。”和“机房湿度上限为 60%。”。草稿先仓库后机房，分别附同一已登记编号。按提问顺序逐项给出原句和该块原文链接，只回查一次。去掉机房一句后第一项显式未知 |
+| 同段双句摘引 | 两个不同字段分别对应已选的唯一完整原句。整块仅有这两句且无条件和例外时逐项显示原句及链接。长块中两句若完整覆盖同一段，按原句开头分别索引并附出处，共同上下文按原顺序展示一次。只选一句时不把邻句记成第二项，重复主体、共享限制或修撤时不分离摘句 |
+| 表与转引 | 合成轮班表核对两种角色、任务、时段和例外。未命中表内原文时，核对紧邻的引导句，或核对紧随表后且章节标题与多个对象均匹配的首句。远处目录、无关段落、两张分离的表、截短和错引均不能触发。表前指引与表格跨块时，必须各自被选中，且标题、文档、版本和相邻块序一致。缺任一项、改写、换版及回查失败分别验证 |
+| 条件与动作 | 多分句中两个不同的实词在同一句原文出现，或一对相邻词在原文中倒序出现，才可作为补充摘引线索。以部分到货的验收限制为例，保留暂缓条件，排除通用说明及近似编号 |
+| 标题和字段 | 用两个不同文件、相同字段和不同取值进行对照。明确书名只接受去空白、外层书名号及单个常见文档扩展名后的完整来源标题。原文回查和显示保留原始标题，双扩展名不匹配。前缀地区、同名补充文件、正文提及目标书名、错误来源和跨节定位均不得借用。页首信息须在同块连续原文内实际显示，不能仅凭标题作答 |
+
+本轮用内存页面预检固定检索顺序和固定草稿，源码与编译制品的 16 组普通入口和 2 组同块双字段输出，按正文短句、链接归属、标题形式与缺项提示对照一致。该预检只用脱敏材料，未验证真实图页、授权后实开、召回或语义正确率。数据与脚本未纳入源码。
+
+## 离线复跑
+
+在 mt-lab02 的独立 LC 源码副本内执行，预置 Linux Node 24.22.3、与锁文件匹配的各工作区依赖和 MongoDB 测试二进制。源码副本不得包含站点环境文件，工作区依赖链接须指向本副本。使用本机回环、临时 HOME 和隔离网络。下方构建沿用 LC Dockerfile 的 `npm run frontend`，依次构建 data-provider、data-schemas、API、client 共享包、chat 和前端。该命令不制作镜像，不重启服务。发布时仍须由总控核对配套 Express 接线、gate 和挂载。
 
 ```bash
-npm run build:data-provider
-npm run build:data-schemas
-npm run build:api
-(cd packages/api && NODE_OPTIONS=--max-old-space-size=11264 ../../node_modules/.bin/tsc --noEmit)
+set -eu
+node_dir=$(dirname "$(command -v node)")
+case "$node_dir" in /mnt/*) exit 1 ;; esac
+test "$(dirname "$(command -v npm)")" = "$node_dir"
+test "$(node --version)" = v24.22.3
+mongo=${MONGOMS_SYSTEM_BINARY:-"$HOME/.cache/mongodb-binaries/mongod-x64-ubuntu-8.2.6"}
+test -x "$mongo"
+scratch=$(mktemp -d)
+env -i PATH="$node_dir:/usr/bin:/bin" HOME="$scratch" CI=true LOG_TO_FILE=false \
+  npm_config_offline=true MONGOMS_RUNTIME_DOWNLOAD=false MONGOMS_SYSTEM_BINARY="$mongo" \
+  JEST_JUNIT_OUTPUT_DIR="$scratch" bash -eu <<'OFFLINE'
+NODE_OPTIONS=--max-old-space-size=11264 npm run frontend
+export NODE_ENV=test
+node_modules/.bin/eslint --pass-on-unpruned-suppressions packages/api/src/enterprise/{claims,questions,knowledge,knowledge.spec}.ts
+(cd packages/api && NODE_OPTIONS=--max-old-space-size=11264 npx tsc --noEmit)
 (cd packages/api && ../../node_modules/.bin/jest --runInBand --runTestsByPath src/enterprise/*.spec.ts src/mcp/{status,tools}.spec.ts src/agents/hitl/policy.spec.ts src/stream/__tests__/RedisJobStore.spec.ts)
-(cd api && MONGOMS_RUNTIME_DOWNLOAD=false ../node_modules/.bin/jest --runInBand --forceExit --runTestsByPath server/controllers/agents/__tests__/{callbacks,request.resumeMetadata,resume,request.partialDisconnect}.spec.js server/services/{MCP.spec.js,MCPAuthorizationFenceRetry.spec.js,__tests__/MCP.spec.js,Endpoints/agents/initialize.spec.js} server/controllers/agents/{__tests__/managedSkillsCallbacks.spec.js,callbacks.background.spec.js})
+(cd api && ../node_modules/.bin/jest --runInBand --forceExit --runTestsByPath server/controllers/agents/__tests__/{callbacks,request.resumeMetadata,resume,request.partialDisconnect}.spec.js server/services/{MCP.spec.js,MCPAuthorizationFenceRetry.spec.js,__tests__/MCP.spec.js,Endpoints/agents/initialize.spec.js} server/controllers/agents/{__tests__/managedSkillsCallbacks.spec.js,callbacks.background.spec.js})
+OFFLINE
 ```
 
-## 复核范围
+## 本地隔离副本复核范围
 
 | 测试 | 结果 |
 | --- | --- |
-| 包测试，包括授权、工具、员工代理、审批投影与离线 RedisJobStore | 11 套，291 项通过 |
+| 包测试，包括授权、工具、员工代理、审批投影与离线 RedisJobStore | 11 套，383 项通过，含知识交付原 85 项、上轮 14 项和本轮 36 项 |
 | 控制器、回调、MCP 服务和完整初始化器 | 10 套，740 项通过 |
 
 测试覆盖引用交付约束、员工代理的限额和超时提示、断开后取消请求。合成验证无法说明真实答题质量、检索耗时或文档可访问性。控制器套件按参数强制退出，长运行服务资源回收仍需单独验证。
+
+## 集成验收仍需单列
+
+在 mt-lab02 由总控按授权调度。使用隔离身份和资料，自动和手动各开新对话，核对真实工具选择、各问点、对应来源、显示和刷新后的保存正文。用本人权限逐一打开原文和已确认图位，再用受限身份及失效版本验证拒绝。分别记录实际作答、摘引、缺证与故障，核对各条原文与限制，不能按链接数量判定。实机结果与离线用例分开，未获外发与费用授权时只运行离线步骤。
