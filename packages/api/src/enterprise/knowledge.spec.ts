@@ -68,6 +68,40 @@ function fixture(draft = main + ' [E01]', text = block, resume = false) {
 afterEach(() => jest.restoreAllMocks());
 
 describe('current authorized MCP invocation', () => {
+  const internal = 'http://internal.example:8123/api/v1/integrations/librechat/knowledge/mcp';
+  const settings = { url: 'https://mt.example/access', mcpServers: { mt_knowledge: 'reader' } };
+  test('binds only the configured knowledge endpoint and replaces it on reload', () => {
+    const access = createEnterpriseAccess();
+    const load = (url: string) =>
+      access.loadConfig({ enterpriseAccess: settings, mcpServers: { mt_knowledge: { url } } });
+    const check = (url: string) =>
+      access.run(
+        { id: 'user' },
+        () => {
+          access.prepareKnowledge([{ tools: [knowledgeTool] }], [], portal);
+          access.beginKnowledge(knowledgeTool, { ...identity, url });
+        },
+        'Bearer synthetic',
+      );
+    load(internal);
+    expect(() => check(internal)).not.toThrow();
+    expect(() => check(identity.url)).toThrow();
+    expect(() => check(internal.replace('internal.', 'other.'))).toThrow();
+    load(identity.url);
+    expect(() => check(internal)).toThrow();
+    expect(() => check(identity.url)).not.toThrow();
+    for (const url of [
+      internal + '?x',
+      internal + '#x',
+      internal + '/other',
+      internal.replace('http:', 'file:'),
+      internal.replace('//', '//user@'),
+    ]) {
+      load(url);
+      expect(() => check(url)).toThrow();
+      expect(() => check(identity.url)).toThrow();
+    }
+  });
   test.each([200, 303, 401, 403, 404, 503])(
     'requires fresh grants and a matching MT original (%i)',
     async (status) => {
@@ -83,9 +117,9 @@ describe('current authorized MCP invocation', () => {
         });
       });
       const access = createEnterpriseAccess(request);
-      access.configure({
-        url: 'https://mt.example/access',
-        mcpServers: { mt_knowledge: 'reader' },
+      access.loadConfig({
+        enterpriseAccess: settings,
+        mcpServers: { mt_knowledge: { url: internal } },
       });
       jest.spyOn(enterpriseAccess, 'beginKnowledge').mockImplementation(access.beginKnowledge);
       jest.spyOn(enterpriseAccess, 'assertTool').mockImplementation(access.assertTool);
@@ -105,7 +139,7 @@ describe('current authorized MCP invocation', () => {
           'openai',
         ),
       );
-      const tool = createMCPStructuredTool(invoke, fields, identity);
+      const tool = createMCPStructuredTool(invoke, fields, { ...identity, url: internal });
       const run = async () => {
         const parts = [{ type: 'text', text: main + ' [E01]' }];
         const turn = access.prepareKnowledge([agent], parts, portal)!;
@@ -194,6 +228,28 @@ describe('current authorized MCP invocation', () => {
 });
 
 describe('quotation, independent paragraph and conservative fallback', () => {
+  test('quotes overlapping context once in original order and retains conditions', async () => {
+    const a = '图书管理员应当登记借阅。';
+    const b = '图书管理员应当检查归还记录。';
+    const source = a + b + '仅在工作日办理。';
+    const f = fixture(b + ' [E01]\n' + a + ' [E01]', source);
+    f.accept();
+    const answer = await f.seal('图书管理员有哪些职责？');
+    expect(answer).toContain(source);
+    expect(answer.split(portal + path + ')')).toHaveLength(2);
+  });
+  test('offers ready-to-copy lines but verifies against the untouched source', async () => {
+    const line = '图书借阅应当先登记。';
+    const source = line + '逾期时不能续借。\n\n保留　凭据。';
+    const f = fixture(line + ' [E01]', source);
+    const result = JSON.parse(f.turn.begin(true)(payload([{ ...record, text: source }])));
+    expect(result.items[0].text).toBe(
+      line + ' [E01]\n逾期时不能续借。 [E01]\n\n保留　凭据。 [E01]',
+    );
+    const answer = await f.seal('图书借阅有哪些要求？');
+    expect(answer).toContain('逾期时不能续借。');
+    expect(answer).toContain(portal + path);
+  });
   test('preserves only a supported main answer alongside unknown supplements', async () => {
     const f = fixture(
       main + ' [E01]\n擅自改动上限。\n补充 [E09]\n[假链接](https://untrusted.example)',

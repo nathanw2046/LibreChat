@@ -120,6 +120,8 @@ export function locateExcerpt(anchor: string, evidence: string[]) {
   if (finish - begin > 1024) return;
   return {
     focus: block.slice(start, end),
+    begin,
+    finish,
     text: block.slice(begin, finish),
     before: block.slice(begin, start),
     after: block.slice(end, finish),

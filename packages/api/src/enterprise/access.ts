@@ -46,12 +46,25 @@ export class EnterpriseAccessError extends Error {
 }
 
 type Handler = (req: SkillRequest, res: Response, next: NextFunction) => void;
+type BaseConfig = { enterpriseAccess?: Settings; mcpServers?: Record<string, unknown> };
+
+// Pin the transport declared in the trusted base config, never a per-user tool override.
+function knowledgeEndpoint(server: unknown): string | undefined {
+  if (!server || typeof server !== 'object' || !('url' in server)) return;
+  const raw = server.url;
+  if (typeof raw !== 'string' || !URL.canParse(raw)) return;
+  const url = new URL(raw);
+  if (
+    (url.protocol === 'http:' || url.protocol === 'https:') &&
+    raw === url.origin + '/api/v1/integrations/librechat/knowledge/mcp'
+  )
+    return raw;
+}
+
 export interface EnterpriseAccess {
   employeeAppContext(): { origin: string; token: string } | null;
   configure(value?: Settings): void;
-  loadConfig<T extends { enterpriseAccess?: Settings }>(
-    config: T | null | undefined,
-  ): T | Record<string, never>;
+  loadConfig<T extends BaseConfig>(config: T | null | undefined): T | Record<string, never>;
   isManagedSkill(id: string | { toString(): string } | null | undefined): boolean;
   getManagedSkillIds(): ReadonlySet<string>;
   hasManagedSkills(): boolean;
@@ -99,15 +112,20 @@ export function createEnterpriseAccess(
 ): EnterpriseAccess {
   const storage = new AsyncLocalStorage<Scope>();
   let settings: Settings | undefined;
+  let knowledgeUrl: string | undefined;
 
   function configure(value?: Settings) {
     settings = value;
+    knowledgeUrl = undefined;
   }
-  function loadConfig<T extends { enterpriseAccess?: Settings }>(
+  function loadConfig<T extends BaseConfig>(
     config: T | null | undefined,
   ): T | Record<string, never> {
     // A failed config read must never switch an enabled gate off.
-    if (config != null) configure(config.enterpriseAccess);
+    if (config != null) {
+      configure(config.enterpriseAccess);
+      knowledgeUrl = knowledgeEndpoint(config.mcpServers?.mt_knowledge);
+    }
     return config ?? {};
   }
   function isManagedSkill(id: string | { toString(): string } | null | undefined): boolean {
@@ -377,7 +395,8 @@ export function createEnterpriseAccess(
       !!settings?.mcpServers?.mt_knowledge &&
         identity?.serverName === 'mt_knowledge' &&
         identity.serverToolName === 'knowledge_search' &&
-        identity.url === new URL('/api/v1/integrations/librechat/knowledge/mcp', settings.url).href,
+        !!knowledgeUrl &&
+        identity.url === knowledgeUrl,
     );
   }
 
