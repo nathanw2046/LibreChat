@@ -50,7 +50,8 @@ export function hasKnowledgeTool(agent: KnowledgeAgent): boolean {
 
 const unavailable = '本轮未能核实知识来源或访问权限，无法确认。请重新查询。';
 const unknown = '当前资料无法确认其余内容。';
-const marker = /\[E\d+|knowledge_search_mcp_mt_knowledge|knowledge\/citations|citation_url/i;
+const marker =
+  /\[E\d+|knowledge_search_mcp_mt_knowledge|knowledge\/citations|citation_url|图谱关联 · (?:已|未)人工审核|X-MT-Graph-(?:Proof|Verified)|"proof"\s*:\s*"[a-f0-9]{64}"/i;
 
 export function isKnowledgeHistory(message: {
   isCreatedByUser?: boolean;
@@ -63,23 +64,34 @@ export function isKnowledgeHistory(message: {
   );
 }
 
+// MT can supplement the ten ordinary results with at most two graph originals.
+// Parse the envelope first so invalid supplements can never become base items.
 const receipt = z.object({
-  count: z.number().int().min(0).max(10),
-  items: z
-    .array(
-      z.object({
-        title: z.string().trim().min(1).max(512),
-        chunk_ordinal: z.number().int().positive(),
-        text: z.string().min(1).max(8192),
-        citation_url: z.string().max(1024),
-        figures: z
-          .array(z.object({ image_url: z.string().max(2048) }))
-          .max(100)
-          .optional(),
-      }),
-    )
-    .max(10),
+  count: z.number().int().min(0).max(12),
+  items: z.array(z.unknown()).max(12),
 });
+const graph = z
+  .object({
+    review: z.enum(['approved', 'unreviewed']),
+    proof: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+const entry = z.object({
+  title: z.string().trim().min(1).max(512),
+  chunk_ordinal: z.number().int().positive(),
+  text: z.string().min(1).max(8192),
+  citation_url: z.string().max(1024),
+  figures: z
+    .array(z.object({ image_url: z.string().max(2048) }))
+    .max(100)
+    .optional(),
+  graph: graph.optional(),
+  graph_base: z.literal(true).optional(),
+});
+
+function graphLabel({ review }: z.infer<typeof graph>) {
+  return review === 'approved' ? '图谱关联 · 已人工审核' : '图谱关联 · 未人工审核';
+}
 
 interface Source {
   id: string;
@@ -88,6 +100,7 @@ interface Source {
   ordinal: number;
   path: string;
   figures: string[];
+  graph?: z.infer<typeof graph> & { base?: true };
 }
 
 interface Part {
@@ -136,9 +149,8 @@ function render(source: Source, origin: string, page: string): string {
   if (start < 0 || end < 0) throw new Error(unavailable);
   const navigation = page.slice(start + expected.length, end);
   if (!navigation.startsWith('<a href="' + path + '/source">')) throw new Error(unavailable);
-  const links = [
-    '[' + id + ' · ' + markdown(title) + ' · 第' + ordinal + '块](' + origin + path + ')',
-  ];
+  const label = source.graph ? ' · ' + graphLabel(source.graph) : '';
+  const links = [`[${id} · ${markdown(title)} · 第${ordinal}块${label}](${origin}${path})`];
   for (const suffix of source.figures) {
     if (!navigation.includes('<a href="' + path + suffix + '">')) continue;
     const [, number, figure] = suffix.match(/^\/pages\/(\d+)\?figure=(\d+)$/)!;
@@ -205,7 +217,11 @@ export class KnowledgeTurn {
   constructor(
     private readonly parts: Part[],
     private readonly origin: string,
-    private readonly readPage: (path: string, signal?: AbortSignal) => Promise<string>,
+    private readonly readPage: (
+      path: string,
+      signal?: AbortSignal,
+      proof?: string,
+    ) => Promise<string>,
     private readonly authorize: () => Promise<void>,
     private resumed = false,
   ) {}
@@ -222,9 +238,44 @@ export class KnowledgeTurn {
         if (typeof raw !== 'string' || raw.length > 1024 * 1024) throw new Error(unavailable);
         const { count, items } = receipt.parse(JSON.parse(raw));
         if (count !== items.length) throw new Error(unavailable);
-        const results = items.map((item) => this.register(item));
+        const sources = new Set<Source>();
+        const hasGraph = (item: unknown) =>
+          item !== null && typeof item === 'object' && ('graph' in item || 'graph_base' in item);
+        const supplements = items.filter(hasGraph).length;
+        let bases = count - supplements;
+        if (bases > 10) throw new Error(unavailable);
+        let appended = false;
+        for (const item of items) {
+          if (!hasGraph(item)) {
+            sources.add(this.register(entry.parse(item)));
+            continue;
+          }
+          if (supplements > 2) continue;
+          try {
+            const parsed = entry.parse(item);
+            if (!parsed.graph) continue;
+            if (parsed.graph_base) {
+              if (appended || bases >= 10) continue;
+              bases++;
+            } else {
+              appended = true;
+            }
+            sources.add(this.register(parsed));
+          } catch {
+            // Optional evidence cannot poison an otherwise valid base receipt.
+          }
+        }
+        if (count && !sources.size) throw new Error(unavailable);
+        const results = Array.from(sources, ({ id, text, graph }) => ({
+          id,
+          text: markSentences(text, id),
+          ...(graph && { relation: graphLabel(graph) }),
+        }));
+        const notice = results.some((item) => item.relation)
+          ? '图谱审核仅针对检索关系。未审只可摘引原文。相同依据优先基础来源，只复制一次原文和编号，不复制标识，不推断关系。证据齐备即停止检索。'
+          : knowledgeGuide;
         this.pending--;
-        return JSON.stringify({ items: results, notice: knowledgeGuide });
+        return JSON.stringify({ items: results, notice });
       } catch {
         // Do not propagate parser diagnostics containing original material.
         throw new Error(unavailable);
@@ -232,8 +283,9 @@ export class KnowledgeTurn {
     };
   }
 
-  private register(item: z.infer<typeof receipt>['items'][number]) {
+  private register(item: z.infer<typeof entry>): Source {
     const { title, text, chunk_ordinal: ordinal, citation_url: url } = item;
+    const graph = item.graph && { ...item.graph, base: item.graph_base };
     const parsed = new URL(url);
     const path = parsed.pathname;
     const match = path.match(
@@ -247,6 +299,7 @@ export class KnowledgeTurn {
       url !== this.origin + path ||
       /[\p{C}\r\n]/u.test(title) ||
       address.test(title.replace(documentSuffix, '')) ||
+      (graph && (text.includes(graph.proof) || title.includes(graph.proof))) ||
       marker.test(title) ||
       marker.test(text) ||
       /[?&]sig=/i.test(text)
@@ -262,20 +315,25 @@ export class KnowledgeTurn {
       if (!found) throw new Error(unavailable);
       return found[1];
     });
-    let source = this.sources.get(path);
-    if (
-      source &&
-      (title !== source.title || text !== source.text || figures.join() !== source.figures.join())
-    )
-      throw new Error(unavailable);
-    if (!source) {
-      if (this.sources.size >= 99) throw new Error(unavailable);
-      const id = 'E' + String(this.sources.size + 1).padStart(2, '0');
-      source = { id, title, text, ordinal, path, figures };
-      this.sources.set(path, source);
-      this.ids.set(id, source);
+    const previous = this.sources.get(path);
+    if (previous) {
+      if (title !== previous.title || text !== previous.text) throw new Error(unavailable);
+      if (previous.graph) {
+        // Never carry a fallback flag or proof across graph receipts. An independent
+        // ordinary hit wins permanently, with its own navigation and the original id.
+        previous.graph = graph;
+        previous.figures = figures;
+      } else if (!graph && figures.join() !== previous.figures.join()) {
+        throw new Error(unavailable);
+      }
+      return previous;
     }
-    return { id: source.id, text: markSentences(text, source.id) };
+    if (this.sources.size >= 99) throw new Error(unavailable);
+    const id = 'E' + String(this.sources.size + 1).padStart(2, '0');
+    const source = { id, title, text, ordinal, path, figures, graph };
+    this.sources.set(path, source);
+    this.ids.set(id, source);
+    return source;
   }
 
   // Snapshot only a server-observed, knowledge-free segment. A missing proof on
@@ -354,6 +412,21 @@ export class KnowledgeTurn {
     if (!this.used) return unavailable;
     if (!this.ids.size) return '本轮检索未命中可用资料，无法确认。';
     if (!draft || draft.length > 32768 || !question) return unavailable;
+    return this.compose(draft, question, signal);
+  }
+
+  private async compose(
+    draft: string,
+    question: string,
+    signal?: AbortSignal,
+    verified?: Map<Source, string>,
+  ): Promise<string> {
+    const evidence = verified
+      ? new Map(Array.from(this.ids).filter(([, source]) => !source.graph))
+      : this.ids;
+    if (verified) {
+      for (const source of verified.keys()) evidence.set(source.id, source);
+    }
     const query = businessQuestion(question);
     const points = questions(query);
     const objects = comparison(query);
@@ -475,6 +548,7 @@ export class KnowledgeTurn {
         }
       }
       if (!kind) return false;
+      if (bound.some((source) => source.graph?.review === 'unreviewed')) kind = 'excerpt';
       if (!multi && kind === 'excerpt')
         body = '原文摘引（无法确认完整结论，请核对原文中的适用条件、例外和时效）\n\n' + body;
       for (const source of bound) selected.add(source);
@@ -496,7 +570,7 @@ export class KnowledgeTurn {
           .replace(/^[-*] +/, '');
         offset = match.index + match[0].length;
         const ids = new Set(match[0].match(/E\d{2}/g));
-        const bound = Array.from(ids, (id) => this.ids.get(id)).filter((s): s is Source => !!s);
+        const bound = Array.from(ids, (id) => evidence.get(id)).filter((s): s is Source => !!s);
         if (
           /^[ \t]*(?:\(|https?:\/\/|\/api\/)/i.test(raw.slice(offset)) ||
           !bound.length ||
@@ -551,13 +625,46 @@ export class KnowledgeTurn {
       });
       if (!table || !keep(claim, [source], true)) partial = true;
     }
-    if (!lines.size) return '当前资料无法核实所问内容。';
-    const links = new Map<Source, string>();
-    await Promise.all(
-      Array.from(selected, async (source) => {
-        links.set(source, render(source, this.origin, await this.readPage(source.path, signal)));
-      }),
-    );
+    if (!lines.size) return verified ? unavailable : '当前资料无法核实所问内容。';
+    const links = verified ?? new Map<Source, string>();
+    if (!verified) {
+      await Promise.all(
+        Array.from(selected, async (source) => {
+          try {
+            const page = await this.readPage(source.path, signal, source.graph?.proof);
+            links.set(source, render(source, this.origin, page));
+          } catch (error) {
+            if (!source.graph || signal?.aborted) throw error;
+          }
+        }),
+      );
+      if (signal?.aborted) return unavailable;
+      if (links.size !== selected.size) {
+        // Discard the entire graph selection. A dual hit needs a new ordinary GET,
+        // even if the graph response supplied an otherwise matching page.
+        const base = new Map<Source, string>();
+        await Promise.all(
+          Array.from(selected, async (source) => {
+            if (!source.graph) {
+              base.set(source, links.get(source)!);
+              return;
+            }
+            if (!source.graph.base) return;
+            const plain = { ...source, graph: undefined };
+            try {
+              const page = await this.readPage(plain.path, signal);
+              base.set(plain, render(plain, this.origin, page));
+            } catch {
+              // Only independently revalidated originals can be selected below.
+            }
+          }),
+        );
+        return this.compose(draft, question, signal, base);
+      }
+    }
+    if (signal?.aborted || Array.from(selected).some((source) => !links.has(source)))
+      return unavailable;
+    const context = Array.from(evidence.values()).filter((s) => !s.graph || selected.has(s));
     const rows: Row[] = [];
     for (const { body, bound, points: indices, claim, span } of lines.values()) {
       const link = ' ' + bound.map((source) => links.get(source)).join(' ');
@@ -567,7 +674,7 @@ export class KnowledgeTurn {
         picks.length === indices.size &&
         new Set(picks.map((p) => p.index)).size === picks.length &&
         picks.every(({ subject }) =>
-          Array.from(this.ids.values()).every(
+          context.every(
             (source) => mentions(source.text, subject) === (source === bound[0] ? 1 : 0),
           ),
         )
@@ -617,11 +724,11 @@ export class KnowledgeTurn {
       ? groupAnswers(
           points,
           rows,
-          Array.from(this.ids.values(), (s) => s.text),
+          context.map((s) => s.text),
           partial,
         )
       : rows.map((row) => row.body);
-    if (multi && rows.some((row) => !row.claim && /图/.test(row.body))) {
+    if (multi && rows.some((row) => !row.claim && /图(?!谱关联)/.test(row.body))) {
       output.push('图号和图位仅供查阅，图中内容尚未核实。');
     }
     if (partial) output.push(unknown);

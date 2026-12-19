@@ -340,7 +340,7 @@ export function createEnterpriseAccess(
     const turn: KnowledgeTurn = new KnowledgeTurn(
       parts,
       origin,
-      async (path, signal) => {
+      async (path, signal, proof) => {
         if (
           !scope ||
           scope !== storage.getStore() ||
@@ -352,20 +352,28 @@ export function createEnterpriseAccess(
           throw new EnterpriseAccessError();
         const timeout = AbortSignal.timeout(config.timeoutMs ?? 3000);
         const token = await currentToken(scope);
+        const deadline = executionSignal(signal ? AbortSignal.any([signal, timeout]) : timeout);
         const response = await request(new URL(path, config.url).href, {
-          headers: { Authorization: 'Bearer ' + token, Accept: 'text/html' },
+          headers: {
+            Authorization: 'Bearer ' + token,
+            Accept: 'text/html',
+            ...(proof && { 'X-MT-Graph-Proof': proof }),
+          },
           redirect: 'error',
-          signal: executionSignal(signal ? AbortSignal.any([signal, timeout]) : timeout),
+          signal: deadline,
         });
         if (
           response.status !== 200 ||
           response.redirected ||
+          (proof && response.headers.get('X-MT-Graph-Verified') !== proof) ||
           !/^text\/html(?:;|$)/i.test(response.headers.get('content-type') ?? '')
         ) {
           await response.body?.cancel().catch(() => undefined);
           throw new EnterpriseAccessError();
         }
-        return response.text();
+        const page = await response.text();
+        deadline?.throwIfAborted();
+        return page;
       },
       async () => {
         await assertMetacticCommercial();

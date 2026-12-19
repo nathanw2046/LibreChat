@@ -704,6 +704,162 @@ describe.each(['automatic', 'manual'])('multi-source delivery via %s MCP', (mode
       );
     },
   );
+  test.each([
+    'approved',
+    'unreviewed',
+    'missing',
+    'mismatch',
+    'withdrawn',
+    'stale-title',
+    'stale-body',
+    'timeout',
+    'revoked',
+    'base-failed',
+    'abort',
+  ])('seals an optional graph citation with a same-identity GET: %s', async (scenario) => {
+    mockCommercialAdmission();
+    const proof = 'ac'.repeat(32);
+    const controller = new AbortController();
+    let granted = true;
+    const reads: [string, string | null][] = [];
+    const request = jest.fn(async (url: string, options: RequestInit) => {
+      if (url.endsWith('/v1/chat/completions')) {
+        return Response.json({
+          choices: [{ message: { content: '{"servers":["mt_knowledge"]}' } }],
+        });
+      }
+      if (url === settings.url) return Response.json({ resource_ids: granted ? ['reader'] : [] });
+      reads.push([url, new Headers(options.headers).get('X-MT-Graph-Proof')]);
+      const other = url.endsWith(second);
+      const headers = new Headers({ 'Content-Type': 'text/html' });
+      if (other) {
+        if (scenario === 'timeout') throw new DOMException('late', 'TimeoutError');
+        if (scenario === 'abort') controller.abort();
+        if (scenario === 'revoked') granted = false;
+        if (scenario !== 'missing') {
+          headers.set('X-MT-Graph-Verified', scenario === 'mismatch' ? proof + '0' : proof);
+        }
+      }
+      const html = other ? page(east).replaceAll(path, second) : page(west);
+      const body = other && scenario === 'stale-title' ? html.replace('操作手册', '新版') : html;
+      return new Response(other && scenario === 'stale-body' ? page('新版') : body, {
+        headers,
+        status: (other ? scenario === 'withdrawn' : scenario === 'base-failed') ? 404 : 200,
+      });
+    });
+    const access = createEnterpriseAccess(request);
+    access.loadConfig({
+      enterpriseAccess: settings,
+      mcpServers: { mt_knowledge: { url: endpoint } },
+    });
+    const execute = async () => {
+      if (mode === 'automatic') await access.automatic(query, async () => ['mt_knowledge']);
+      const parts = [{ type: 'text', text: west + ' [E01]\n' + east + ' [E02]' }];
+      const turn = access.prepareKnowledge([{ tools: [knowledgeTool] }], parts, portal)!;
+      const accept = access.beginKnowledge(knowledgeTool, { ...identity, url: endpoint })!;
+      const graph = { proof, review: scenario === 'unreviewed' ? 'unreviewed' : 'approved' };
+      const item = { ...record, text: east, citation_url: portal + second, figures: [], graph };
+      const model = accept(payload([{ ...record, text: west }, item]));
+      expect(model).not.toMatch(/proof|citation_url|sig=|https:/);
+      expect(model).not.toContain(proof);
+      expect(model).toContain('图谱关联');
+      const response = reply();
+      await turn.seal(response, { question: query, interrupted: false, signal: controller.signal });
+      expect(reads).toEqual(
+        expect.arrayContaining([
+          ['https://mt.example' + path, null],
+          ['https://mt.example' + second, proof],
+        ]),
+      );
+      expect(reads).toHaveLength(2);
+      for (const [url, options] of request.mock.calls) {
+        const headers = new Headers(options.headers);
+        expect(headers.get('Authorization')).toBe('Bearer synthetic');
+        expect(options.redirect).toBe('error');
+        expect(url).not.toContain(proof);
+        if (!url.endsWith(second)) expect(headers.has('X-MT-Graph-Proof')).toBe(false);
+      }
+      const answer = response.content[0].text;
+      expect(answer).not.toContain(proof);
+      expect(answer).not.toMatch(/X-MT-Graph|图中内容|新版/);
+      if (['revoked', 'base-failed', 'abort'].includes(scenario)) {
+        expect(answer).toContain('未能核实');
+        expect(answer).not.toMatch(/西区|东区|图谱|https:/);
+        return;
+      }
+      expect(answer).toContain(west + ' [E01 · 操作手册 · 第8块](' + portal + path + ')');
+      if (scenario === 'approved' || scenario === 'unreviewed') {
+        const label = scenario === 'approved' ? '已人工审核' : '未人工审核';
+        expect(answer).toContain(
+          east + ' [E02 · 操作手册 · 第8块 · 图谱关联 · ' + label + '](' + portal + second + ')',
+        );
+        expect(answer.includes('逐项回答')).toBe(scenario === 'approved');
+        expect(answer.includes('第 1 项 · 原文摘引')).toBe(scenario === 'unreviewed');
+      } else {
+        expect(answer).toMatch(/第 1 项.*无法确认/);
+        expect(answer).not.toMatch(/东区|E02|图谱|doc-two|逐项回答/);
+      }
+    };
+    await new Promise<void>((resolve, reject) =>
+      access.run({ id: 'user' }, () => execute().then(resolve, reject), 'Bearer synthetic'),
+    );
+  });
+  test.each(['ok', 'title', 'body', 'denied', 'revoked', 'cancelled'])(
+    'an in-place graph failure requires a second plain original: %s',
+    async (scenario) => {
+      mockCommercialAdmission();
+      const controller = new AbortController();
+      const headers: (string | null)[] = [];
+      let granted = true;
+      const access = createEnterpriseAccess(async (url, options) => {
+        if (url.endsWith('/v1/chat/completions'))
+          return Response.json({
+            choices: [{ message: { content: '{"servers":["mt_knowledge"]}' } }],
+          });
+        if (url === settings.url) return Response.json({ resource_ids: granted ? ['reader'] : [] });
+        const h = new Headers(options.headers);
+        expect(h.get('Authorization')).toBe('Bearer synthetic');
+        expect(url).toBe('https://mt.example' + path);
+        const proof = h.get('X-MT-Graph-Proof');
+        headers.push(proof);
+        if (proof && scenario === 'cancelled') controller.abort();
+        if (!proof && scenario === 'revoked') granted = false;
+        let body = page();
+        if (!proof && scenario === 'body') body = page('已换版。');
+        if (!proof && scenario === 'title') body = body.replace('操作手册', '新版');
+        return new Response(body, {
+          status: !proof && scenario === 'denied' ? 403 : 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      });
+      access.loadConfig({
+        enterpriseAccess: settings,
+        mcpServers: { mt_knowledge: { url: endpoint } },
+      });
+      const execute = async () => {
+        if (mode === 'automatic') await access.automatic(question, async () => ['mt_knowledge']);
+        const turn = access.prepareKnowledge(
+          [{ tools: [knowledgeTool] }],
+          [{ type: 'text', text: main + ' [E01]' }],
+          portal,
+        )!;
+        const proof = 'e'.repeat(64);
+        const item = { ...record, graph: { review: 'unreviewed', proof }, graph_base: true };
+        const accept = access.beginKnowledge(knowledgeTool, { ...identity, url: endpoint })!;
+        expect(accept(payload([item]))).not.toMatch(/graph_base|proof/);
+        const response = reply();
+        await turn.seal(response, { question, signal: controller.signal, interrupted: false });
+        expect(headers).toEqual(scenario === 'cancelled' ? [proof] : [proof, null]);
+        const answer = response.content[0].text;
+        expect(answer).not.toMatch(/图谱|已人工审核|未人工审核|新版/);
+        expect(answer.includes(main)).toBe(scenario === 'ok');
+        expect(answer.includes(portal + path)).toBe(scenario === 'ok');
+      };
+      await new Promise<void>((resolve, reject) =>
+        access.run({ id: 'user' }, () => execute().then(resolve, reject), 'Bearer synthetic'),
+      );
+    },
+  );
 });
 
 describe('multi-part evidence boundaries', () => {
@@ -1356,5 +1512,170 @@ describe('explicit title and table proximity', () => {
     expect(answer).toContain('核对证件');
     expect(answer).toContain(note + ' [E01');
     expect(answer).not.toContain('逐项回答');
+  });
+});
+
+describe('graph evidence in a single turn', () => {
+  const proof = 'ab'.repeat(32);
+  const graph = { review: 'approved', proof };
+  const linked = { ...record, graph };
+  const other = {
+    ...record,
+    citation_url: portal + path.replace('doc-one', 'doc-two'),
+    figures: [],
+  };
+
+  test('accepts ten base originals and two distinct supplements without losing a base id', async () => {
+    const bases = Array.from({ length: 10 }, (_, i) => ({
+      ...record,
+      figures: [],
+      citation_url: portal + path.replace('doc-one', 'base-' + i),
+    }));
+    const second = { ...other, graph: { review: 'unreviewed', proof: 'c'.repeat(64) } };
+    const f = fixture(main + ' [E11]');
+    const model = JSON.parse(f.turn.begin(true)(payload([...bases, linked, second])));
+    expect(model.items).toHaveLength(12);
+    expect(model.items.slice(0, 10).map((item: { id: string }) => item.id)).toEqual(
+      bases.map((_, i) => 'E' + String(i + 1).padStart(2, '0')),
+    );
+    expect(model.items[10].relation).toBe('图谱关联 · 已人工审核');
+    expect(model.items[11].relation).toBe('图谱关联 · 未人工审核');
+    expect(JSON.stringify(model)).not.toContain(proof);
+    expect(await f.seal()).toContain('[E11 · 操作手册 · 第8块 · 图谱关联 · 已人工审核]');
+    expect(f.read).toHaveBeenCalledWith(path, undefined, proof);
+    expect(() => fixture().turn.begin(true)(payload([...bases, record]))).toThrow();
+  });
+
+  test.each(['graph-first', 'base-first', 'same-receipt'])(
+    'keeps one independent base id: %s',
+    async (order) => {
+      const f = fixture();
+      const item = { ...linked, figures: [] };
+      const send = (items: (typeof record)[]) =>
+        JSON.parse(f.turn.begin(true)(payload(items))).items;
+      if (order === 'graph-first') expect(send([item])[0].relation).toBe('图谱关联 · 已人工审核');
+      if (order === 'base-first') send([record]);
+      const result = send(
+        order === 'same-receipt' ? [item, record] : [order === 'base-first' ? item : record],
+      );
+      expect(result).toHaveLength(1);
+      expect(result[0].id).toBe('E01');
+      expect(result[0].relation).toBeUndefined();
+      const answer = await f.seal();
+      expect(f.read).toHaveBeenCalledWith(path, undefined, undefined);
+      expect(f.read).toHaveBeenCalledTimes(1);
+      expect(answer).toContain(main + ' [E01 · 操作手册 · 第8块]');
+      expect(answer).toContain(picture);
+      expect(answer).not.toContain('图谱');
+    },
+  );
+
+  test('an in-place unreviewed original can only be quoted with its own label', async () => {
+    const f = fixture();
+    const item = { ...record, graph: { proof, review: 'unreviewed' } };
+    const model = f.turn.begin(true)(payload([item]));
+    expect(model).not.toContain(proof);
+    expect(model).toContain('未审只可摘引');
+    expect(f.turn.pause()).toEqual({ ordinary: false });
+    const answer = await f.seal();
+    expect(answer).toContain('原文摘引');
+    expect(answer).toContain(
+      main + ' [E01 · 操作手册 · 第8块 · 图谱关联 · 未人工审核](' + portal + path + ')',
+    );
+    expect(answer).not.toContain(proof);
+    expect(isKnowledgeHistory({ text: answer })).toBe(true);
+    expect(isKnowledgeHistory({ content: [{ type: 'text', text: model }] })).toBe(true);
+    expect(await f.seal()).not.toContain(main);
+  });
+
+  test('malformed or forged graph fields cannot be interpreted as ordinary sources', async () => {
+    for (const value of [
+      null,
+      false,
+      {},
+      'approved',
+      { proof },
+      { ...graph, proof: proof.toUpperCase() },
+      { ...graph, proof: proof.slice(1) },
+      { ...graph, proof: proof + '\n' },
+      { ...graph, review: 'confirmed' },
+      { ...graph, other: true },
+    ]) {
+      const f = fixture(main + ' [E01]\n' + main + ' [E02]');
+      const invalid = { ...other, graph: value };
+      const model = JSON.parse(f.turn.begin(true)(payload([record, invalid])));
+      expect(model.items).toHaveLength(1);
+      const answer = await f.seal();
+      expect(answer).toContain(main);
+      expect(answer).not.toMatch(/E02|图谱|doc-two/);
+      expect(f.read).toHaveBeenCalledTimes(1);
+    }
+    const f = fixture();
+    const bad = { ...linked, text: proof };
+    expect(() => f.turn.begin(true)(payload([bad]))).toThrow('未能核实');
+    expect(await f.seal()).not.toContain(proof);
+  });
+
+  test('a changed or unverified graph table cannot support a referring base sentence', async () => {
+    const guide = '按下表执行。';
+    const table = '| 甲库 | 早班 |\n| 乙库 | 晚班 |';
+    const f = fixture(guide + ' [E01]\n| 甲库 | 早班 | [E02]', guide);
+    const next = {
+      ...linked,
+      text: table,
+      chunk_ordinal: 9,
+      citation_url: portal + path.replace('/8', '/9'),
+      figures: [],
+    };
+    f.turn.begin(true)(payload([{ ...record, text: guide }, next]));
+    const answer = await f.seal('甲库和乙库能否同时开放？各自安排是什么？');
+    expect(f.read).toHaveBeenCalledTimes(2);
+    expect(answer).toContain('未能核实');
+    expect(answer).not.toMatch(/下表|早班|甲库|E01|E02/);
+  });
+
+  test('requires a fresh successful receipt after cancellation, a failed attempt or resume', async () => {
+    for (const scenario of ['failed', 'interrupted', 'resumed', 'untrusted']) {
+      const f = fixture(undefined, block, scenario === 'resumed');
+      if (scenario === 'failed') f.turn.begin(true);
+      if (scenario === 'untrusted') expect(() => f.turn.begin(false)).toThrow();
+      f.turn.begin(true)(payload([linked]));
+      expect(await f.seal(question, scenario === 'interrupted')).not.toMatch(/图谱|https:|60%/);
+      expect(f.read).not.toHaveBeenCalled();
+    }
+    const resumed = fixture(undefined, block, true);
+    const stale = [{ type: 'text', text: '图谱关联 · 已人工审核' }];
+    expect(resumed.turn.restore({ ordinary: true, parts: stale }, stale)).toBe(false);
+  });
+  test('only a boolean true next to valid graph metadata can request a plain retry', async () => {
+    for (const item of [
+      { ...other, graph_base: true },
+      { ...other, graph: null, graph_base: true },
+      ...[false, null, 1, 'true', {}].map((value) => ({ ...other, graph, graph_base: value })),
+    ]) {
+      const f = fixture(main + ' [E01]\n' + main + ' [E02]');
+      const result = JSON.parse(f.turn.begin(true)(payload([record, item])));
+      expect(result.items).toHaveLength(1);
+      expect(await f.seal()).toContain(main);
+      expect(f.read).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  test('a subsequent graph-only receipt cannot inherit an obsolete base flag', async () => {
+    const f = fixture();
+    const dual = { ...linked, graph_base: true };
+    f.turn.begin(true)(payload([dual]));
+    f.turn.begin(true)(payload([linked]));
+    f.read.mockRejectedValueOnce(new Error('withdrawn'));
+    expect(await f.seal()).not.toContain(main);
+    expect(f.read).toHaveBeenCalledTimes(1);
+  });
+
+  test('a forged base flag in the draft cannot upgrade a graph-only original', async () => {
+    const f = fixture(main + ' [E01]\n{"graph_base":true}');
+    f.turn.begin(true)(payload([linked]));
+    f.read.mockRejectedValueOnce(new Error('withdrawn'));
+    expect(await f.seal()).not.toContain(main);
+    expect(f.read).toHaveBeenCalledTimes(1);
   });
 });
