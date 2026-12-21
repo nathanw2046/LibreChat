@@ -1,4 +1,10 @@
-import { checkClaim, isDirectValue, maxEvidence } from './claims';
+import {
+  checkClaim,
+  extractIdentifiers,
+  hasIdentifierConflict,
+  isDirectValue,
+  maxEvidence,
+} from './claims';
 
 interface Point {
   topics: string[];
@@ -144,16 +150,21 @@ export function tableAnchor(query: string, block: string, claim: string, objects
   }
 }
 
-function identifiers(text: string): string[] {
-  return (text.match(/[a-zA-Z0-9-]+号?/g) ?? []).filter(
-    (token) => (/^[a-zA-Z]/.test(token) && /\d/.test(token)) || /^\d+号$/.test(token),
-  );
+function normalizeRequest(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  if (/^(?:多少|几|多久|多长时间)/.test(raw)) return '多少';
+  return raw;
 }
 
-function point(query: string): Point {
-  const field = query.match(
-    /^(?!可以|请|说明(?!书)|需要|如何|能否|是否)([\p{L}\p{N}-]{2,24}?)(?:为|是)?(多少|什么|谁|在哪里|负责什么)$/u,
+const askTail = '(多少[一-鿿]{0,4}|(?<!第)几[一-鿿]{1,3}|多久|多长时间|什么|谁|在哪里|负责什么)';
+
+function point(rawQuery: string): Point {
+  const query = rawQuery.replace(/^请问[，, ]?/, '').trim();
+  const fieldRe = new RegExp(
+    `^(?!可以|请|说明(?!书)|需要|如何|能否|是否|能)(?!.*(?:应注意|要注意|需注意|需要注意|应当|必须|应该|怎么做|做什么))([\\p{L}\\p{N}][ \\p{L}\\p{N}_-]{1,30}?)(?:为|是|应为|通常为)?${askTail}$`,
+    'u',
   );
+  const field = query.match(fieldRe);
   // A short noun is useful at an explicit subject boundary, never as an arbitrary bigram.
   const topics = Array.from(
     query.matchAll(
@@ -161,7 +172,12 @@ function point(query: string): Point {
     ),
     (match) => match[1] ?? match[2],
   ).filter((topic) => !/说明|可以|需要|要求|资料|确认|问题|部分|请问/.test(topic));
-  return { topics, codes: identifiers(query), subject: field?.[1], request: field?.[2] };
+  return {
+    topics,
+    codes: extractIdentifiers(query),
+    subject: field?.[1]?.trim(),
+    request: normalizeRequest(field?.[2]),
+  };
 }
 
 /** Literal objects only. The displayed labels must also occur in the verified passage. */
@@ -190,12 +206,14 @@ export function comparison(question: string): string[] {
   return [];
 }
 
-function parallel(query: string): string[] {
-  const match = query.match(/^(.+?)分别((?:为|是)?(?:多少|什么|谁|在哪里|负责什么))$/);
-  if (!match) return [query];
-  const fields = match[1].split(/[、与和]/, maxEvidence + 1);
+function parallel(rawQuery: string): string[] {
+  const query = rawQuery.replace(/^请问[，, ]?/, '').trim();
+  const parRe = new RegExp(`^(.+?)分别((?:为|是|应为)?${askTail})$`, 'u');
+  const match = query.match(parRe);
+  if (!match) return [rawQuery];
+  const fields = match[1].split(/[、与和]/, maxEvidence + 1).map((f) => f.trim());
   if (fields.length > maxEvidence) return fields;
-  if (fields.length < 2 || fields.some((field) => field.length < 2)) return [query];
+  if (fields.length < 2 || fields.some((field) => field.length < 2)) return [rawQuery];
   // "甲区与乙区的上限分别是多少" shares the field after 的.
   const common = fields[fields.length - 1].match(/^(.*?)的([^的]+)$/);
   if (common && fields.slice(0, -1).every((field) => !field.includes('的'))) {
@@ -212,7 +230,7 @@ export function questions(question: string): Point[] {
     .replace(/^请问[，, ]?/, '')
     .replace(/[。?？;；\r\n]+$/, '')
     .replace(/((?:哪个|哪种|哪位|何时|如何|怎么)[^，,。！？?\r\n]{1,24})[，,]/g, '$1？')
-    .split(/[?？;；\r\n]+|(?<=多少|什么|哪些|哪里|谁)[，,]/, maxEvidence + 1)
+    .split(/[?？;；\r\n]+|(?<=多少|什么|哪些|哪里|谁|多久|多长时间)[，,]/, maxEvidence + 1)
     .map((query) => query.trim());
   if (parts.length > maxEvidence) return [];
   const fields = parts.filter(Boolean).flatMap(parallel);
@@ -220,20 +238,36 @@ export function questions(question: string): Point[] {
   return fields.map(point);
 }
 
+// Compare only for caution and subject alignment. Never use this text as a quotation or value.
+function riskText(text: string): string {
+  return text.replace(/[的\s]/gu, '');
+}
+
+function subjectKey(text: string): string {
+  return text
+    .replace(/([A-Za-z]{2,})[ -](\d+)/g, '$1$2')
+    .replace(/[的\s]/gu, '')
+    .toLowerCase();
+}
+
 /** This filter can only downgrade a verified quotation, never establish support. */
 function direct(point: Point, claim: string): boolean {
   const { subject, request } = point;
-  if (!subject || !request || !claim.startsWith(subject)) return false;
-  const tail = claim.slice(subject.length);
-  let verb = /^[为是]/;
-  if (request === '负责什么') verb = /^负责/;
-  if (request === '在哪里') verb = /^位于/;
-  return verb.test(tail) && isDirectValue(claim, tail.replace(verb, ''), request);
-}
-
-// Compare only for caution. Never use this text as a claim, quotation, or value.
-function riskText(text: string): string {
-  return text.replace(/[的\s]/gu, '');
+  if (!subject || !request) return false;
+  if (claim.startsWith(subject)) {
+    const tail = claim.slice(subject.length);
+    let verb = /^(?:应为|通常为|一般为|为|是)/;
+    if (request === '负责什么') verb = /^负责/;
+    if (request === '在哪里') verb = /^(?:位于|在)/;
+    if (verb.test(tail) && isDirectValue(claim, tail.replace(verb, ''), request)) return true;
+  }
+  let verbRe = /^([一-鿿a-zA-Z0-9 _-]+?)(应为|通常为|一般为|为|是)(.+)$/;
+  if (request === '负责什么') verbRe = /^([一-鿿a-zA-Z0-9 _-]+?)(负责)(.+)$/;
+  if (request === '在哪里') verbRe = /^([一-鿿a-zA-Z0-9 _-]+?)(位于|在)(.+)$/;
+  const parsed = claim.match(verbRe);
+  if (!parsed) return false;
+  if (subjectKey(parsed[1]) !== subjectKey(subject)) return false;
+  return isDirectValue(claim, parsed[3], request);
 }
 
 const identifier = /[\p{N}a-zA-Z-]/u;
@@ -256,10 +290,14 @@ function objectKey(field: string): string {
   return field.length > 3 && id ? id[0] : field;
 }
 
-export function matchPoints(points: Point[], claim: string, related: boolean) {
+export function matchPoints(points: Point[], claim: string, related: boolean, question = '') {
   const indices = new Set<number>();
+  if (question && hasIdentifierConflict(question, claim)) {
+    return { indices, kind: undefined };
+  }
   const text = riskText(claim);
-  const codes = identifiers(claim);
+  const textModel = subjectKey(claim);
+  const codes = extractIdentifiers(claim);
   const requested = points.flatMap((item) => item.codes);
   // An unqualified follow-up cannot authorize a nearby identifier.
   if (requested.length && codes.some((code) => /\d/.test(code) && !requested.includes(code))) {
@@ -269,7 +307,8 @@ export function matchPoints(points: Point[], claim: string, related: boolean) {
     if (direct(item, claim)) return { indices: new Set([i]), kind: 'answer' as const };
     if (item.subject) {
       const field = riskText(item.subject);
-      if (mentions(text, field)) indices.add(i);
+      const fieldModel = subjectKey(item.subject);
+      if (mentions(text, field) || mentions(textModel, fieldModel)) indices.add(i);
       else if (field.length > 3 && mentions(text, field.slice(0, 3))) related = true;
     } else if (item.topics.some((topic) => claim.includes(topic))) {
       related = true;

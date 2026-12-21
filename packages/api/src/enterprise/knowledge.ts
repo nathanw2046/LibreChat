@@ -1,6 +1,18 @@
 import { z } from 'zod';
 import type { Row } from './questions';
 import {
+  checkClaim,
+  containsIdentifier,
+  excerptLayout,
+  hasIdentifierConflict,
+  isDirectAnswerable,
+  isQuantityQuery,
+  locateExcerpt,
+  maxEvidence,
+  normalizeDraftClaim,
+  queryIdentifiers,
+} from './claims';
+import {
   questions,
   matchPoints,
   groupAnswers,
@@ -12,7 +24,6 @@ import {
   documentSuffix,
   tableAnchor,
 } from './questions';
-import { checkClaim, locateExcerpt, maxEvidence, excerptLayout } from './claims';
 
 export const knowledgeTool = 'knowledge_search_mcp_mt_knowledge';
 export const knowledgeGuide =
@@ -165,6 +176,7 @@ function relevance(
   claim: string,
   open = false,
 ): 'answer' | 'excerpt' | undefined {
+  if (hasIdentifierConflict(question, claim)) return undefined;
   // Delivery verbs do not identify a subject. Keep word boundaries when removing them.
   const topic = open
     ? question.replace(/(?:请)?说明(?!书)|可以|请问|分别|有哪些|需要|哪些|什么|如何/g, ' ')
@@ -173,7 +185,9 @@ function relevance(
     .trim()
     .replace(/^请问[，, ]?/, '')
     .replace(/[?？。]$/, '');
-  const subject = claim.match(/^([一-鿿]{2,24}?)(?:为|是|负责|应当|必须|可以|须|应)/)?.[1];
+  const subject = claim
+    .match(/^([一-鿿a-zA-Z0-9][一-鿿a-zA-Z0-9 _-]{1,28}?)(?:为|是|负责|应当|必须|可以|须|应)/)?.[1]
+    ?.trim();
   if (
     subject &&
     query.startsWith(subject) &&
@@ -438,10 +452,23 @@ export class KnowledgeTurn {
     type Pick = { index: number; text: string; start: number; subject: string };
     type Span = { begin: number; finish: number; picks: Pick[] };
     const lines = new Map<string, Row & { bound: Source[]; span?: Span }>();
+    const { targets: requestedIds } = queryIdentifiers(query);
     let partial = false;
     const introductions = new Map<Source, string>();
-    const keep = (claim: string, bound: Source[], tableSelected = false) => {
+    const keep = (rawClaim: string, bound: Source[], tableSelected = false) => {
+      if (!rawClaim || rawClaim.length > 512 || address.test(rawClaim) || marker.test(rawClaim))
+        return false;
+      const blocks = bound.map((s) => s.text);
+      const claim = normalizeDraftClaim(rawClaim, blocks);
       if (!claim || claim.length > 512 || address.test(claim) || marker.test(claim)) return false;
+      if (hasIdentifierConflict(query, claim)) return false;
+      if (
+        requestedIds.length &&
+        blocks.length === 1 &&
+        !requestedIds.some((tid) => containsIdentifier(claim, tid)) &&
+        hasIdentifierConflict(query, blocks[0])
+      )
+        return false;
       if (scope && !bound.every(scope)) return false;
       const heading = !!scope && open && bound.length === 1 && bound[0].ordinal === 1;
       const baseline = relevance(query, claim, open);
@@ -454,7 +481,7 @@ export class KnowledgeTurn {
       )
         return false;
       const related = open && (baseline != null || named || paired(claim) || tableSelected);
-      const match = multi ? matchPoints(points, claim, related) : undefined;
+      const match = multi ? matchPoints(points, claim, related, query) : undefined;
       const indices = match?.indices ?? new Set<number>();
       let kind = match ? match.kind : baseline;
       if (!kind && !open) return false;
@@ -470,10 +497,13 @@ export class KnowledgeTurn {
         introductions.set(bound[0], claim);
         return true;
       }
-      const blocks = bound.map((s) => s.text);
       let body = markdown(claim);
       let span: Span | undefined;
-      if (!checkClaim(claim, blocks)) {
+      if (checkClaim(claim, blocks)) {
+        if (!multi && kind === 'excerpt' && isDirectAnswerable(claim, isQuantityQuery(query))) {
+          kind = 'answer';
+        }
+      } else {
         const table =
           open && blocks.length === 1 ? tableAnchor(query, blocks[0], claim, objects) : undefined;
         if (table === 'ambiguous') return false;
@@ -495,7 +525,7 @@ export class KnowledgeTurn {
           if (table === 'note' && excerpt.omittedBefore) return false;
           if (!objects.some((name) => mentions(excerpt.text, name)) && !paired(excerpt.text))
             return false;
-          if (!matchPoints(points, excerpt.text, true).kind) return false;
+          if (!matchPoints(points, excerpt.text, true, query).kind) return false;
         }
         kind = 'excerpt';
         body =
@@ -587,16 +617,19 @@ export class KnowledgeTurn {
           partial = true;
           continue;
         }
-        if (multi && claim.length <= 512 && claim.endsWith('。')) {
-          const sentences = claim.split(/(?<=。)/);
+        if (multi && claim.length <= 512 && /[。；;]$/.test(claim)) {
           const blocks = bound.map((s) => s.text);
+          const sentences = claim
+            .split(/(?<=[。；;])/)
+            .map((s) => normalizeDraftClaim(s, blocks))
+            .filter(Boolean);
           if (
             sentences.length > 1 &&
             sentences.length <= maxEvidence &&
             sentences.every((sentence) => checkClaim(sentence, blocks))
           ) {
             for (const sentence of sentences) {
-              if (!keep(sentence.trim(), bound)) partial = true;
+              if (!keep(sentence, bound)) partial = true;
             }
             continue;
           }
