@@ -206,6 +206,9 @@ const configureGenerationStreams = () => {
 const SHUTDOWN_TEARDOWN_RESERVE_MS = 10_000;
 
 const startServer = async () => {
+  const { applyManagedToolEnv, refreshActiveYamlDigest } = require('./services/MetacticPublisher');
+  await applyManagedToolEnv();
+  await refreshActiveYamlDigest();
   await waitForKeyvRedisClient();
   const { metricsMiddleware, metricsRouter } = createMetrics({
     collectAgentEventActorStorageMetrics: () =>
@@ -591,6 +594,22 @@ const startServer = async () => {
           const publisher = await startPublisherSocket(
             process.env.MT_PUBLISHER_SOCKET,
             () => runAsSystem(() => reloadConfigCaches()),
+            {
+              onReloadSuccess: () =>
+                runAsSystem(async () => {
+                  const freshAppConfig = await getAppConfig({ baseOnly: true });
+                  await updateInterfacePermissions({
+                    appConfig: freshAppConfig,
+                    getRoleByName,
+                    updateAccessPermissions,
+                    recordAuditEntry,
+                  });
+                  const rolesCache = getLogStores(CacheKeys.ROLES);
+                  if (rolesCache && typeof rolesCache.clear === 'function') {
+                    await rolesCache.clear();
+                  }
+                }),
+            },
           );
           server.once('close', () => publisher.close());
         } catch (error) {

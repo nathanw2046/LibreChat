@@ -1,4 +1,5 @@
 // Local LC publisher. Filesystem permissions authorize the host publisher account.
+const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const net = require('node:net');
@@ -7,6 +8,113 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const MiB = 1024 * 1024;
+const MAX_TOOL_ENV_VALUE_LENGTH = 4096;
+const ALLOWED_TOOL_ENV_KEYS = Object.freeze([
+  'LIBRECHAT_CODE_BASEURL',
+  'LIBRECHAT_CODE_API_KEY',
+  'CODEAPI_AUTH_PROVIDER',
+  'CODEAPI_JWT_ENABLED',
+  'IMAGE_GEN_OAI_API_KEY',
+  'IMAGE_GEN_OAI_BASEURL',
+  'IMAGE_GEN_OAI_MODEL',
+  'SD_WEBUI_URL',
+  'WOLFRAM_APP_ID',
+]);
+const ALLOWED_TOOL_ENV_KEY_SET = new Set(ALLOWED_TOOL_ENV_KEYS);
+
+/** @type {Map<string, string | undefined>} */
+const managedEnvBaseline = new Map();
+/** @type {Map<string, string>} */
+const managedEnvApplied = new Map();
+/** @type {string | null} */
+let activeYamlDigest = null;
+
+function resolveConfigPath(configPath) {
+  return configPath || process.env.CONFIG_PATH || '/app/librechat.yaml';
+}
+
+function resolveToolEnvPath(envFilePath) {
+  if (envFilePath) {
+    return envFilePath;
+  }
+  if (process.env.MT_TOOL_ENV_FILE) {
+    return process.env.MT_TOOL_ENV_FILE;
+  }
+  return path.join(path.dirname(resolveConfigPath()), 'mt-tool-env.json');
+}
+
+async function applyManagedToolEnv(envFilePath) {
+  const targetPath = resolveToolEnvPath(envFilePath);
+  const nextManaged = new Map();
+
+  let parsed = null;
+  try {
+    const raw = await fs.readFile(targetPath, 'utf8');
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      parsed = null;
+    }
+  }
+
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!ALLOWED_TOOL_ENV_KEY_SET.has(key)) {
+        continue;
+      }
+      if (
+        typeof value !== 'string' ||
+        value.length > MAX_TOOL_ENV_VALUE_LENGTH ||
+        value.includes('\0')
+      ) {
+        continue;
+      }
+      nextManaged.set(key, value);
+    }
+  }
+
+  for (const [key, baselineValue] of Array.from(managedEnvBaseline.entries())) {
+    const lastApplied = managedEnvApplied.get(key);
+    const externallyModified = process.env[key] !== lastApplied;
+
+    if (!nextManaged.has(key)) {
+      if (!externallyModified) {
+        if (baselineValue === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = baselineValue;
+        }
+      }
+      managedEnvBaseline.delete(key);
+      managedEnvApplied.delete(key);
+    } else if (externallyModified) {
+      managedEnvBaseline.set(key, process.env[key]);
+    }
+  }
+
+  for (const [key, value] of nextManaged.entries()) {
+    if (!managedEnvBaseline.has(key)) {
+      managedEnvBaseline.set(key, process.env[key]);
+    }
+    process.env[key] = value;
+    managedEnvApplied.set(key, value);
+  }
+}
+
+async function refreshActiveYamlDigest(configPath) {
+  const targetPath = resolveConfigPath(configPath);
+  try {
+    const content = await fs.readFile(targetPath);
+    activeYamlDigest = crypto.createHash('sha256').update(content).digest('hex');
+  } catch {
+    activeYamlDigest = null;
+  }
+  return activeYamlDigest;
+}
+
+function getActiveYamlDigest() {
+  return activeYamlDigest;
+}
 const commands = path.join(__dirname, 'MetacticPublisherCommands');
 const skillActions = new Set([
   'stage',
@@ -29,7 +137,9 @@ async function bodyOf(request, max) {
   try {
     const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-  } catch {}
+  } catch {
+    // Fall through to badRequest() below.
+  }
   throw badRequest();
 }
 
@@ -145,6 +255,7 @@ async function skill({ manifest, blobs = {} }) {
       !f.filename ||
       f.filename === '.' ||
       f.filename === '..' ||
+      // eslint-disable-next-line no-control-regex
       /[\\/\x00-\x1f]/.test(f.filename)
     )
       throw badRequest();
@@ -202,13 +313,16 @@ async function removeStaleSocket(socketPath) {
   await fs.unlink(socketPath);
 }
 
-async function startPublisherSocket(socketPath, reload) {
+async function startPublisherSocket(socketPath, reload, options = {}) {
   if (process.getuid() === 0) throw new Error('The LC publisher requires a non-root process');
+  await applyManagedToolEnv(options.toolEnvPath);
+  await refreshActiveYamlDigest(options.configPath);
   await removeStaleSocket(socketPath);
   const handlers = new Map([
     [
       '/reload',
       async () => {
+        await applyManagedToolEnv(options.toolEnvPath);
         const report = await reload();
         if (
           !report.cleared ||
@@ -217,7 +331,11 @@ async function startPublisherSocket(socketPath, reload) {
         ) {
           throw new Error('LC configuration reload failed');
         }
-        return { ok: true };
+        if (typeof options.onReloadSuccess === 'function') {
+          await options.onReloadSuccess(report);
+        }
+        await refreshActiveYamlDigest(options.configPath);
+        return { ok: true, activeYamlDigest: getActiveYamlDigest() };
       },
     ],
     ['/inventory', () => fixedCommand('inventory.cjs', 'MT_NAMES:', undefined, {}, 14000)],
@@ -235,10 +353,13 @@ async function startPublisherSocket(socketPath, reload) {
     if (active >= 4) return reply(503, { ok: false });
     active++;
     try {
-      const body = await bodyOf(
-        req,
-        req.url === '/skill' ? 72 * MiB : req.url === '/probe' ? 5 * MiB : 1024,
-      );
+      let maxBodyBytes = 1024;
+      if (req.url === '/skill') {
+        maxBodyBytes = 72 * MiB;
+      } else if (req.url === '/probe') {
+        maxBodyBytes = 5 * MiB;
+      }
+      const body = await bodyOf(req, maxBodyBytes);
       reply(200, await handler(body));
     } catch (err) {
       reply(err.status === 422 ? 422 : 503, { ok: false });
@@ -260,4 +381,10 @@ async function startPublisherSocket(socketPath, reload) {
   return server;
 }
 
-module.exports = { startPublisherSocket };
+module.exports = {
+  ALLOWED_TOOL_ENV_KEYS,
+  applyManagedToolEnv,
+  refreshActiveYamlDigest,
+  getActiveYamlDigest,
+  startPublisherSocket,
+};

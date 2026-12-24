@@ -42,6 +42,8 @@ const { getRumConfig } = require('~/server/services/Config/rum');
 const { getAppConfig } = require('~/server/services/Config/app');
 
 const { readAccountMenu } = require('~/server/services/Config/accountMenu');
+const { readInstancePolicy } = require('~/server/services/Config/instancePolicy');
+const { getActiveYamlDigest } = require('~/server/services/MetacticPublisher');
 
 const router = express.Router();
 
@@ -52,8 +54,7 @@ const passwordResetEnabled = isEnabled(process.env.ALLOW_PASSWORD_RESET);
 const sharedLinksEnabled =
   process.env.ALLOW_SHARED_LINKS === undefined || isEnabled(process.env.ALLOW_SHARED_LINKS);
 
-const publicSharedLinksEnabled =
-  sharedLinksEnabled && isEnabled(process.env.ALLOW_SHARED_LINKS_PUBLIC);
+const defaultPublicSharedLinksEnabled = isEnabled(process.env.ALLOW_SHARED_LINKS_PUBLIC);
 
 const sharePointFilePickerEnabled = isEnabled(process.env.ENABLE_SHAREPOINT_FILEPICKER);
 const openidReuseTokens = isEnabled(process.env.OPENID_REUSE_TOKENS);
@@ -138,13 +139,15 @@ function buildPreLoginPayload() {
  * views receive these through `/api/share/:shareId/config` after share access
  * checks, not through the generic startup config endpoint.
  */
-function buildPublicSharePayload() {
+function buildPublicSharePayload(policy) {
   /** @type {Partial<TStartupConfig>} */
   const payload = {
     analyticsGtmId: process.env.ANALYTICS_GTM_ID,
   };
 
-  if (typeof process.env.CUSTOM_FOOTER === 'string') {
+  if (typeof policy?.customFooter === 'string') {
+    payload.customFooter = policy.customFooter;
+  } else if (typeof process.env.CUSTOM_FOOTER === 'string') {
     payload.customFooter = process.env.CUSTOM_FOOTER;
   }
 
@@ -157,16 +160,30 @@ function buildPublicSharePayload() {
  * openid token-reuse marker) and are not needed on the pre-login screens, so they
  * are not exposed to unauthenticated callers.
  */
-function buildPostLoginPayload(appConfig) {
+function buildPostLoginPayload(appConfig, policy) {
+  const effectiveSharedLinksEnabled =
+    typeof policy?.sharedLinksEnabled === 'boolean'
+      ? policy.sharedLinksEnabled
+      : sharedLinksEnabled;
+  const effectivePublicSharedLinksEnabled =
+    effectiveSharedLinksEnabled &&
+    (typeof policy?.publicSharedLinksEnabled === 'boolean'
+      ? policy.publicSharedLinksEnabled
+      : defaultPublicSharedLinksEnabled);
+  const defaultShowBirthdayIcon =
+    isBirthday() ||
+    isEnabled(process.env.SHOW_BIRTHDAY_ICON) ||
+    process.env.SHOW_BIRTHDAY_ICON === '';
+
   /** @type {Partial<TStartupConfig>} */
   const payload = {
-    showBirthdayIcon:
-      isBirthday() ||
-      isEnabled(process.env.SHOW_BIRTHDAY_ICON) ||
-      process.env.SHOW_BIRTHDAY_ICON === '',
-    helpAndFaqURL: process.env.HELP_AND_FAQ_URL || 'https://librechat.ai',
-    sharedLinksEnabled,
-    publicSharedLinksEnabled,
+    showBirthdayIcon: policy?.hideBirthdayIcon === true ? false : defaultShowBirthdayIcon,
+    helpAndFaqURL:
+      typeof policy?.helpAndFaqURL === 'string' && policy.helpAndFaqURL.trim()
+        ? policy.helpAndFaqURL.trim()
+        : process.env.HELP_AND_FAQ_URL || 'https://librechat.ai',
+    sharedLinksEnabled: effectiveSharedLinksEnabled,
+    publicSharedLinksEnabled: effectivePublicSharedLinksEnabled,
     openidReuseTokens,
     ragEnabled: Boolean(process.env.RAG_API_URL?.trim()),
     /** Read inline (not module-level) for per-request evaluation and test isolation */
@@ -232,18 +249,48 @@ function buildCloudFrontStartupConfig() {
   };
 }
 
+function buildMtLcPolicy(instancePolicy, activeYamlDigest) {
+  if (instancePolicy) {
+    return {
+      revision: instancePolicy.revision,
+      configRevision: instancePolicy.configRevision,
+      activeYamlDigest,
+    };
+  }
+  if (process.env.MT_LC_UI_POLICY_DIR || process.env.MT_PUBLISHER_SOCKET || activeYamlDigest) {
+    return {
+      revision: null,
+      configRevision: null,
+      activeYamlDigest,
+    };
+  }
+  return null;
+}
+
 router.get('/', async function (req, res) {
   try {
     res.set('Cache-Control', 'no-store');
     const portalOrigin = (process.env.MT_PORTAL_ORIGIN || '').trim().replace(/\/+$/, '');
+    const [accountMenu, instancePolicy] = await Promise.all([
+      readAccountMenu(),
+      readInstancePolicy(),
+    ]);
+    const activeYamlDigest = getActiveYamlDigest();
+    const mtLcPolicy = buildMtLcPolicy(instancePolicy, activeYamlDigest);
+
+    const basePreLogin = buildPreLoginPayload();
     const preLoginPayload = {
-      ...buildPreLoginPayload(),
-      accountMenu: await readAccountMenu(),
+      ...basePreLogin,
+      ...(typeof instancePolicy?.appTitle === 'string' && instancePolicy.appTitle.trim()
+        ? { appTitle: instancePolicy.appTitle }
+        : {}),
+      accountMenu,
+      mtLcPolicy,
       ...(portalOrigin
         ? { mtPortalUrl: `${portalOrigin}/api/v1/portal-auth/login?entry=portal_skills` }
         : {}),
     };
-    const publicSharePayload = buildPublicSharePayload();
+    const publicSharePayload = buildPublicSharePayload(instancePolicy);
 
     if (!req.user) {
       const baseConfig = await resolvePreLoginAppConfig(getAppConfig);
@@ -322,14 +369,20 @@ router.get('/', async function (req, res) {
       }
     }
 
+    const postLoginPayload = buildPostLoginPayload(appConfig, instancePolicy);
+    const defaultImportMaxFileSize = process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES
+      ? parseInt(process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES, 10)
+      : 0;
+
     /** @type {TStartupConfig} */
     const payload = {
       ...preLoginPayload,
       ...publicSharePayload,
-      ...buildPostLoginPayload(appConfig),
+      ...postLoginPayload,
       ...getConversationTitleCapabilities(appConfig?.interfaceConfig),
       conversationListLimits,
-      sharedLinksSnapshotFilesEnabled: sharedLinksEnabled && isFileSnapshotEnabled(appConfig),
+      sharedLinksSnapshotFilesEnabled:
+        postLoginPayload.sharedLinksEnabled && isFileSnapshotEnabled(appConfig),
       socialLogins: appConfig?.registration?.socialLogins ?? defaultSocialLogins,
       projects: appConfig?.projects,
       interface: withSafePolicyLinks(appConfig?.interfaceConfig),
@@ -340,15 +393,24 @@ router.get('/', async function (req, res) {
       turnstile: appConfig?.turnstileConfig,
       modelSpecs: sanitizeModelSpecs(excludeHiddenModelSpecs(appConfig?.modelSpecs)),
       balance: balanceConfig,
-      bundlerURL: process.env.SANDPACK_BUNDLER_URL,
-      staticBundlerURL: process.env.SANDPACK_STATIC_BUNDLER_URL,
+      bundlerURL:
+        typeof instancePolicy?.sandpackBundlerURL === 'string' && instancePolicy.sandpackBundlerURL
+          ? instancePolicy.sandpackBundlerURL
+          : process.env.SANDPACK_BUNDLER_URL,
+      staticBundlerURL:
+        typeof instancePolicy?.sandpackStaticBundlerURL === 'string' &&
+        instancePolicy.sandpackStaticBundlerURL
+          ? instancePolicy.sandpackStaticBundlerURL
+          : process.env.SANDPACK_STATIC_BUNDLER_URL,
       sharePointFilePickerEnabled,
       sharePointBaseUrl: process.env.SHAREPOINT_BASE_URL,
       sharePointPickerGraphScope: process.env.SHAREPOINT_PICKER_GRAPH_SCOPE,
       sharePointPickerSharePointScope: process.env.SHAREPOINT_PICKER_SHAREPOINT_SCOPE,
-      conversationImportMaxFileSize: process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES
-        ? parseInt(process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES, 10)
-        : 0,
+      conversationImportMaxFileSize:
+        typeof instancePolicy?.conversationImportMaxFileSizeBytes === 'number' &&
+        instancePolicy.conversationImportMaxFileSizeBytes >= 0
+          ? instancePolicy.conversationImportMaxFileSizeBytes
+          : defaultImportMaxFileSize,
       langfuseFanoutEnabled,
       ...getLangfuseSettingsAccess(canManageLangfuse),
       langfusePromptManageAccess,

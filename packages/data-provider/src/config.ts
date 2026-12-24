@@ -4069,6 +4069,11 @@ export function supportsConversationTitleOwnership(config?: {
 export type TStartupConfig = {
   accountMenu?: { fields: ('name' | 'id' | 'email')[]; revision: string } | null;
   mtPortalUrl?: string;
+  mtLcPolicy?: {
+    revision: string | null;
+    configRevision: string | null;
+    activeYamlDigest?: string | null;
+  } | null;
   conversationTitleOwnershipVersion?: typeof CONVERSATION_TITLE_OWNERSHIP_VERSION;
   appTitle: string;
   socialLogins?: string[];
