@@ -4,23 +4,28 @@ import { Constants, normalizeServerName } from 'librechat-data-provider';
 import type { IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction } from 'express';
 import type { KnowledgeAgent, KnowledgeIdentity } from './knowledge';
-import { KnowledgeTurn, hasKnowledgeTool, knowledgeGuide, knowledgeTool } from './knowledge';
-import { assertMetacticCommercial } from './commercial';
-type SkillRequest = Request<Record<string, string>> & { user?: Partial<IUser> };
-import { extractOpenIDTokenInfo } from '~/utils/oidc';
-import { AutomaticMCPError, selectAutomaticMCP } from './automatic';
 import type { AutomaticSettings, AutomaticPlan } from './automatic';
+import type { GatewayScope } from './gateway';
+import { KnowledgeTurn, hasKnowledgeTool, knowledgeGuide, knowledgeTool } from './knowledge';
+import { AutomaticMCPError, selectAutomaticMCP } from './automatic';
+import { createGateway, EnterpriseAccessError } from './gateway';
+import { assertMetacticCommercial } from './commercial';
+import { extractOpenIDTokenInfo } from '~/utils/oidc';
+
+export { EnterpriseAccessError } from './gateway';
+
+type SkillRequest = Request<Record<string, string>> & { user?: Partial<IUser> };
 
 interface Settings {
   url: string;
   timeoutMs?: number;
   mcpServers?: Record<string, string>;
+  mcpGateway?: Record<string, string>;
   skills?: Record<string, string>;
   autoMcp?: AutomaticSettings;
 }
-interface Scope {
+interface Scope extends GatewayScope {
   knowledge?: KnowledgeTurn;
-  userId: string;
   token?: string;
   decision?: Promise<ReadonlySet<string>>;
   credential?: () => Promise<OIDCTokens | null>;
@@ -33,17 +38,6 @@ interface Scope {
   };
 }
 const decisionSchema = z.object({ resource_ids: z.array(z.string().min(1).max(160)).max(10000) });
-
-export class EnterpriseAccessError extends Error {
-  readonly code = 'ENTERPRISE_ACCESS_DENIED';
-  get statusCode(): number {
-    return this.status;
-  }
-
-  constructor(readonly status = 403) {
-    super('Enterprise resource access could not be authorized.');
-  }
-}
 
 type Handler = (req: SkillRequest, res: Response, next: NextFunction) => void;
 type BaseConfig = { enterpriseAccess?: Settings; mcpServers?: Record<string, unknown> };
@@ -62,6 +56,7 @@ function knowledgeEndpoint(server: unknown): string | undefined {
 }
 
 export interface EnterpriseAccess {
+  readonly gateway: ReturnType<typeof createGateway>;
   employeeAppContext(): { origin: string; token: string } | null;
   configure(value?: Settings): void;
   loadConfig<T extends BaseConfig>(config: T | null | undefined): T | Record<string, never>;
@@ -114,7 +109,14 @@ export function createEnterpriseAccess(
   let settings: Settings | undefined;
   let knowledgeUrl: string | undefined;
 
-  function configure(value?: Settings) {
+  const gateway = createGateway(
+    request,
+    () => storage.getStore(),
+    (server, user) => allows('mcp', server, user),
+  );
+
+  function configure(value?: Settings, servers?: Record<string, unknown>) {
+    gateway.configure(value, servers);
     settings = value;
     knowledgeUrl = undefined;
   }
@@ -123,7 +125,7 @@ export function createEnterpriseAccess(
   ): T | Record<string, never> {
     // A failed config read must never switch an enabled gate off.
     if (config != null) {
-      configure(config.enterpriseAccess);
+      configure(config.enterpriseAccess, config.mcpServers);
       knowledgeUrl = knowledgeEndpoint(config.mcpServers?.mt_knowledge);
     }
     return config ?? {};
@@ -220,6 +222,7 @@ export function createEnterpriseAccess(
     if (!resource) return true;
     const scope = storage.getStore();
     if (!scope || (userId != null && scope.userId !== userId)) return false;
+    if (kind === 'mcp' && gateway.protects(id) && !scope.credential) return false;
     scope.decision ??= read(scope);
     return (await scope.decision).has(resource);
   }
@@ -292,7 +295,14 @@ export function createEnterpriseAccess(
   }
   async function assertResult(name: string): Promise<void> {
     const scope = storage.getStore();
-    if (!scope?.automatic || !name.includes(Constants.mcp_delimiter)) return;
+    if (!name.includes(Constants.mcp_delimiter)) return;
+    if (!scope?.automatic) {
+      for (const server of Object.keys(settings?.mcpGateway ?? {})) {
+        if (name.endsWith(Constants.mcp_delimiter + server) && !(await fresh(server)))
+          throw new EnterpriseAccessError();
+      }
+      return;
+    }
     if (Date.now() >= scope.automatic.deadline) throw new AutomaticMCPError();
     const names = await scope.automatic.native();
     const grants = await read(scope);
@@ -467,6 +477,7 @@ export function createEnterpriseAccess(
       if (!token) throw new EnterpriseAccessError(401);
       return { origin: new URL(settings.url).origin, token };
     },
+    gateway,
     configure,
     loadConfig,
     isManagedSkill,

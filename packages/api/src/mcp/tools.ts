@@ -16,11 +16,12 @@ import type { MCPClientCapabilityProfile } from './capabilities';
 import type { KnowledgeIdentity } from '~/enterprise/knowledge';
 import { assertToolApprovalExecution, withToolApprovalTransport } from '~/tools/approval';
 import { canUseAppConnection, requiresEphemeralUserConnection } from './utils';
+import { enterpriseAccess, EnterpriseAccessError } from '~/enterprise/access';
 import { knowledgeGuide, knowledgeTool } from '~/enterprise/knowledge';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from './zod';
 import { STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
+import { rethrowAuthenticationFailure } from '~/auth/failure';
 import { getMCPToolCatalogGeneration } from './toolsChanged';
-import { enterpriseAccess } from '~/enterprise/access';
 import { isMCPToolResultError } from './status';
 import { isToolHiddenFromModel } from './apps';
 
@@ -62,7 +63,12 @@ export function createMCPStructuredTool(
       const result = await AsyncLocalStorageProviderSingleton.runWithConfig(
         pickRunnableConfigKeys(childConfig),
         () =>
-          withToolApprovalTransport(invocation, () => func(input, childConfig), approvalInvocation),
+          withToolApprovalTransport(
+            invocation,
+            () =>
+              enterpriseAccess.gateway.run(fields.name, identity, () => func(input, childConfig)),
+            approvalInvocation,
+          ),
       );
       await enterpriseAccess.assertResult(fields.name);
       if (accept) {
@@ -176,7 +182,27 @@ export interface MCPToolCacheService {
     serverName: string,
     serverConfig?: ParsedServerConfig,
     capabilityProfile?: MCPClientCapabilityProfile,
+    signal?: AbortSignal,
   ) => Promise<LCAvailableTools | null>;
+}
+
+/** A gateway read is live, even for callers that normally read the shared tool cache. */
+export async function listGatewayTools(
+  name: string,
+  config?: ParsedServerConfig,
+  userId?: string,
+  signal?: AbortSignal,
+): Promise<Tool[]> {
+  signal?.throwIfAborted();
+  try {
+    const tools = await enterpriseAccess.gateway.list(name, config, userId, signal);
+    signal?.throwIfAborted();
+    return tools;
+  } catch (error) {
+    signal?.throwIfAborted();
+    rethrowAuthenticationFailure(error);
+    throw new EnterpriseAccessError(503);
+  }
 }
 
 /** Converts an MCP tools/list response into LibreChat's server-qualified catalog format. */
@@ -272,6 +298,7 @@ export function createMCPToolCacheService(deps: MCPToolCacheDeps): MCPToolCacheS
     try {
       return await getServerConfig(serverName, userId);
     } catch (error) {
+      rethrowAuthenticationFailure(error);
       logger.debug(
         `[MCP Cache] Could not resolve config for ${serverName} (user: ${userId}), preserving legacy cache scope:`,
         error,
@@ -645,8 +672,30 @@ export function createMCPToolCacheService(deps: MCPToolCacheDeps): MCPToolCacheS
     serverName: string,
     serverConfig?: ParsedServerConfig,
     capabilityProfile: MCPClientCapabilityProfile = STANDARD_MCP_CAPABILITY_PROFILE,
+    signal?: AbortSignal,
   ): Promise<LCAvailableTools | null> {
     const resolvedConfig = await resolveCacheConfig(userId, serverName, serverConfig);
+    if (enterpriseAccess.gateway.protects(serverName, resolvedConfig?.url)) {
+      // Agent creation passes the request overlay, without the registry's source tag.
+      // Resolve it through this principal's registry, never promote an overlay to YAML.
+      let config = resolvedConfig;
+      if (serverConfig && serverConfig.source !== 'yaml') {
+        signal?.throwIfAborted();
+        config = await getServerConfig(serverName, userId);
+        if (
+          !config ||
+          config.source !== 'yaml' ||
+          serverConfig.source === 'user' ||
+          serverConfig.type !== config.type ||
+          serverConfig.startup !== config.startup ||
+          serverConfig.url !== config.url
+        ) {
+          throw new EnterpriseAccessError();
+        }
+      }
+      const tools = await listGatewayTools(serverName, config, userId, signal);
+      return formatMCPServerTools(serverName, tools);
+    }
     if (resolvedConfig && requiresEphemeralUserConnection(resolvedConfig)) {
       return null;
     }

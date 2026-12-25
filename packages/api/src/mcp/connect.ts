@@ -11,6 +11,7 @@ import type { ParsedServerConfig } from './types';
 import { MCPAuthenticationRejectedError, MCPAuthenticationRefreshError } from './errors';
 import { resolveMCPReinitializeConfig } from './reinitialize';
 import { createAuthIdentityContext } from '~/utils/identity';
+import { getAuthenticationFailure } from '~/auth/failure';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { setOAuthCsrfCookie } from '~/oauth/csrf';
@@ -136,6 +137,7 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
         serverName,
         serverConfig,
         user.id,
+        controller.signal,
       );
       if (isClosed()) return;
       serverConfig = resolution.serverConfig ?? serverConfig;
@@ -240,6 +242,11 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
         error instanceof OpenIDReauthRequiredError
       ) {
         return next(error);
+      }
+      const failure = getAuthenticationFailure(error);
+      if (failure) {
+        res.status(failure.status).json(failure.body);
+        return;
       }
       logger.error('[MCP Reinitialize] Unexpected error', getSafeErrorMetadata(error));
       res.status(500).json({ error: 'Internal server error' });

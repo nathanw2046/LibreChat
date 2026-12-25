@@ -2,6 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { EventEmitter } from 'events';
 import type { MCPReinitializeDependencies } from './connect';
+import { enterpriseAccess, EnterpriseAccessError } from '~/enterprise/access';
 import { createMCPReinitializeHandler } from './connect';
 
 function setup() {
@@ -48,6 +49,52 @@ beforeAll(() => {
 afterAll(() => {
   if (originalSecret == null) delete process.env.JWT_SECRET;
   else process.env.JWT_SECRET = originalSecret;
+});
+
+describe('Gateway reinitialization', () => {
+  beforeEach(() => {
+    jest.spyOn(enterpriseAccess.gateway, 'protects').mockReturnValue(true);
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it.each([
+    [401, 'AUTH_ACCESS_TOKEN_REQUIRED', 'refresh'],
+    [403, 'AUTH_ACCESS_DENIED', 'none'],
+    [503, 'AUTH_DEPENDENCY_UNAVAILABLE', 'manual_retry'],
+  ] as const)('returns the trusted MT decision with HTTP %i', async (status, code, recovery) => {
+    const fixture = setup();
+    jest
+      .spyOn(enterpriseAccess.gateway, 'list')
+      .mockRejectedValueOnce(new EnterpriseAccessError(status));
+    const response = await request(fixture.app).post('/server/reinitialize').expect(status);
+    expect(response.body.error).toEqual({
+      code,
+      recovery,
+      origin: 'mt_admission',
+      credential_target: 'mt',
+      operation_state: 'unknown',
+    });
+    expect(fixture.reinitialize).not.toHaveBeenCalled();
+  });
+
+  it('aborts live gateway discovery on owner close without reconnecting', async () => {
+    const fixture = setup();
+    const res = ownedResponse();
+    const list = jest
+      .spyOn(enterpriseAccess.gateway, 'list')
+      .mockImplementationOnce(async (_name, _config, _user, signal) => {
+        res.emit('close');
+        signal?.throwIfAborted();
+        return [];
+      });
+    await invokeHandler(fixture.dependencies, res);
+    expect(list.mock.calls[0][3]?.aborted).toBe(true);
+    expect(fixture.reinitialize).not.toHaveBeenCalled();
+    expect(res.json).not.toHaveBeenCalled();
+    expect(res.listenerCount('close')).toBe(0);
+  });
 });
 
 describe('Connect response ownership', () => {

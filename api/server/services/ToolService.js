@@ -1177,7 +1177,13 @@ async function loadToolDefinitionsWrapper({
       return mcpAvailableTools[serverName];
     }
 
-    const cached = await getMCPServerTools(userId, serverName, serverConfig, capabilityProfile);
+    const cached = await getMCPServerTools(
+      userId,
+      serverName,
+      serverConfig,
+      capabilityProfile,
+      signal,
+    );
     if (cached) {
       rememberMCPAvailableTools(serverName, cached);
       await oauthDeferral.promptUnlessDeferred(

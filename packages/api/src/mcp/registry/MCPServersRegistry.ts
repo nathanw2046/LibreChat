@@ -254,6 +254,7 @@ export type MCPAllowlistResolver = (ctx?: MCPAllowlistContext) => Promise<{
    * from it is hidden for that principal. A resolver that omits it hides nothing.
    */
   serverNames?: string[];
+  gatewayServers?: Record<string, t.ParsedServerConfig>;
 }>;
 
 /** Drops hidden servers from a lookup result. A user-tier entry is the user's own and stays. */
@@ -621,6 +622,26 @@ export class MCPServersRegistry {
     };
   }
 
+  private async gatewayServers(
+    principal: t.MCPPrincipal,
+  ): Promise<Record<string, t.ParsedServerConfig>> {
+    // A hot publication can replace a direct YAML entry still in the boot-time cache.
+    // Only a strict read of this principal's effective config may supply a placeholder.
+    const policy = await this.allowlistResolver?.(principal);
+    const servers = policy?.gatewayServers;
+    if (
+      !servers ||
+      !(await enterpriseAccess.gateway.authorize(
+        servers,
+        principal.userId,
+        policy.allowedDomains,
+        policy.allowedAddresses,
+      ))
+    )
+      return {};
+    return servers;
+  }
+
   /**
    * Returns the config for a single server, mirroring the precedence used by
    * getAllServerConfigs so list views and single-server lookups agree on
@@ -651,6 +672,16 @@ export class MCPServersRegistry {
     options?: t.MCPServerLookupOptions,
   ): Promise<t.ParsedServerConfig | undefined> {
     if (userId && !(await enterpriseAccess.allows('mcp', serverName, userId))) return undefined;
+    if (userId && enterpriseAccess.gateway.protects(serverName)) {
+      const servers = await this.gatewayServers({
+        userId,
+        role,
+        idOnTheSource: options?.idOnTheSource,
+      });
+      return Object.prototype.hasOwnProperty.call(servers, serverName)
+        ? servers[serverName]
+        : undefined;
+    }
     const candidate = configServers?.[serverName];
     const [base, hidden] = await Promise.all([
       this.readBaseServerConfig(serverName, userId, role),
@@ -719,11 +750,22 @@ export class MCPServersRegistry {
     role?: string,
     options?: t.MCPServerLookupOptions,
   ): Promise<Record<string, t.ParsedServerConfig>> {
-    const [configs, hidden] = await Promise.all([
+    const [configs, hidden, gateways] = await Promise.all([
       this.mergeServerConfigs(userId, configServers, role),
       this.getLookupHiddenServerNames(userId, role, options),
+      userId && enterpriseAccess.gateway.enabled
+        ? this.gatewayServers({ userId, role, idOnTheSource: options?.idOnTheSource })
+        : undefined,
     ]);
     const visible = hidden?.size ? omitHiddenServers(configs, hidden) : configs;
+    if (userId && gateways) {
+      const native = Object.fromEntries(
+        Object.entries(visible).filter(
+          ([name, config]) => !enterpriseAccess.gateway.protects(name, config.url),
+        ),
+      );
+      return enterpriseAccess.filterServers({ ...native, ...gateways }, userId);
+    }
     return userId ? enterpriseAccess.filterServers(visible, userId) : visible;
   }
 
@@ -1377,6 +1419,7 @@ export class MCPServersRegistry {
 
     const settled = await Promise.allSettled(
       Object.entries(resolvedMcpConfig).map(async ([serverName, rawConfig]) => {
+        if (enterpriseAccess.gateway.protects(serverName)) return;
         if (this.isUnmodifiedYamlServer(yamlSnapshot, serverName, rawConfig)) {
           return;
         }

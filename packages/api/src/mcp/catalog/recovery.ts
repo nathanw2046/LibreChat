@@ -7,6 +7,7 @@ import type { MCPClientCapabilityProfile } from '../capabilities';
 import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from '../capabilities';
 import { hasCustomUserVars, waitUntilDeadline, getMissingCustomUserVars } from '../utils';
 import { usesDirectOpenIDBearerRecovery } from '../openid';
+import { getAuthenticationFailure } from '~/auth/failure';
 import { getServerCustomUserVars } from '../auth';
 import { mcpConfig } from '../mcpConfig';
 
@@ -182,6 +183,7 @@ export interface MCPServerCatalogLoaderDeps extends MCPServerCatalogRecoveryDeps
     serverName: string,
     serverConfig: ParsedServerConfig,
     capabilityProfile?: MCPClientCapabilityProfile,
+    signal?: AbortSignal,
   ) => Promise<LCAvailableTools | null>;
   getServerToolFunctionsSnapshot: (
     userId: string,
@@ -222,6 +224,7 @@ interface MCPServerCatalogEntry extends MCPServerCatalogSnapshot {
   serverConfig: ParsedServerConfig;
   capabilityProfile?: MCPClientCapabilityProfile;
   source: 'cache' | 'snapshot';
+  unavailable?: Error;
 }
 
 interface RecoveryCandidate extends MCPServerCatalogRecoveryInput {
@@ -1065,9 +1068,24 @@ export async function loadMCPServerCatalogs(
           serverName,
           serverConfig,
           capabilityProfile,
+          signal,
         );
         return { serverName, serverConfig, capabilityProfile, tools, source: 'cache' as const };
       } catch (error) {
+        signal?.throwIfAborted();
+        const failure = getAuthenticationFailure(error);
+        if (failure && error instanceof Error) {
+          if (failure.status !== 503) throw error;
+          // A failed live gateway read must never trigger direct connection recovery.
+          return {
+            serverName,
+            serverConfig,
+            capabilityProfile,
+            tools: null,
+            source: 'cache' as const,
+            unavailable: error,
+          };
+        }
         logger.error(`[MCP catalog loader] Failed to read cached tools for ${serverName}:`, error);
         return {
           serverName,
@@ -1083,7 +1101,7 @@ export async function loadMCPServerCatalogs(
   const snapshots = [...cached];
   const snapshotsAdmitted = await runCatalogWork(
     cached.flatMap((entry, index) =>
-      entry.tools != null
+      entry.tools != null || entry.unavailable
         ? []
         : [
             async () => {
@@ -1116,7 +1134,7 @@ export async function loadMCPServerCatalogs(
   }
 
   const coldServers = snapshots
-    .filter(({ tools }) => tools == null)
+    .filter(({ tools, unavailable }) => tools == null && !unavailable)
     .map(({ serverName, serverConfig, capabilityProfile }) => ({
       serverName,
       serverConfig,
@@ -1180,6 +1198,10 @@ export async function loadMCPServerCatalogs(
       );
   }
 
+  if (!serverTools.size) {
+    const unavailable = snapshots.find((entry) => entry.unavailable)?.unavailable;
+    if (unavailable) throw unavailable;
+  }
   return {
     serverTools,
     serversWithoutTools,

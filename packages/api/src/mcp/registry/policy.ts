@@ -2,6 +2,7 @@ import { resolveMCPAppsPolicy } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { MCPAllowlistResolver } from './MCPServersRegistry';
 import type { GetAppConfigOptions } from '~/app/service';
+import { enterpriseAccess } from '~/enterprise/access';
 
 /**
  * Builds the registry's per-request MCP policy resolver from the merged, tenant-scoped config:
@@ -28,6 +29,9 @@ export function createMCPPolicyResolver(
     const sandbox = appConfig?.mcpAppSandbox;
     return {
       serverNames: Object.keys(appConfig?.mcpConfig ?? {}),
+      ...(ctx?.userId && enterpriseAccess.gateway.enabled
+        ? { gatewayServers: enterpriseAccess.gateway.servers(appConfig?.mcpConfig) }
+        : {}),
       allowedDomains: appConfig?.mcpSettings?.allowedDomains,
       allowedAddresses: appConfig?.mcpSettings?.allowedAddresses,
       mcpApps: resolveMCPAppsPolicy(

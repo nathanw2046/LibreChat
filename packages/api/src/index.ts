@@ -186,6 +186,7 @@ export * from './channels/artifactStorage';
 export * from './channels/cleanup';
 export * from './channels/summary';
 export * from './enterprise/access';
+export { isGatewayCardProbe, mcpGatewayInternalEndpoint } from './enterprise/gateway';
 export { employeeAppHandler } from './enterprise/employeeApp';
 export { schemaHash } from './enterprise/automatic';
 

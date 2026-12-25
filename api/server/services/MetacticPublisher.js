@@ -184,7 +184,8 @@ function fixedCommand(file, marker, input, extra, timeout) {
 
 async function probe(input) {
   if (
-    !['validate', 'test'].includes(input.action) ||
+    (!['validate', 'test'].includes(input.action) &&
+      !require('@librechat/api').isGatewayCardProbe(input)) ||
     !input.config ||
     typeof input.config !== 'object'
   )

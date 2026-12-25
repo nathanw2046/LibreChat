@@ -7,6 +7,7 @@ import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { EnterpriseAccessError } from '~/enterprise/gateway';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { OboTokenResolutionError } from './oauth/obo';
 import { isOwnedAbortError } from '~/utils/errors';
@@ -15,6 +16,7 @@ import { isOwnedAbortError } from '~/utils/errors';
 export function isMCPInitializationError(error: unknown, signal?: AbortSignal): boolean {
   return (
     isOwnedAbortError(error, signal) ||
+    error instanceof EnterpriseAccessError ||
     error instanceof ScheduledMCPBearerError ||
     error instanceof MCPAuthenticationRejectedError ||
     error instanceof MCPAuthenticationRefreshError ||

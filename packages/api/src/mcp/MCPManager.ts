@@ -67,6 +67,7 @@ import { mcpOptionsContainGraphTokenPlaceholder, preProcessGraphTokens } from '~
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from './openid';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
 import { MCPAppOperationBudget, getMCPAppOperationLimits } from './apps/budget';
+import { enterpriseAccess, EnterpriseAccessError } from '~/enterprise/access';
 import { ScheduledMCPPolicyError } from '~/schedules/authorization/policy';
 import { formatToolContent, selectResolvedAppResource } from './parsers';
 import { MCPServersInitializer } from './registry/MCPServersInitializer';
@@ -873,6 +874,9 @@ export class MCPManager extends UserConnectionManager {
           : MCPServerInspector.getToolCatalog(serverName, connection, options.deadlineMs, signal);
       const registry = MCPServersRegistry.getInstance();
       const effectiveConfig = serverConfig ?? (await registry.getServerConfig(serverName, userId));
+      // Gateway catalogs must never be recovered from connections pooled before migration.
+      if (enterpriseAccess.gateway.protects(serverName, effectiveConfig?.url))
+        return { tools: null };
       const useAppConnection =
         capabilityProfile === STANDARD_MCP_CAPABILITY_PROFILE &&
         effectiveConfig != null &&
@@ -981,6 +985,7 @@ export class MCPManager extends UserConnectionManager {
       registry.getUserHiddenServerNames(user),
     ]);
     for (const [serverName, config] of Object.entries(configs)) {
+      if (enterpriseAccess.gateway.protects(serverName, config.url)) continue;
       if (hidden.has(serverName) && !isUserSourced(config)) {
         continue;
       }
@@ -1579,6 +1584,25 @@ Please follow these instructions when using tools from the respective MCP server
     onOAuthCredentialsChanging?: t.UserConnectionContext['onOAuthCredentialsChanging'];
     mcpApps?: TMCPAppsPolicy;
   }): Promise<t.FormattedToolResponse> {
+    const gateway = enterpriseAccess.gateway;
+    if (gateway.protects(serverName, providedConfig?.url)) {
+      if (!user?.id || scheduledBearerInvocation || scheduledMCPInvocation || unattended)
+        throw new EnterpriseAccessError();
+      const current = await this.getPrincipalServerConfig(serverName, user);
+      if (!current || current.url !== providedConfig?.url) throw new EnterpriseAccessError();
+      const result = await gateway.call(
+        serverName,
+        current,
+        user.id,
+        toolName,
+        toolArguments,
+        options?.signal,
+      );
+      const delivery = await this.getPrincipalServerConfig(serverName, user);
+      options?.signal?.throwIfAborted();
+      if (!delivery || delivery.url !== current.url) throw new EnterpriseAccessError();
+      return markMCPToolResultError(formatToolContent(result, provider), result.isError === true);
+    }
     if (scheduledBearerInvocation) requestScopedConnections = scheduledBearerInvocation.context;
     const userId = user?.id;
     const enforceSchedule =

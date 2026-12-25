@@ -51,6 +51,7 @@ import {
 import { MCP_APPS_CAPABILITY_PROFILE, STANDARD_MCP_CAPABILITY_PROFILE } from './capabilities';
 import { createSSRFSafeUndiciConnect, isSSRFTarget, resolveHostnameSSRF } from '~/auth';
 import { projectMCPAppRuntimeTarget, type MCPAppRuntimeTarget } from './apps/binding';
+import { enterpriseAccess, EnterpriseAccessError } from '~/enterprise/access';
 import { assertMetacticCommercial } from '../enterprise/commercial';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { reserveMCPToolsChangedRevision } from './toolsChanged';
@@ -1306,6 +1307,13 @@ export class MCPConnection extends EventEmitter {
 
   constructor(params: MCPConnectionParams) {
     super();
+    if (
+      enterpriseAccess.gateway.protects(
+        params.serverName,
+        'url' in params.serverConfig ? params.serverConfig.url : undefined,
+      )
+    )
+      throw new EnterpriseAccessError();
     this.options = params.serverConfig;
     this.resolveRequestHeaders = params.resolveRequestHeaders;
     if (this.resolveRequestHeaders) this.requestAuthorizationController = new AbortController();
@@ -2523,6 +2531,7 @@ export class MCPConnection extends EventEmitter {
           if (scope) return scope(() => originalSend(msg));
         }
       }
+      if (enterpriseAccess.gateway.protects(this.serverName)) throw new EnterpriseAccessError();
       if (method === 'tools/call') {
         await assertMetacticCommercial();
         await assertToolApprovalTransportEpoch(

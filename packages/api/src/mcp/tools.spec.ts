@@ -1,9 +1,14 @@
 import { logger } from '@librechat/data-schemas';
 import { Constants, normalizeServerName } from 'librechat-data-provider';
+import type { IUser } from '@librechat/data-schemas';
+import type { MCPServerCatalogLoaderDeps } from './catalog/recovery';
 import type { LCAvailableTools, ParsedServerConfig } from './types';
 import type { MCPToolCacheDeps, MCPToolInput } from './tools';
+import { enterpriseAccess, EnterpriseAccessError } from '~/enterprise/access';
 import { getMCPToolCatalogGeneration } from './toolsChanged';
 import { MCP_APPS_CAPABILITY_PROFILE } from './capabilities';
+import { getAssistantToolDefinitions } from './assistants';
+import { loadMCPServerCatalogs } from './catalog/recovery';
 import { createMCPToolCacheService } from './tools';
 
 const requestScopedConfig: ParsedServerConfig = {
@@ -85,6 +90,113 @@ function createSharedCacheDeps(params: {
     isAppServerConfig: jest.fn().mockResolvedValue(app),
   };
 }
+
+describe('Live gateway catalogs', () => {
+  const user = { id: 'user' } as IUser;
+  const serverConfig = { ...cacheableConfig, startup: false };
+  const servers = [{ serverName: 'sales', serverConfig }];
+  function setup() {
+    const cache = createMockDeps();
+    const { getMCPServerTools } = createMCPToolCacheService(cache);
+    const deps: MCPServerCatalogLoaderDeps = {
+      getCachedServerTools: getMCPServerTools,
+      getServerToolFunctionsSnapshot: jest.fn(),
+      cacheServerTools: jest.fn(),
+      loadUserMCPAuthMap: jest.fn(),
+      discoverServerTools: jest.fn(),
+      formatServerTools: jest.fn(),
+    };
+    jest.spyOn(enterpriseAccess.gateway, 'protects').mockImplementation((name) => name === 'sales');
+    const list = jest.spyOn(enterpriseAccess.gateway, 'list');
+    return { cache, deps, list, getMCPServerTools };
+  }
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('rechecks an untagged ephemeral agent overlay through the principal registry', async () => {
+    const { cache, list, getMCPServerTools } = setup();
+    const overlay = { ...serverConfig, source: undefined };
+    jest.mocked(cache.getServerConfig).mockResolvedValueOnce(serverConfig);
+    list.mockResolvedValueOnce([{ name: 'sales_total', inputSchema: { type: 'object' } }]);
+    const result = await getMCPServerTools(user.id, 'sales', overlay);
+    expect(result?.total_mcp_sales.serverToolName).toBe('sales_total');
+    expect(cache.getServerConfig).toHaveBeenCalledWith('sales', user.id);
+    expect(list).toHaveBeenCalledWith('sales', serverConfig, user.id, undefined);
+    await expect(getMCPServerTools(user.id, 'sales', overlay)).rejects.toBeInstanceOf(
+      EnterpriseAccessError,
+    );
+    jest.mocked(cache.getServerConfig).mockResolvedValueOnce(serverConfig);
+    await expect(
+      getMCPServerTools(user.id, 'sales', { ...overlay, url: 'https://other.example' }),
+    ).rejects.toBeInstanceOf(EnterpriseAccessError);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(cache.getCachedTools).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403, 503])('preserves MT failure %i without native recovery', async (status) => {
+    const { deps, list } = setup();
+    const error = new EnterpriseAccessError(status);
+    list.mockRejectedValueOnce(error);
+    await expect(loadMCPServerCatalogs({ user, servers }, deps)).rejects.toBe(error);
+    expect(deps.getServerToolFunctionsSnapshot).not.toHaveBeenCalled();
+    expect(deps.discoverServerTools).not.toHaveBeenCalled();
+  });
+
+  it('keeps a healthy native catalog when a gateway times out', async () => {
+    const { deps, list, cache } = setup();
+    const native = { echo_mcp_local: makeTool('echo_mcp_local') };
+    jest.mocked(cache.getCachedAppServerTools).mockResolvedValueOnce(native);
+    list.mockRejectedValueOnce(new DOMException('deadline', 'TimeoutError'));
+    const result = await loadMCPServerCatalogs(
+      { user, servers: [...servers, { serverName: 'local', serverConfig: cacheableConfig }] },
+      deps,
+    );
+    expect(result.serverTools.get('local')).toEqual(native);
+    expect(result.serversWithoutTools).toEqual(['sales']);
+    expect(deps.getServerToolFunctionsSnapshot).not.toHaveBeenCalled();
+    expect(deps.discoverServerTools).not.toHaveBeenCalled();
+  });
+
+  it('passes a closed catalog request through the cache adapter to discovery', async () => {
+    const { deps, list } = setup();
+    const controller = new AbortController();
+    const { signal } = controller;
+    list.mockImplementationOnce(async () => {
+      controller.abort();
+      return [];
+    });
+    await expect(loadMCPServerCatalogs({ user, servers, signal }, deps)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(list).toHaveBeenCalledWith('sales', serverConfig, user.id, signal);
+    expect(deps.getServerToolFunctionsSnapshot).not.toHaveBeenCalled();
+    expect(deps.discoverServerTools).not.toHaveBeenCalled();
+  });
+
+  it('loads the live assistant tool and propagates revocation instead of reusing it', async () => {
+    const { getMCPServerTools, list, cache } = setup();
+    const args = { user, tools: ['total_mcp_sales'], staticTools: {}, mcpConfig: {} };
+    const deps = {
+      getMCPServerTools,
+      ensureConfigServers: jest.fn().mockResolvedValue({}),
+      getAllServerConfigs: jest.fn().mockResolvedValue({ sales: serverConfig }),
+      getServerToolFunctionsSnapshot: jest.fn(),
+      recoverServerTools: jest.fn(),
+      cacheMCPServerTools: jest.fn(),
+    };
+    const denied = new EnterpriseAccessError(403);
+    list
+      .mockResolvedValueOnce([{ name: 'sales_total', inputSchema: { type: 'object' } }])
+      .mockRejectedValueOnce(denied);
+    const loaded = await getAssistantToolDefinitions(args, deps);
+    expect(loaded.toolDefinitions.total_mcp_sales.serverToolName).toBe('sales_total');
+    await expect(getAssistantToolDefinitions(args, deps)).rejects.toBe(denied);
+    expect(cache.getCachedTools).not.toHaveBeenCalled();
+    expect(deps.getServerToolFunctionsSnapshot).not.toHaveBeenCalled();
+    expect(deps.recoverServerTools).not.toHaveBeenCalled();
+  });
+});
 
 describe('createMCPToolCacheService', () => {
   describe('configuration-addressed app catalogs', () => {

@@ -1,6 +1,8 @@
 import type { MCPReinitializeFailureReason } from 'librechat-data-provider';
+import type { ParsedServerConfig, LCAvailableTools, MCPTool } from '~/mcp/types';
 import type { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
-import type { ParsedServerConfig } from '~/mcp/types';
+import { formatMCPServerTools, listGatewayTools } from './tools';
+import { enterpriseAccess } from '~/enterprise/access';
 
 /** Result that ends a reinitialization before it connects. */
 export interface MCPReinitializeStopResult {
@@ -17,7 +19,19 @@ export interface MCPReinitializeStopResult {
 /** The config a reinitialization connects with, or the result that ends it first. */
 export type MCPReinitializeConfigResolution =
   | { serverConfig: ParsedServerConfig | undefined; result?: undefined }
-  | { serverConfig?: undefined; result: MCPReinitializeStopResult };
+  | {
+      serverConfig?: undefined;
+      result:
+        | MCPReinitializeStopResult
+        | {
+            success: true;
+            oauthRequired: false;
+            serverName: string;
+            message: string;
+            tools: MCPTool[];
+            availableTools: LCAvailableTools;
+          };
+    };
 
 /**
  * Resolves the server config a reinitialization connects with. A config that failed inspection
@@ -30,7 +44,21 @@ export async function resolveMCPReinitializeConfig(
   serverName: string,
   serverConfig: ParsedServerConfig | undefined,
   userId?: string,
+  signal?: AbortSignal,
 ): Promise<MCPReinitializeConfigResolution> {
+  if (enterpriseAccess.gateway.protects(serverName, serverConfig?.url)) {
+    const tools = await listGatewayTools(serverName, serverConfig, userId, signal);
+    return {
+      result: {
+        success: true,
+        oauthRequired: false,
+        serverName,
+        message: 'MCP tools discovered',
+        tools,
+        availableTools: formatMCPServerTools(serverName, tools),
+      },
+    };
+  }
   if (!serverConfig?.inspectionFailed) {
     return { serverConfig };
   }

@@ -190,6 +190,7 @@ async function reinitMCPServer({
           idOnTheSource: user?.idOnTheSource,
         })),
       user?.id,
+      signal,
     );
     if (resolution.result) {
       return resolution.result;

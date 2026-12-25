@@ -4961,6 +4961,10 @@ export const configSchema = z.object({
         })
         .optional(),
       timeoutMs: z.number().int().min(100).max(30000).default(3000),
+      /** MT-published logical servers. Each must also have the same enterprise ACL binding. */
+      mcpGateway: z
+        .record(z.string().regex(/^[a-zA-Z0-9_.-]{1,160}$/), z.string().min(1).max(160))
+        .optional(),
       mcpServers: z.record(z.string(), z.string().min(1)).default({}),
       skills: z.record(z.string().regex(/^[a-f0-9]{24}$/), z.string().min(1)).default({}),
     })
