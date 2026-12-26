@@ -13,6 +13,7 @@ import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import { useCodeBlockContext, useMediaContext } from '~/Providers';
 import CodeBlock from '~/components/Messages/Content/CodeBlock';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
+import GraphEvidenceCard from './GraphEvidenceCard';
 import { useFileDownload } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
@@ -40,14 +41,17 @@ export const code: React.ElementType = memo(function MarkdownCode({
     permissionType: PermissionTypes.RUN_CODE,
     permission: Permissions.USE,
   });
-  const match = /language-(\w+)/.exec(className ?? '');
+  const match = /language-([\w-]+)/.exec(className ?? '');
   const lang = match && match[1];
   const isMath = lang === 'math';
   const isMermaid = lang === 'mermaid';
+  const isGraphCard = lang === 'mt-graph-card';
   const isSingleLine = isSingleLineCode(children);
 
   const { getNextIndex, getNextMermaidIndex, resetCounter } = useCodeBlockContext();
-  const blockIndex = useRef(getNextIndex(isMath || isMermaid || isSingleLine)).current;
+  const blockIndex = useRef(
+    getNextIndex(isMath || isMermaid || isGraphCard || isSingleLine),
+  ).current;
   /* Mermaid fences do not consume a code-block index, so every one of them in a
    * message would otherwise share `blockIndex` and collapse onto a single
    * artifact id. They carry their own sequence instead. */
@@ -59,6 +63,9 @@ export const code: React.ElementType = memo(function MarkdownCode({
 
   if (isMath) {
     return <>{children}</>;
+  } else if (isGraphCard) {
+    const content = typeof children === 'string' ? children : String(children);
+    return <GraphEvidenceCard raw={content} />;
   } else if (isMermaid) {
     const content = typeof children === 'string' ? children : String(children);
     return (
@@ -89,11 +96,14 @@ export const codeNoExecution: React.ElementType = memo(function MarkdownCodeNoEx
   className,
   children,
 }: TCodeProps) {
-  const match = /language-(\w+)/.exec(className ?? '');
+  const match = /language-([\w-]+)/.exec(className ?? '');
   const lang = match && match[1];
 
   if (lang === 'math') {
     return children;
+  } else if (lang === 'mt-graph-card') {
+    const content = typeof children === 'string' ? children : String(children);
+    return <GraphEvidenceCard raw={content} />;
   } else if (lang === 'mermaid') {
     const content = typeof children === 'string' ? children : String(children);
     return <Mermaid>{content}</Mermaid>;

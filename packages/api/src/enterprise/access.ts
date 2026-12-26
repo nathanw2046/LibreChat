@@ -400,6 +400,40 @@ export function createEnterpriseAccess(
         else if (!(await fresh('mt_knowledge'))) throw new EnterpriseAccessError();
       },
       resumed,
+      async (baseId, card, proof, signal) => {
+        if (
+          !scope ||
+          scope !== storage.getStore() ||
+          scope.knowledge !== turn ||
+          !config ||
+          settings !== config ||
+          !resource
+        )
+          return false;
+        const timeout = AbortSignal.timeout(config.timeoutMs ?? 3000);
+        const token = await currentToken(scope);
+        const deadline = executionSignal(signal ? AbortSignal.any([signal, timeout]) : timeout);
+        const response = await request(
+          new URL('/api/v1/integrations/librechat/knowledge/graph-cards/verify', config.url).href,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: 'Bearer ' + token,
+              'Content-Type': 'application/json',
+              'X-MT-Graph-Proof': proof,
+            },
+            body: JSON.stringify({ base_id: baseId, card }),
+            redirect: 'error',
+            signal: deadline,
+          },
+        );
+        await response.body?.cancel().catch(() => undefined);
+        return (
+          response.status === 200 &&
+          !response.redirected &&
+          response.headers.get('X-MT-Graph-Card-Verified') === proof
+        );
+      },
     );
     if (scope) scope.knowledge = turn;
     return turn;

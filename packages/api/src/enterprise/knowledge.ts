@@ -62,7 +62,7 @@ export function hasKnowledgeTool(agent: KnowledgeAgent): boolean {
 const unavailable = '本轮未能核实知识来源或访问权限，无法确认。请重新查询。';
 const unknown = '当前资料无法确认其余内容。';
 const marker =
-  /\[E\d+|knowledge_search_mcp_mt_knowledge|knowledge\/citations|citation_url|图谱关联 · (?:已|未)人工审核|X-MT-Graph-(?:Proof|Verified)|"proof"\s*:\s*"[a-f0-9]{64}"/i;
+  /\[E\d+|knowledge_search_mcp_mt_knowledge|knowledge\/citations|citation_url|图谱关联 · (?:已|未)人工审核|X-MT-Graph-(?:Proof|Verified|Card-Verified)|"proof"\s*:\s*"[a-f0-9]{64}"|"card_proof"\s*:\s*"[a-f0-9]{64}"|mt-graph-card/i;
 
 export function isKnowledgeHistory(message: {
   isCreatedByUser?: boolean;
@@ -75,12 +75,53 @@ export function isKnowledgeHistory(message: {
   );
 }
 
-// MT can supplement the ten ordinary results with at most two graph originals.
+// MT can supplement the ten ordinary results with at most two graph originals
+// (or up to 6 in negotiated Property Graph mode) plus at most two verified GraphCards.
 // Parse the envelope first so invalid supplements can never become base items.
 const receipt = z.object({
-  count: z.number().int().min(0).max(12),
-  items: z.array(z.unknown()).max(12),
+  count: z.number().int().min(0).max(16),
+  items: z.array(z.unknown()).max(16),
+  graph_cards: z.array(z.unknown()).max(2).optional(),
 });
+const graphCardHopSchema = z.object({
+  source: z.string().trim().min(1).max(120),
+  source_type: z.string().max(64).optional().default(''),
+  predicate: z.string().trim().min(1).max(120),
+  target: z.string().trim().min(1).max(120),
+  target_type: z.string().max(64).optional().default(''),
+  polarity: z.enum(['positive', 'negative']).optional().default('positive'),
+  conditions: z.array(z.string().trim().min(1).max(200)).max(6).optional().default([]),
+  exceptions: z.array(z.string().trim().min(1).max(200)).max(6).optional().default([]),
+  review: z.enum(['approved', 'unreviewed']),
+  page: z.number().int().positive(),
+  citation_url: z.string().max(1024),
+  doc_title: z.string().max(512).optional().default(''),
+});
+const graphCardAttrSchema = z.object({
+  key: z.string().trim().min(1).max(64),
+  value: z.string().trim().min(1).max(200),
+  unit: z.string().max(32).optional().default(''),
+  polarity: z.enum(['positive', 'negative']).optional().default('positive'),
+  conditions: z.array(z.string().trim().min(1).max(200)).max(6).optional().default([]),
+  exceptions: z.array(z.string().trim().min(1).max(200)).max(6).optional().default([]),
+  review: z.enum(['approved', 'unreviewed']),
+  page: z.number().int().positive(),
+  citation_url: z.string().max(1024),
+  doc_title: z.string().max(512).optional().default(''),
+});
+const graphCardSchema = z.object({
+  card_id: z.string().max(80).optional(),
+  kind: z.enum(['path', 'attributes']),
+  base_id: z.string().trim().min(1).max(160),
+  review: z.enum(['approved', 'unreviewed']),
+  entity_name: z.string().max(120).optional().default(''),
+  entity_type: z.string().max(64).optional().default(''),
+  hops: z.array(graphCardHopSchema).max(3).optional().default([]),
+  attributes: z.array(graphCardAttrSchema).max(8).optional().default([]),
+  card_proof: z.string().regex(/^[a-f0-9]{64}$/),
+  verify_payload: z.record(z.string(), z.unknown()),
+});
+type ParsedGraphCard = z.infer<typeof graphCardSchema>;
 const graph = z
   .object({
     review: z.enum(['approved', 'unreviewed']),
@@ -224,6 +265,7 @@ export class KnowledgeTurn {
   readonly publicParts: Part[] = [];
   private readonly sources = new Map<string, Source>();
   private readonly ids = new Map<string, Source>();
+  private readonly cards: ParsedGraphCard[] = [];
   private pending = 0;
   private sealed = false;
   private used = false;
@@ -238,6 +280,12 @@ export class KnowledgeTurn {
     ) => Promise<string>,
     private readonly authorize: () => Promise<void>,
     private resumed = false,
+    private readonly verifyCard?: (
+      baseId: string,
+      card: Record<string, unknown>,
+      proof: string,
+      signal?: AbortSignal,
+    ) => Promise<boolean>,
   ) {}
 
   begin(valid: boolean): (raw: unknown) => string {
@@ -250,12 +298,13 @@ export class KnowledgeTurn {
       received = true;
       try {
         if (typeof raw !== 'string' || raw.length > 1024 * 1024) throw new Error(unavailable);
-        const { count, items } = receipt.parse(JSON.parse(raw));
+        const { count, items, graph_cards: rawCards } = receipt.parse(JSON.parse(raw));
         if (count !== items.length) throw new Error(unavailable);
         const sources = new Set<Source>();
         const hasGraph = (item: unknown) =>
           item !== null && typeof item === 'object' && ('graph' in item || 'graph_base' in item);
         const supplements = items.filter(hasGraph).length;
+        const maxSupplements = rawCards?.length ? 6 : 2;
         let bases = count - supplements;
         if (bases > 10) throw new Error(unavailable);
         let appended = false;
@@ -264,7 +313,7 @@ export class KnowledgeTurn {
             sources.add(this.register(entry.parse(item)));
             continue;
           }
-          if (supplements > 2) continue;
+          if (supplements > maxSupplements) continue;
           try {
             const parsed = entry.parse(item);
             if (!parsed.graph) continue;
@@ -280,6 +329,35 @@ export class KnowledgeTurn {
           }
         }
         if (count && !sources.size) throw new Error(unavailable);
+        // Defensively register optional GraphCards strictly server-side (never sent to LLM).
+        if (Array.isArray(rawCards)) {
+          for (const candidate of rawCards.slice(0, 2)) {
+            if (this.cards.length >= 2) break;
+            try {
+              const parsedCard = graphCardSchema.parse(candidate);
+              const refs = parsedCard.kind === 'path' ? parsedCard.hops : parsedCard.attributes;
+              if (!refs.length) continue;
+              const allValid = refs.every((r) => {
+                try {
+                  const u = new URL(r.citation_url);
+                  return (
+                    /^https?:$/.test(u.protocol) &&
+                    u.origin === this.origin &&
+                    r.citation_url === this.origin + u.pathname &&
+                    this.sources.has(u.pathname)
+                  );
+                } catch {
+                  return false;
+                }
+              });
+              if (allValid && !this.cards.some((c) => c.card_proof === parsedCard.card_proof)) {
+                this.cards.push(parsedCard);
+              }
+            } catch {
+              // Invalid optional card is silently dropped without poisoning base items.
+            }
+          }
+        }
         const results = Array.from(sources, ({ id, text, graph }) => ({
           id,
           text: markSentences(text, id),
@@ -765,6 +843,62 @@ export class KnowledgeTurn {
       output.push('图号和图位仅供查阅，图中内容尚未核实。');
     }
     if (partial) output.push(unknown);
+    // Verify optional structured GraphCards right before final delivery; strip card_proof & base_id.
+    // Any verification failure or revocation silently drops the card without affecting the base answer.
+    if (!verified && this.cards.length > 0 && this.verifyCard && !signal?.aborted) {
+      for (const card of this.cards.slice(0, 2)) {
+        try {
+          const ok = await this.verifyCard(
+            card.base_id,
+            card.verify_payload,
+            card.card_proof,
+            signal,
+          );
+          if (!ok || signal?.aborted) continue;
+          const sanitized =
+            card.kind === 'path'
+              ? {
+                  kind: 'path',
+                  review: card.review,
+                  hops: card.hops.map((h) => ({
+                    source: h.source,
+                    source_type: h.source_type,
+                    predicate: h.predicate,
+                    target: h.target,
+                    target_type: h.target_type,
+                    polarity: h.polarity,
+                    conditions: h.conditions,
+                    exceptions: h.exceptions,
+                    page: h.page,
+                    review: h.review,
+                    citation_url: h.citation_url,
+                    doc_title: h.doc_title,
+                  })),
+                }
+              : {
+                  kind: 'attributes',
+                  entity_name: card.entity_name,
+                  entity_type: card.entity_type,
+                  review: card.review,
+                  attributes: card.attributes.map((a) => ({
+                    key: a.key,
+                    value: a.value,
+                    unit: a.unit,
+                    polarity: a.polarity,
+                    conditions: a.conditions,
+                    exceptions: a.exceptions,
+                    page: a.page,
+                    review: a.review,
+                    citation_url: a.citation_url,
+                    doc_title: a.doc_title,
+                  })),
+                };
+          output.push('```mt-graph-card\n' + JSON.stringify(sanitized) + '\n```');
+        } catch {
+          // Drop failed/revoked card cleanly while preserving verified base answer.
+        }
+      }
+    }
     await this.authorize();
     return output.join('\n\n');
   }

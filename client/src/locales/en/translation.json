@@ -4157,5 +4157,16 @@
   "com_ui_output_length_body": "The response was truncated at the maximum output length. Everything above is preserved. Click below to continue generating from where it stopped.",
   "com_ui_output_length_continue": "Continue generating",
   "com_ui_output_length_continue_prompt": "Please continue generating from where you stopped without repeating what was already written.",
-  "com_ui_output_length_dismiss": "Dismiss output length notice"
+  "com_ui_output_length_dismiss": "Dismiss output length notice",
+  "com_ui_graph_card_path_title": "Graph reasoning path evidence ({{0}} hops)",
+  "com_ui_graph_card_attr_title": "Graph entity attribute evidence · {{0}} ({{1}} items)",
+  "com_ui_graph_card_approved": "Reviewed",
+  "com_ui_graph_card_unreviewed": "Unreviewed",
+  "com_ui_graph_card_negative": "Prohibited / Negative",
+  "com_ui_graph_card_condition": "Condition: {{0}}",
+  "com_ui_graph_card_exception": "Exception: {{0}}",
+  "com_ui_graph_card_page": "Page {{0}}",
+  "com_ui_graph_card_doc_page": "{{0}} · Page {{1}}",
+  "com_ui_graph_card_view_source": "View source page",
+  "com_ui_graph_card_predicate_arrow": "─ {{0}} →"
 }

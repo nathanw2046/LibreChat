@@ -1474,5 +1474,16 @@
   "com_ui_output_length_body": "内容已按当前单次输出上限截断，以上内容已保留。点击下方按钮可从断点继续生成。",
   "com_ui_output_length_continue": "继续生成",
   "com_ui_output_length_continue_prompt": "请紧接上文断点继续输出剩余内容，不要重复已输出部分。",
-  "com_ui_output_length_dismiss": "关闭输出长度提示"
+  "com_ui_output_length_dismiss": "关闭输出长度提示",
+  "com_ui_graph_card_path_title": "图谱推理路径依据（{{0}} 跳）",
+  "com_ui_graph_card_attr_title": "图谱实体属性依据 · {{0}}（{{1}} 项）",
+  "com_ui_graph_card_approved": "已人工审核",
+  "com_ui_graph_card_unreviewed": "未人工审核",
+  "com_ui_graph_card_negative": "禁止 / 否定条款",
+  "com_ui_graph_card_condition": "前提：{{0}}",
+  "com_ui_graph_card_exception": "例外：{{0}}",
+  "com_ui_graph_card_page": "第 {{0}} 页",
+  "com_ui_graph_card_doc_page": "{{0}} · 第 {{1}} 页",
+  "com_ui_graph_card_view_source": "查看原页",
+  "com_ui_graph_card_predicate_arrow": "─ {{0}} →"
 }

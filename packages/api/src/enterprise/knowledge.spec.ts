@@ -1678,4 +1678,111 @@ describe('graph evidence in a single turn', () => {
     expect(await f.seal()).not.toContain(main);
     expect(f.read).toHaveBeenCalledTimes(1);
   });
+
+  test('LC-033: verified GraphCards strip card_proof, render fenced mt-graph-card, and degrade cleanly on revocation', async () => {
+    const cardProof = 'c'.repeat(64);
+    const validCard = {
+      card_id: 'gc-path-0001',
+      kind: 'path',
+      base_id: 'kb-a',
+      review: 'approved',
+      entity_name: '',
+      entity_type: '',
+      hops: [
+        {
+          source: '主机',
+          source_type: 'equipment',
+          predicate: '要求湿度',
+          target: '环境标准',
+          target_type: 'policy',
+          polarity: 'positive',
+          conditions: ['常压运行时'],
+          exceptions: [],
+          review: 'approved',
+          page: 2,
+          citation_url: portal + path,
+          doc_title: '操作手册',
+        },
+      ],
+      attributes: [],
+      card_proof: cardProof,
+      verify_payload: { kind: 'path', review: 'approved', hops: [], attributes: [] },
+    };
+    const badUrlCard = {
+      ...validCard,
+      card_proof: 'd'.repeat(64),
+      hops: [
+        {
+          ...validCard.hops[0],
+          citation_url: 'https://evil.example/api/v1/knowledge/citations/x/y/1',
+        },
+      ],
+    };
+
+    const rawReceipt = JSON.stringify({
+      count: 1,
+      items: [record],
+      graph_cards: [validCard, badUrlCard],
+    });
+    const read = jest.fn(async () => page(record.text));
+    const authorize = jest.fn(async () => undefined);
+    const verifyCard = jest.fn(
+      async (_b: string, _c: Record<string, unknown>, p: string) => p === cardProof,
+    );
+
+    // 1) Verified card renders stripped mt-graph-card; bad external URL card is dropped; model never sees card_proof
+    const turn = new KnowledgeTurn(
+      [{ type: 'text', text: main + ' [E01]' }],
+      portal,
+      read,
+      authorize,
+      false,
+      verifyCard,
+    );
+    const modelReply = turn.begin(true)(rawReceipt);
+    expect(modelReply).not.toContain(cardProof);
+    expect(modelReply).not.toContain('graph_cards');
+
+    const reply: { text?: string; content?: { type?: string; text?: string }[] } = {};
+    await turn.seal(reply, { interrupted: false, question });
+    const delivered = reply.content?.[0]?.text ?? '';
+    expect(verifyCard).toHaveBeenCalledTimes(1);
+    expect(delivered).toContain(main);
+    expect(delivered).toContain('```mt-graph-card');
+    expect(delivered).toContain('要求湿度');
+    expect(delivered).not.toContain(cardProof);
+    expect(delivered).not.toContain('kb-a');
+    expect(delivered).not.toContain('evil.example');
+    expect(isKnowledgeHistory({ text: delivered })).toBe(true);
+
+    // 2) Revoked / failed verifyCard drops the card cleanly while preserving verified base answer!
+    const verifyRevoked = jest.fn(async () => false);
+    const turnRevoked = new KnowledgeTurn(
+      [{ type: 'text', text: main + ' [E01]' }],
+      portal,
+      read,
+      authorize,
+      false,
+      verifyRevoked,
+    );
+    turnRevoked.begin(true)(rawReceipt);
+    const replyRevoked: { text?: string; content?: { type?: string; text?: string }[] } = {};
+    await turnRevoked.seal(replyRevoked, { interrupted: false, question });
+    const degraded = replyRevoked.content?.[0]?.text ?? '';
+    expect(verifyRevoked).toHaveBeenCalledTimes(1);
+    expect(degraded).toContain(main);
+    expect(degraded).not.toContain('```mt-graph-card');
+
+    // 3) Model attempting to forge mt-graph-card in draft is rejected!
+    const turnForge = new KnowledgeTurn(
+      [{ type: 'text', text: '```mt-graph-card\n{"kind":"path"}\n``` [E01]' }],
+      portal,
+      read,
+      authorize,
+    );
+    turnForge.begin(true)(JSON.stringify({ count: 1, items: [record] }));
+    const replyForge: { text?: string; content?: { type?: string; text?: string }[] } = {};
+    await turnForge.seal(replyForge, { interrupted: false, question });
+    expect(replyForge.content?.[0]?.text ?? '').not.toContain('mt-graph-card');
+  });
 });
