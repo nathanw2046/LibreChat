@@ -75,3 +75,20 @@ describe('MT attachment and quota errors', () => {
     expect(response?.content?.[response.content.length - 1]?.text).not.toContain('统计口径');
   });
 });
+
+it('keeps a limited answer visible without treating a missing answer as successful', () => {
+  const tool = { type: 'tool_call' };
+  const result = { content: [tool, { type: 'text', text: '已有结果' }] };
+  const options = { question: '销售', interrupted: false, automaticLimit: 'calls' as const };
+  expect(applyFinalAnswerGuard(result, options)).toBe(false);
+  expect(applyFinalAnswerGuard(result, options)).toBe(false);
+  expect(result.content).toHaveLength(3);
+  expect(result.content[2]).toMatchObject({ text: expect.stringContaining('次数已达上限') });
+  const incomplete = { content: [tool] };
+  expect(applyFinalAnswerGuard(incomplete, { ...options, automaticLimit: 'deadline' })).toBe(true);
+  expect(incomplete).toMatchObject({ unfinished: true });
+  expect(incomplete.content[1]).toMatchObject({ text: expect.stringContaining('时间已到') });
+  const cancelled = { content: [tool] };
+  expect(applyFinalAnswerGuard(cancelled, { ...options, interrupted: true })).toBe(false);
+  expect(cancelled.content).toEqual([tool]);
+});

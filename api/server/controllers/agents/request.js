@@ -9,6 +9,7 @@ const {
 } = require('librechat-data-provider');
 const {
   applyFinalAnswerGuard,
+  enterpriseAccess,
   persistedReasoningOverrideFields,
   getViolationInfo,
   applyForcedTemporaryRequest,
@@ -2308,7 +2309,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         signal: job.abortController.signal,
       };
       await client?.options?.knowledge?.seal(responseMessage, delivery);
-      missingFinalAnswer ||= applyFinalAnswerGuard(responseMessage, delivery);
+      missingFinalAnswer ||= applyFinalAnswerGuard(responseMessage, {
+        ...delivery,
+        automaticLimit: enterpriseAccess?.automaticLimit(),
+      });
       return terminalClaim != null;
     };
     const disposeBackgroundClient = () => {

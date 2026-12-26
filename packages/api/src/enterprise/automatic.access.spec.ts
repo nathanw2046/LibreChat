@@ -145,3 +145,55 @@ it('rejects a result when the final catalog recheck consumes the remaining budge
     clock.mockRestore();
   }
 });
+
+it('counts a parallel batch separately from authorized calls and actual dispatch', async () => {
+  const { access, run } = setup();
+  await run(async () => {
+    await access.automatic('Sales', async () => ['sales']);
+    const name = 'query_mcp_sales';
+    const outcomes = await Promise.allSettled([access.assertTool(name), access.assertTool(name)]);
+    expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1);
+    access.recordAutomaticDispatch(name);
+    await access.assertResult(name);
+    expect(access.finishAutomaticTool()).toMatchObject({
+      reason: 'calls',
+      requested: 2,
+      admitted: 1,
+      dispatched: 1,
+    });
+    expect(access.automaticLimit()).toBe('calls');
+    expect(access.finishAutomaticTool()).toBeUndefined();
+    await expect(access.assertTool(name)).rejects.toMatchObject({ code: 'auto_mcp_unavailable' });
+    expect(() => access.recordAutomaticDispatch(name)).toThrow();
+  });
+  await run(async () => {
+    expect(access.automaticLimit()).toBeUndefined();
+    expect(access.finishAutomaticTool()).toBeUndefined();
+  });
+});
+
+it('does not cut off legitimate intermediate calls, but checks time again at dispatch', async () => {
+  const { access, run } = setup();
+  access.configure({ ...config, autoMcp: { ...config.autoMcp, maxCalls: 3 } });
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(2000);
+  try {
+    await run(async () => {
+      const name = 'query_mcp_sales';
+      await access.automatic('Sales', async () => ['sales']);
+      await access.assertTool(name);
+      access.recordAutomaticDispatch(name);
+      expect(access.finishAutomaticTool()).toBeUndefined();
+      await access.assertTool(name);
+      clock.mockReturnValue(2000 + config.autoMcp.durationMs);
+      expect(() => access.recordAutomaticDispatch(name)).toThrow();
+      expect(access.finishAutomaticTool()).toMatchObject({
+        reason: 'deadline',
+        requested: 2,
+        admitted: 2,
+        dispatched: 1,
+      });
+    });
+  } finally {
+    clock.mockRestore();
+  }
+});

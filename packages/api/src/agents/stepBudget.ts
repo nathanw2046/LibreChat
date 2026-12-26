@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
-import type { HookCallback } from '@librechat/agents';
+import type { HookCallback, IState, Run } from '@librechat/agents';
+import type { EnterpriseAccess } from '~/enterprise/access';
 
 /**
  * Graph supersteps a single tool-calling round costs: the tool node that runs the
@@ -102,5 +103,36 @@ export function createStepBudgetHook({
       `[stepBudget] Tool round ${roundsUsed} of a ${recursionLimit}-step budget; ~${remaining} rounds left, nudging the model to converge.`,
     );
     return { additionalContext: buildBudgetNotice(remaining) };
+  };
+}
+
+/** Stop offering exhausted MCPs before the graph binds tools for its next model call.
+ * Replace only the run's own lists. Never edit the published catalog, the shared
+ * tool registry, or a sibling conversation's arrays. Execution guards stay active.
+ */
+export function createAutomaticBudgetHook(
+  graphForRun: () => Run<IState>['Graph'],
+  access: Pick<EnterpriseAccess, 'finishAutomaticTool'>,
+): HookCallback<'PostToolUse' | 'PostToolUseFailure'> {
+  return async (input, signal) => {
+    if (signal.aborted) return {};
+    const graph = graphForRun();
+    if (!graph || (input.agentId != null && input.agentId !== graph.defaultAgentId)) return {};
+    const agent = graph.agentContexts.get(graph.defaultAgentId);
+    if (!agent) return {};
+    const budget = access.finishAutomaticTool();
+    if (!budget) return {};
+    const { names, ...counts } = budget;
+    const keep = (tool: object) =>
+      !('name' in tool && typeof tool.name === 'string' && names.has(tool.name));
+    agent.toolDefinitions = agent.toolDefinitions?.filter(keep);
+    agent.tools = agent.tools?.filter(keep);
+    agent.graphTools = agent.graphTools?.filter(keep);
+    logger.info('[automaticMCP] Query limit reached', counts);
+    return {
+      additionalContext:
+        'Automatic MCP queries have ended for this turn. Answer now using only verified results already received. ' +
+        'Explain the query limit and identify any missing evidence. Do not retry or invent missing data.',
+    };
   };
 }

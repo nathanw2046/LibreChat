@@ -130,6 +130,7 @@ import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hi
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
+import { createStepBudgetHook, createAutomaticBudgetHook } from '~/agents/stepBudget';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
@@ -148,9 +149,9 @@ import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
 import { getAgentCheckpointer } from '~/agents/checkpointer';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
-import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
 import { buildLangfuseConfig } from '~/langfuse/config';
+import { enterpriseAccess } from '~/enterprise/access';
 import { getCustomEndpointConfig } from '~/app/config';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
@@ -3208,6 +3209,13 @@ export async function createRun({
    * untouched; `additionalContexts` accumulate independently of injected messages.
    */
   hooks = hooks ?? new HookRegistry();
+  // PostToolBatch only fires for event-driven tools. Use the per-tool events
+  // so direct MCP invocations and failed calls also retire exhausted tools.
+  if (enterpriseAccess.hasAutomaticTools()) {
+    const retire = createAutomaticBudgetHook(() => run.Graph, enterpriseAccess);
+    hooks.register('PostToolUse', { hooks: [retire], internal: true });
+    hooks.register('PostToolUseFailure', { hooks: [retire], internal: true });
+  }
   hooks.register('PostToolBatch', {
     hooks: [
       createStepBudgetHook({

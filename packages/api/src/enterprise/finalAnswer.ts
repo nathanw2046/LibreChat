@@ -21,8 +21,8 @@ function attachmentFailure(content: (ResponsePart | null)[], chinese: boolean): 
       if (detail?.type !== 'upstream_model_error' || typeof detail.message !== 'string') continue;
       if (detail.status === 429 && /员工额度不足|模型额度不足/.test(detail.message)) {
         return chinese
-          ? '员工模型额度不足，请降低单次输出上限或申请额度。'
-          : 'Employee model quota is insufficient. Reduce the output limit or request more quota.';
+          ? '员工模型额度不足，请等待下个额度周期或申请增加额度。'
+          : 'Employee model quota is insufficient. Wait for the next quota period or request more quota.';
       }
       if (
         detail.status === 422 &&
@@ -43,9 +43,10 @@ function attachmentFailure(content: (ResponsePart | null)[], chinese: boolean): 
 /** Mutates the same response that BaseClient is about to persist. No I/O or retries. */
 export function applyFinalAnswerGuard(
   response: FinalResponse | null | undefined,
-  options: { interrupted: boolean; question?: string },
+  options: { interrupted: boolean; question?: string; automaticLimit?: 'calls' | 'deadline' },
 ): boolean {
   if (!response || options.interrupted || response.unfinished === true) return false;
+  const chinese = /[\u3400-\u9fff]/.test(options.question ?? '');
   const content = response.content ?? [];
   const lastTool = content.reduce(
     (last, part, index) => (part?.type === 'tool_call' ? index : last),
@@ -59,20 +60,41 @@ export function applyFinalAnswerGuard(
       part.type ?? '',
     );
   });
+  // Deliver the limit even if the model ignores the instruction. Never turn
+  // a missing answer into success by counting the notice itself as content.
+  let notice = '';
+  if (options.automaticLimit && lastTool >= 0) {
+    const timedOut = options.automaticLimit === 'deadline';
+    if (chinese) {
+      notice = timedOut
+        ? '本轮自动查询时间已到，未继续查询。'
+        : '本轮自动查询次数已达上限，未继续查询。';
+    } else {
+      notice = timedOut
+        ? 'The time limit for automatic queries was reached. No further queries were made.'
+        : 'The automatic query limit was reached. No further queries were made.';
+    }
+    const text = '\n\n' + notice;
+    if (hasVisible && !content.some((part) => part?.type === 'text' && part.text === text)) {
+      response.content = [...content, { type: 'text', text }];
+    }
+  }
   if (
     hasVisible ||
     (lastTool < 0 && response.text?.trim() && !content.some((p) => p?.type === 'think'))
   ) {
     return false;
   }
-  const chinese = /[\u3400-\u9fff]/.test(options.question ?? '');
   const failure = attachmentFailure(content, chinese);
   const message =
     failure ??
     (chinese
       ? '本次回答未完成：模型未生成最终答复。已有查询记录已保留，但不能据此确认完整统计结果。请重试并明确日期和统计口径；系统不会估算或编造缺失数据。'
       : 'This response is incomplete: the model did not produce a final answer. Existing query records were preserved, but they do not establish a complete result. Please retry with explicit dates and metric definitions. Missing data has not been estimated.');
-  response.content = [...content, { type: 'text', text: message }];
+  response.content = [
+    ...content,
+    { type: 'text', text: notice ? notice + ' ' + message : message },
+  ];
   response.unfinished = true;
   // This describes observed missing content, not an invented upstream finish reason.
   response.finish_reason ??= failure ? 'request_rejected' : 'missing_final_answer';

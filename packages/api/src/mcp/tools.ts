@@ -66,7 +66,10 @@ export function createMCPStructuredTool(
           withToolApprovalTransport(
             invocation,
             () =>
-              enterpriseAccess.gateway.run(fields.name, identity, () => func(input, childConfig)),
+              enterpriseAccess.gateway.run(fields.name, identity, () => {
+                enterpriseAccess.recordAutomaticDispatch(fields.name);
+                return func(input, childConfig);
+              }),
             approvalInvocation,
           ),
       );

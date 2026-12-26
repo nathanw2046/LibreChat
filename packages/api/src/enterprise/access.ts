@@ -24,6 +24,7 @@ interface Settings {
   skills?: Record<string, string>;
   autoMcp?: AutomaticSettings;
 }
+type AutomaticLimit = 'calls' | 'deadline';
 interface Scope extends GatewayScope {
   knowledge?: KnowledgeTurn;
   token?: string;
@@ -32,6 +33,9 @@ interface Scope extends GatewayScope {
   automatic?: {
     plan: AutomaticPlan;
     calls: number;
+    requested: number;
+    dispatched: number;
+    limit?: AutomaticLimit;
     deadline: number;
     native: () => Promise<string[]>;
     resources: ReadonlyMap<string, string>;
@@ -84,6 +88,18 @@ export interface EnterpriseAccess {
     identity?: KnowledgeIdentity,
   ): ((raw: unknown) => string) | undefined;
   assertTool(name: string): Promise<void>;
+  recordAutomaticDispatch(name: string): void;
+  automaticLimit(): AutomaticLimit | undefined;
+  hasAutomaticTools(): boolean;
+  finishAutomaticTool():
+    | {
+        reason: AutomaticLimit;
+        names: ReadonlyMap<string, string>;
+        requested: number;
+        admitted: number;
+        dispatched: number;
+      }
+    | undefined;
   assertResult(name: string): Promise<void>;
   executionSignal(signal?: AbortSignal): AbortSignal | undefined;
   automatic(
@@ -281,6 +297,8 @@ export function createEnterpriseAccess(
     scope.automatic = {
       plan,
       calls: 0,
+      requested: 0,
+      dispatched: 0,
       deadline: Date.now() + plan.settings.durationMs,
       native,
       resources: new Map(Object.entries(config.mcpServers ?? {})),
@@ -452,15 +470,46 @@ export function createEnterpriseAccess(
     );
   }
 
+  // Keep budget state in this authenticated request, including parallel tool calls.
+  const finishAutomaticTool: EnterpriseAccess['finishAutomaticTool'] = () => {
+    const state = storage.getStore()?.automatic;
+    if (!state?.plan.tools.size || state.limit) return;
+    if (Date.now() >= state.deadline) state.limit = 'deadline';
+    else if (state.calls >= state.plan.settings.maxCalls) state.limit = 'calls';
+    else return;
+    return {
+      reason: state.limit,
+      names: state.plan.tools,
+      requested: state.requested,
+      admitted: state.calls,
+      dispatched: state.dispatched,
+    };
+  };
+
+  function recordAutomaticDispatch(name: string): void {
+    const state = storage.getStore()?.automatic;
+    if (state?.plan.tools.has(name)) {
+      // A parallel call may have reached the cap after this one was admitted.
+      if (state.dispatched >= state.calls || Date.now() >= state.deadline)
+        throw new AutomaticMCPError();
+      state.dispatched++;
+    }
+  }
+
   async function assertTool(name: string): Promise<void> {
     await assertMetacticCommercial();
     const scope = storage.getStore();
     if (scope?.automatic && name.includes(Constants.mcp_delimiter)) {
       const state = scope.automatic;
       if (!state.plan.tools.has(name)) throw new EnterpriseAccessError();
+      state.requested++;
       await assertResult(name);
       // Check after awaited authorization: concurrent calls cannot overrun the budget.
-      if (Date.now() >= state.deadline || state.calls >= state.plan.settings.maxCalls)
+      if (
+        state.limit ||
+        Date.now() >= state.deadline ||
+        state.calls >= state.plan.settings.maxCalls
+      )
         throw new AutomaticMCPError();
       state.calls++;
       return;
@@ -525,6 +574,10 @@ export function createEnterpriseAccess(
     prepareKnowledge,
     beginKnowledge,
     assertTool,
+    recordAutomaticDispatch,
+    finishAutomaticTool,
+    hasAutomaticTools: () => !!storage.getStore()?.automatic?.plan.tools.size,
+    automaticLimit: () => storage.getStore()?.automatic?.limit,
     assertResult,
     executionSignal,
     automatic,

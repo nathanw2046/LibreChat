@@ -1,4 +1,4 @@
-# Automatic MCP routing (candidate, MT #118)
+# Automatic MCP routing (MT #118, #121)
 
 ## User behavior
 
@@ -64,16 +64,23 @@ also fail closed. Whole reviewed tool sets are bounded, never silently truncated
    `/v1/chat/completions`, with the authenticated employee's existing server-side CD
    access token. The default model is MT `deepseek`; its own permission/quota/metering
    remain authoritative. There are no new upstream secrets and no silent model fallback.
-4. The selector sees only the current question and authorized curated descriptions;
-   only exact allowlisted IDs can be accepted. Empty/ambiguous selection loads no MCP.
-   No retry or source substitution occurs automatically. Follow-up questions without
-   sufficient current context may require clarification (history routing is not added).
+4. The selector receives the current question, bounded prior user questions from
+   its parent chain and authorized curated descriptions. Only exact allowlisted IDs
+   can be accepted. Empty selection loads no MCP. There is no automatic retry or
+   source substitution. A follow-up may still need clarification.
 5. Load exact reviewed tools via the native LC loader; verify parameter fingerprints
    and schema size. Skills cannot enlarge this set. Actual native MCP tool traces remain.
 6. Each real MCP call rechecks MT grants and native access, then atomically consumes
    the request-scoped call budget. The deadline is forwarded as an abort signal and
    checked before new calls and result delivery. Cancellation of already accepted remote
    work is best effort. Results are withheld after a detected revocation.
+7. After a tool succeeds or fails, reaching the call cap or deadline removes this
+   turn's automatic MCPs from the primary agent's next model request. Previously
+   verified results remain available for a limited answer. A local notice records
+   the limit even if the model omits it. Missing answers remain unfinished and
+   cancelled turns stay cancelled. This does not change the employee token quota.
+   Diagnostics distinguish requests reaching the MCP wrapper, admissions and
+   transport dispatches. Parallel calls already admitted still check the deadline.
 
 Manual primary ephemeral chats continue selecting MCPs explicitly. Skill-added tools
 cannot add a different MCP beyond those selected by the user. Existing saved-Agent
