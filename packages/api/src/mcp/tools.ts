@@ -28,6 +28,21 @@ import { isToolHiddenFromModel } from './apps';
 type DynamicStructuredToolFields = ConstructorParameters<typeof DynamicStructuredTool>[0];
 type DynamicStructuredToolFunction = DynamicStructuredToolFields['func'];
 
+// Only measure the content handed to the model, excluding artifacts and raw receipts.
+function recordResultSize(content: unknown, started: number) {
+  let resultBytes: number | null = null;
+  try {
+    const text = typeof content === 'string' ? content : JSON.stringify(content);
+    if (text != null) resultBytes = Buffer.byteLength(text);
+  } catch {
+    // A non-serializable result must not change the outcome of the tool call.
+  }
+  logger.info('[MCP] Tool result size', {
+    resultBytes,
+    durationMs: Math.round(performance.now() - started),
+  });
+}
+
 export function createMCPStructuredTool(
   func: (
     input: Parameters<DynamicStructuredToolFunction>[0],
@@ -78,21 +93,12 @@ export function createMCPStructuredTool(
         if (!Array.isArray(result) || result.length !== 2 || isMCPToolResultError(result)) {
           throw new Error('Knowledge lookup unavailable');
         }
-        return [accept(result[0]), undefined];
+        const accepted = accept(result[0]);
+        recordResultSize(accepted, started);
+        return [accepted, undefined];
       }
-      // Measure model-facing content only. Avoid serializing binary artifacts or logging data.
       const content = Array.isArray(result) && result.length === 2 ? result[0] : result;
-      let resultBytes: number | null = null;
-      try {
-        const text = typeof content === 'string' ? content : JSON.stringify(content);
-        if (text != null) resultBytes = Buffer.byteLength(text);
-      } catch {
-        // A non-serializable result must not change the outcome of the tool call.
-      }
-      logger.info('[MCP] Tool result size', {
-        resultBytes,
-        durationMs: Math.round(performance.now() - started),
-      });
+      recordResultSize(content, started);
       if (Array.isArray(result) && result.length === 2 && isMCPToolResultError(result)) {
         return [
           new ToolMessage({
