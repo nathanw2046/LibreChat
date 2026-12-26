@@ -19,8 +19,31 @@ const ALLOWED_TOOL_ENV_KEYS = Object.freeze([
   'IMAGE_GEN_OAI_MODEL',
   'SD_WEBUI_URL',
   'WOLFRAM_APP_ID',
+  'RAG_API_URL',
+  'RAG_API_TOKEN',
 ]);
 const ALLOWED_TOOL_ENV_KEY_SET = new Set(ALLOWED_TOOL_ENV_KEYS);
+
+function normalizeManagedHttpUrl(rawValue) {
+  const trimmed = rawValue.trim();
+  // eslint-disable-next-line no-control-regex
+  if (!trimmed || /[\x00-\x20\x7f]/.test(trimmed) || trimmed.includes('${') || trimmed.includes('{{')) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname) {
+    return null;
+  }
+  if (parsed.username || parsed.password) {
+    return null;
+  }
+  return trimmed.replace(/\/+$/, '');
+}
 
 /** @type {Map<string, string | undefined>} */
 const managedEnvBaseline = new Map();
@@ -65,8 +88,26 @@ async function applyManagedToolEnv(envFilePath) {
       if (
         typeof value !== 'string' ||
         value.length > MAX_TOOL_ENV_VALUE_LENGTH ||
-        value.includes('\0')
+        // eslint-disable-next-line no-control-regex
+        /[\x00\r\n]/.test(value)
       ) {
+        continue;
+      }
+      if (key === 'RAG_API_URL') {
+        const cleanUrl = normalizeManagedHttpUrl(value);
+        if (!cleanUrl) {
+          continue;
+        }
+        nextManaged.set(key, cleanUrl);
+        continue;
+      }
+      if (key === 'RAG_API_TOKEN') {
+        const cleanToken = value.trim();
+        // eslint-disable-next-line no-control-regex
+        if (!cleanToken || /[\x00-\x1f\x7f]/.test(cleanToken)) {
+          continue;
+        }
+        nextManaged.set(key, cleanToken);
         continue;
       }
       nextManaged.set(key, value);

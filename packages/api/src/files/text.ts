@@ -34,6 +34,20 @@ function isMarkdownFile(file: Express.Multer.File): boolean {
   return MARKDOWN_EXTENSIONS_RE.test(file.originalname ?? '');
 }
 
+function resolveManagedRagToken(): string | null {
+  const raw = process.env.RAG_API_TOKEN?.trim();
+  if (!raw) {
+    return null;
+  }
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return null;
+    }
+  }
+  return raw;
+}
+
 /**
  * Attempts to parse text using RAG API, falls back to native text parsing.
  * @param params - The parameters object
@@ -80,7 +94,8 @@ export async function parseText({
     return parseTextNative(file);
   };
 
-  if (!process.env.RAG_API_URL) {
+  const ragApiUrl = process.env.RAG_API_URL?.trim().replace(/\/+$/, '');
+  if (!ragApiUrl) {
     logger.debug('[parseText] RAG_API_URL not defined');
     return nativeFallback();
   }
@@ -99,10 +114,21 @@ export async function parseText({
     return nativeFallback();
   }
 
+  const managedRagToken = resolveManagedRagToken();
+  const managedAuthHeaders = managedRagToken
+    ? {
+        Authorization: `Bearer ${managedRagToken}`,
+        'X-LC-User-Id': String(userId),
+      }
+    : undefined;
+
   try {
-    const healthResponse = await axios.get(`${process.env.RAG_API_URL}/health`, {
-      timeout: 10000,
-    });
+    const healthResponse = await axios.get(
+      `${ragApiUrl}/health`,
+      managedAuthHeaders
+        ? { headers: managedAuthHeaders, timeout: 10000 }
+        : { timeout: 10000 },
+    );
     if (healthResponse?.statusText !== 'OK' && healthResponse?.status !== 200) {
       logger.debug('[parseText] RAG API health check failed');
       return nativeFallback();
@@ -113,16 +139,24 @@ export async function parseText({
   }
 
   try {
-    const jwtToken = generateShortLivedToken(userId);
+    const bearerToken = managedRagToken ?? generateShortLivedToken(userId);
     const formData = new FormData();
     formData.append('file_id', file_id);
-    formData.append('file', createReadStream(file.path));
+    if (file.originalname || file.mimetype) {
+      formData.append('file', createReadStream(file.path), {
+        ...(file.originalname ? { filename: file.originalname } : {}),
+        ...(file.mimetype ? { contentType: file.mimetype } : {}),
+      });
+    } else {
+      formData.append('file', createReadStream(file.path));
+    }
 
     const formHeaders = formData.getHeaders();
 
-    const response = await axios.post(`${process.env.RAG_API_URL}/text`, formData, {
+    const response = await axios.post(`${ragApiUrl}/text`, formData, {
       headers: {
-        Authorization: `Bearer ${jwtToken}`,
+        Authorization: `Bearer ${bearerToken}`,
+        ...(managedRagToken ? { 'X-LC-User-Id': String(userId) } : {}),
         accept: 'application/json',
         ...formHeaders,
       },

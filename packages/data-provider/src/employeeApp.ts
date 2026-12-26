@@ -2,12 +2,18 @@ import { apiBaseUrl } from './api-endpoints';
 import request from './request';
 
 export type AppEmployee = { id: string; name: string; username: string };
+export type EmployeeAttachmentItem = {
+  id: string;
+  name: string;
+  kind?: 'text' | 'image';
+};
 export type EmployeeTurn = {
   id: string;
   question: string;
   answer: string;
   status: string;
-  attachment?: { id: string; name: string } | null;
+  attachment?: (EmployeeAttachmentItem & { items?: EmployeeAttachmentItem[] }) | null;
+  attachments?: EmployeeAttachmentItem[] | null;
 };
 export type EmployeeConversation = {
   id: string;
@@ -88,6 +94,7 @@ export const employeeAppService = {
       text: string;
       request_id: string;
       file_id?: string;
+      file_ids?: string[];
       history_file_ids?: string[];
     },
   ): Promise<EmployeeTurn> => request.post(messages(id), body),

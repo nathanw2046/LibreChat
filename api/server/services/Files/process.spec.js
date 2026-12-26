@@ -98,24 +98,34 @@ jest.mock('@librechat/api', () => {
       errorMetadata: contentProtected ? getSafeErrorMetadata(error) : error,
     };
   });
+  const RAG_OFFICE_DOCUMENT_MIMES = [
+    ...actualDataProvider.documentParserMimeTypes,
+    /^application\/(msword|rtf|epub\+zip|vnd\.ms-powerpoint)$/,
+    /^application\/vnd\.openxmlformats-officedocument\.presentationml\.(presentation|template)$/,
+    /^application\/vnd\.oasis\.opendocument\.(presentation|graphics)$/,
+  ];
   const getUploadExtractedTextPlan = jest.fn(
     ({ mimeType, fileConfig, ocrConfigured, ragConfigured }) => {
       const checkType = fileConfig.checkType;
       if (ocrConfigured && checkType(mimeType, fileConfig.ocr?.supportedMimeTypes ?? [])) {
         return UPLOAD_EXTRACTED_TEXT_PLANS.configuredOCR;
       }
+      const isRagOfficeDocument = RAG_OFFICE_DOCUMENT_MIMES.some((pattern) =>
+        pattern.test(mimeType),
+      );
+      if (
+        ragConfigured &&
+        (!actualDataProvider.isPermissiveMimeConfig(fileConfig.text?.supportedMimeTypes) ||
+          isRagOfficeDocument) &&
+        checkType(mimeType, fileConfig.text?.supportedMimeTypes ?? [])
+      ) {
+        return UPLOAD_EXTRACTED_TEXT_PLANS.configuredRAG;
+      }
       const isDocumentParserEligible = actualDataProvider.documentParserMimeTypes.some((pattern) =>
         pattern.test(mimeType),
       );
       if (!isDocumentParserEligible) {
         return null;
-      }
-      if (
-        ragConfigured &&
-        !actualDataProvider.isPermissiveMimeConfig(fileConfig.text?.supportedMimeTypes) &&
-        checkType(mimeType, fileConfig.text?.supportedMimeTypes ?? [])
-      ) {
-        return UPLOAD_EXTRACTED_TEXT_PLANS.configuredRAG;
       }
       return UPLOAD_EXTRACTED_TEXT_PLANS.documentParser;
     },
@@ -1005,19 +1015,31 @@ describe('processAgentFileUpload', () => {
       expect(getStrategyFunctions).not.toHaveBeenCalledWith(FileSources.document_parser);
     });
 
-    test('keeps the built-in document parser when text config is the permissive default', async () => {
-      process.env.RAG_API_URL = 'http://rag-api.test';
-      mergeFileConfig.mockReturnValue(
-        makeFileConfig({ textSupportedMimeTypes: [/^[\w.-]+\/[\w.-]+$/] }),
-      );
-      const { parseText } = require('@librechat/api');
-      const req = makeReq({ mimetype: DOCX_MIME, ocrConfig: null });
+    test.each([
+      ['PDF', 'application/pdf'],
+      ['DOCX', DOCX_MIME],
+      ['DOC', 'application/msword'],
+      ['XLSX', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+      ['XLS', 'application/vnd.ms-excel'],
+    ])(
+      'routes %s (%s) to RAG /text high-precision parser even when text config is the permissive default',
+      async (_label, mime) => {
+        process.env.RAG_API_URL = 'http://rag-api.test';
+        mergeFileConfig.mockReturnValue(
+          makeFileConfig({ textSupportedMimeTypes: [/^[\w.-]+\/[\w.-]+$/] }),
+        );
+        const { parseText } = require('@librechat/api');
+        parseText.mockResolvedValueOnce({ text: '| Col | Val |\n| --- | --- |', bytes: 27 });
+        const req = makeReq({ mimetype: mime, ocrConfig: null });
 
-      await processAgentFileUpload({ req, res: mockRes, metadata: makeMetadata() });
+        await processAgentFileUpload({ req, res: mockRes, metadata: makeMetadata() });
 
-      expect(getStrategyFunctions).toHaveBeenCalledWith(FileSources.document_parser);
-      expect(parseText).not.toHaveBeenCalled();
-    });
+        expect(parseText).toHaveBeenCalledWith(
+          expect.objectContaining({ allowNativeFallback: false }),
+        );
+        expect(getStrategyFunctions).not.toHaveBeenCalledWith(FileSources.document_parser);
+      },
+    );
 
     test('keeps the built-in document parser when RAG_API_URL is not configured', async () => {
       delete process.env.RAG_API_URL;

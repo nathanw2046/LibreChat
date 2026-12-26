@@ -100,6 +100,36 @@ describe('employee workspace proxy', () => {
     expect(res.json).toHaveBeenCalledWith({ error: expect.stringContaining(message) });
   });
 
+  it('forwards multi-attachment arrays and localizes 422 errors when attachments array is present', async () => {
+    const att1 = { id: employee, name: 'photo1.jpg', kind: 'image', content: 'data:image/jpeg;base64,AA==' };
+    const att2 = { id: thread, name: 'photo2.webp', kind: 'image', content: 'data:image/webp;base64,BB==' };
+    const resOk = response();
+    resOk.locals = { employeeAttachments: { attachment: att1, attachments: [att1, att2] } };
+    await employeeAppHandler('messages')(
+      { params: { id: employee }, method: 'POST', body: { text: '对比两张现场图', request_id: employee } } as unknown as Request,
+      resOk,
+    );
+    const [, sentOpts] = jest.mocked(globalThis.fetch).mock.calls[0];
+    expect(JSON.parse(String(sentOpts?.body))).toEqual({
+      text: '对比两张现场图',
+      request_id: employee,
+      attachment: att1,
+      attachments: [att1, att2],
+    });
+
+    jest.mocked(globalThis.fetch).mockResolvedValueOnce(new globalThis.Response('private', { status: 422 }));
+    const res422 = response();
+    res422.locals = { employeeAttachments: { attachments: [att1, att2] } };
+    await employeeAppHandler('messages')(
+      { params: { id: employee }, method: 'POST', body: { text: '对比', request_id: employee } } as unknown as Request,
+      res422,
+    );
+    expect(res422.status).toHaveBeenCalledWith(422);
+    expect(res422.json).toHaveBeenCalledWith({
+      error: expect.stringContaining('附件或请求不受此模型支持'),
+    });
+  });
+
   it('forwards validated conversation and pagination cursors while dropping extraneous params', async () => {
     await employeeAppHandler('messages')(
       {

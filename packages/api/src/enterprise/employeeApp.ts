@@ -147,7 +147,11 @@ export function employeeAppHandler(
           error = '员工模型额度不足，请降低输出上限或申请额度。';
         } else if (upstream.status === 413) {
           error = '附件过大，请拆分后重试。';
-        } else if (upstream.status === 422 && res.locals?.employeeAttachments?.attachment) {
+        } else if (
+          upstream.status === 422 &&
+          (res.locals?.employeeAttachments?.attachment ||
+            res.locals?.employeeAttachments?.attachments?.length)
+        ) {
           error = '附件或请求不受此模型支持，请检查文件后重试。';
         }
         return res.status(upstream.status).json({ error });

@@ -104,7 +104,7 @@ describe('local publisher socket & managed tool environment', () => {
     await expect(startPublisherSocket(path.join(dir, 'next'), reload)).rejects.toThrow('non-root');
   });
 
-  it('exports exact 9 allowlisted tool env keys and enforces allowlist, size, NUL, and baseline restoration', async () => {
+  it('exports exact 11 allowlisted tool env keys and enforces allowlist, URL/token safety, size, NUL, and baseline restoration', async () => {
     expect(ALLOWED_TOOL_ENV_KEYS).toEqual([
       'LIBRECHAT_CODE_BASEURL',
       'LIBRECHAT_CODE_API_KEY',
@@ -115,17 +115,23 @@ describe('local publisher socket & managed tool environment', () => {
       'IMAGE_GEN_OAI_MODEL',
       'SD_WEBUI_URL',
       'WOLFRAM_APP_ID',
+      'RAG_API_URL',
+      'RAG_API_TOKEN',
     ]);
 
     const envFile = path.join(dir, 'custom-tool-env.json');
     process.env.WOLFRAM_APP_ID = 'boot-wolfram-id';
     delete process.env.SD_WEBUI_URL;
+    delete process.env.RAG_API_URL;
+    delete process.env.RAG_API_TOKEN;
 
     await fs.writeFile(
       envFile,
       JSON.stringify({
         WOLFRAM_APP_ID: 'managed-wolfram-1',
         SD_WEBUI_URL: 'http://sd.internal:7860',
+        RAG_API_URL: 'http://mt-api:8180/api/v1/integrations/librechat/document-parser/',
+        RAG_API_TOKEN: '  mt-rag-bridge-token-123  ',
         LIBRECHAT_CODE_API_KEY: 'bad\u0000nul',
         LIBRECHAT_CODE_BASEURL: 'x'.repeat(4097),
         IMAGE_GEN_OAI_MODEL: 12345,
@@ -138,10 +144,36 @@ describe('local publisher socket & managed tool environment', () => {
     await applyManagedToolEnv(envFile);
     expect(process.env.WOLFRAM_APP_ID).toBe('managed-wolfram-1');
     expect(process.env.SD_WEBUI_URL).toBe('http://sd.internal:7860');
+    expect(process.env.RAG_API_URL).toBe(
+      'http://mt-api:8180/api/v1/integrations/librechat/document-parser',
+    );
+    expect(process.env.RAG_API_TOKEN).toBe('mt-rag-bridge-token-123');
     expect(process.env.LIBRECHAT_CODE_API_KEY).toBeUndefined();
     expect(process.env.LIBRECHAT_CODE_BASEURL).toBeUndefined();
     expect(process.env.IMAGE_GEN_OAI_MODEL).toBeUndefined();
     expect(process.env.UNSAFE_KEY).toBeUndefined();
+
+    // Reject malformed / dangerous RAG_API_URL and header-injecting RAG_API_TOKEN
+    for (const badRagUrl of [
+      'javascript:alert(1)',
+      'ftp://files.internal/rag',
+      'http://user:pass@mt-api:8180/rag',
+      'http://mt-api:8180/${EVIL}',
+      'http://mt-api:8180/rag with spaces',
+      'http://mt-api:8180/rag\r\nX-Injected: 1',
+    ]) {
+      await fs.writeFile(
+        envFile,
+        JSON.stringify({
+          RAG_API_URL: badRagUrl,
+          RAG_API_TOKEN: 'bad\r\ntoken',
+        }),
+        'utf8',
+      );
+      await applyManagedToolEnv(envFile);
+      expect(process.env.RAG_API_URL).toBeUndefined();
+      expect(process.env.RAG_API_TOKEN).toBeUndefined();
+    }
 
     // Update WOLFRAM_APP_ID a second time, omit SD_WEBUI_URL -> SD_WEBUI_URL deleted, WOLFRAM baseline kept
     await fs.writeFile(

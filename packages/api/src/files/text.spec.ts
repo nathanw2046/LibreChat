@@ -88,6 +88,7 @@ describe('text', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     delete process.env.RAG_API_URL;
+    delete process.env.RAG_API_TOKEN;
   });
 
   describe('parseTextNative', () => {
@@ -370,6 +371,69 @@ describe('text', () => {
         expect.any(Object),
         expect.objectContaining({ timeout: 300000 }),
       );
+    });
+
+    it('should use RAG_API_TOKEN Bearer + X-LC-User-Id and forward filename/contentType when RAG_API_TOKEN is configured', async () => {
+      process.env.RAG_API_URL = 'http://mt-api:8180/api/v1/integrations/librechat/document-parser/';
+      process.env.RAG_API_TOKEN = 'mt-server-bridge-token';
+
+      const appendSpy = jest.fn();
+      mockedFormData.mockImplementation(
+        () =>
+          ({
+            append: appendSpy,
+            getHeaders: jest.fn().mockReturnValue({ 'content-type': 'multipart/form-data' }),
+          }) as unknown as FormData,
+      );
+
+      const pdfFile = {
+        ...mockFile,
+        originalname: 'drawing-spec.pdf',
+        mimetype: 'application/pdf',
+        path: '/tmp/multer-upload-991122',
+      } as Express.Multer.File;
+
+      mockedAxios.get.mockResolvedValue({ status: 200, statusText: 'OK' });
+      mockedAxios.post.mockResolvedValue({
+        data: { text: '| Part | Qty |\n| --- | --- |\n| Spindle | 2 |' },
+      });
+
+      const result = await parseText({
+        req: mockReq,
+        file: pdfFile,
+        file_id: mockFileId,
+        allowNativeFallback: false,
+      });
+
+      expect(mockedGenerateShortLivedToken).not.toHaveBeenCalled();
+      expect(mockedAxios.get).toHaveBeenCalledWith(
+        'http://mt-api:8180/api/v1/integrations/librechat/document-parser/health',
+        {
+          headers: {
+            Authorization: 'Bearer mt-server-bridge-token',
+            'X-LC-User-Id': 'user123',
+          },
+          timeout: 10000,
+        },
+      );
+      expect(appendSpy).toHaveBeenCalledWith('file_id', mockFileId);
+      expect(appendSpy).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
+        filename: 'drawing-spec.pdf',
+        contentType: 'application/pdf',
+      });
+      expect(mockedAxios.post).toHaveBeenCalledWith(
+        'http://mt-api:8180/api/v1/integrations/librechat/document-parser/text',
+        expect.any(Object),
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: 'Bearer mt-server-bridge-token',
+            'X-LC-User-Id': 'user123',
+            accept: 'application/json',
+          }),
+          timeout: 300000,
+        }),
+      );
+      expect(result.text).toContain('| Spindle | 2 |');
     });
 
     describe('allowNativeFallback: false', () => {

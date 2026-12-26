@@ -4,17 +4,62 @@ const db = require('~/models');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
-const maxImage = 5 * 1024 * 1024;
-const maxText = 512 * 1024;
-const wireBudget = 7 * 1024 * 1024;
+const maxImage = 8 * 1024 * 1024;
+const maxText = 1024 * 1024;
+const wireBudget = 12 * 1024 * 1024;
+const maxCurrentAttachments = 10;
+const maxHistoryAttachments = 12;
+
 const documents = new Set([
   'text/plain',
+  'text/markdown',
+  'text/x-markdown',
+  'text/md',
+  'application/markdown',
+  'application/x-markdown',
+  'text/csv',
+  'application/csv',
+  'text/tab-separated-values',
+  'application/json',
   'application/pdf',
+  'application/msword',
+  'application/rtf',
+  'text/rtf',
   'application/vnd.ms-excel',
+  'application/msexcel',
+  'application/x-msexcel',
+  'application/x-ms-excel',
+  'application/x-excel',
+  'application/x-dos_ms_excel',
+  'application/xls',
+  'application/x-xls',
+  'application/vnd.ms-powerpoint',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.oasis.opendocument.text',
+  'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.oasis.opendocument.presentation',
 ]);
+
+const images = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+]);
+
 const stores = new Set(['local', 's3', 'cloudfront', 'azure_blob', 'firebase']);
+
+function normalizeMime(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.split(';', 1)[0].trim().toLowerCase();
+}
+
+function canonicalImageMime(mime) {
+  return mime === 'image/jpg' ? 'image/jpeg' : mime;
+}
 
 async function readOwnedAttachment(req, id, budget) {
   const now = new Date();
@@ -45,26 +90,38 @@ async function readOwnedAttachment(req, id, budget) {
       },
     )) ?? [];
   if (!file) return null;
+
   const name = file.filename;
-  const mime = file.metadata?.routingMimeType ?? file.type;
+  const mime = normalizeMime(file.metadata?.routingMimeType ?? file.type);
+  const storedMime = normalizeMime(file.type);
+
   if (
     file.llmDeliveryPath === 'text' &&
     documents.has(mime) &&
     typeof file.text === 'string' &&
     file.text.trim()
   ) {
-    if (Buffer.byteLength(file.text) > Math.min(maxText, budget)) return null;
-    return { id, name, kind: 'text', content: file.text };
+    const textBytes = Buffer.byteLength(file.text, 'utf8');
+    if (textBytes > maxText || textBytes > budget) {
+      return { tooLarge: true };
+    }
+    return { attachment: { id, name, kind: 'text', content: file.text } };
   }
+
   if (
-    mime !== 'image/png' ||
+    !images.has(mime) ||
     file.llmDeliveryPath !== 'provider' ||
-    !['image/png', 'image/webp'].includes(file.type) ||
+    !images.has(storedMime) ||
     !stores.has(file.source)
-  )
+  ) {
     return null;
+  }
+
   const limit = Math.min(maxImage, Math.floor(((budget - 32) * 3) / 4));
-  if (limit < 1 || file.bytes > limit) return null;
+  if (limit < 1 || (typeof file.bytes === 'number' && file.bytes > limit)) {
+    return { tooLarge: true };
+  }
+
   const stream = await getStrategyFunctions(file.source).getDownloadStream(
     req,
     resolveDownloadPath(file),
@@ -74,54 +131,110 @@ async function readOwnedAttachment(req, id, budget) {
   try {
     for await (const chunk of stream) {
       size += chunk.length;
-      if (size > limit) return null;
+      if (size > limit) return { tooLarge: true };
       chunks.push(chunk);
     }
   } finally {
     stream.destroy();
   }
+  if (size === 0) return null;
+
   return {
-    id,
-    name,
-    kind: 'image',
-    content: 'data:' + file.type + ';base64,' + Buffer.concat(chunks).toString('base64'),
+    attachment: {
+      id,
+      name,
+      kind: 'image',
+      content:
+        'data:' +
+        canonicalImageMime(storedMime) +
+        ';base64,' +
+        Buffer.concat(chunks).toString('base64'),
+    },
   };
 }
 
 async function resolveEmployeeAttachments(req, res, next) {
-  const { file_id: current, history_file_ids: history = [] } = req.body ?? {};
+  const {
+    file_id: singleCurrent,
+    file_ids: multiCurrent,
+    history_file_ids: history = [],
+  } = req.body ?? {};
+
   if (
-    (current != null && (typeof current !== 'string' || !uuid.test(current))) ||
+    (singleCurrent != null && (typeof singleCurrent !== 'string' || !uuid.test(singleCurrent))) ||
+    (multiCurrent != null &&
+      (!Array.isArray(multiCurrent) ||
+        multiCurrent.length > maxCurrentAttachments ||
+        multiCurrent.some((id) => typeof id !== 'string' || !uuid.test(id)))) ||
     !Array.isArray(history) ||
-    history.length > 12 ||
+    history.length > maxHistoryAttachments ||
     history.some((id) => typeof id !== 'string' || !uuid.test(id))
   ) {
     return res.status(422).json({ error: '附件编号无效' });
   }
+
+  const currentIds = [
+    ...new Set([...(singleCurrent ? [singleCurrent] : []), ...(multiCurrent ?? [])]),
+  ];
+  if (currentIds.length > maxCurrentAttachments) {
+    return res.status(422).json({ error: `单次最多附加 ${maxCurrentAttachments} 个文件` });
+  }
+
+  const currentIdSet = new Set(currentIds);
+  const historyIds = [...new Set(history.filter((id) => !currentIdSet.has(id)))];
+
   try {
-    if (current || history.length) {
+    if (currentIds.length || historyIds.length) {
       let remaining = wireBudget;
-      const data = {};
-      for (const id of new Set([current, ...history].filter(Boolean))) {
-        let attachment;
+      const currentAttachments = [];
+      const historyAttachments = [];
+
+      for (const id of currentIds) {
+        let outcome = null;
         try {
-          attachment = await readOwnedAttachment(req, id, remaining);
+          outcome = await readOwnedAttachment(req, id, remaining);
         } catch (error) {
-          const missing = error?.code === 'ENOENT' || error?.code === 'NoSuchKey' || error?.statusCode === 404;
+          const missing =
+            error?.code === 'ENOENT' || error?.code === 'NoSuchKey' || error?.statusCode === 404;
           if (!missing) throw error;
         }
-        if (!attachment && id === current)
+        if (outcome?.tooLarge) {
+          return res.status(413).json({ error: '附件过大，请拆分后重新上传。' });
+        }
+        if (!outcome?.attachment) {
           return res.status(422).json({ error: '附件不可读取、过大或已过期，请重新上传。' });
-        if (!attachment) continue;
-        const bytes = Buffer.byteLength(JSON.stringify(attachment));
+        }
+        const bytes = Buffer.byteLength(JSON.stringify(outcome.attachment), 'utf8');
         if (bytes > remaining) {
-          if (id === current)
-            return res.status(413).json({ error: '附件过大，请拆分后重新上传。' });
-          continue;
+          return res.status(413).json({ error: '附件过大，请拆分后重新上传。' });
         }
         remaining -= bytes;
-        if (id === current) data.attachment = attachment;
-        else (data.history_attachments ??= []).push(attachment);
+        currentAttachments.push(outcome.attachment);
+      }
+
+      for (const id of historyIds) {
+        let outcome = null;
+        try {
+          outcome = await readOwnedAttachment(req, id, remaining);
+        } catch (error) {
+          const missing =
+            error?.code === 'ENOENT' || error?.code === 'NoSuchKey' || error?.statusCode === 404;
+          if (!missing) throw error;
+        }
+        if (!outcome?.attachment) continue;
+        const bytes = Buffer.byteLength(JSON.stringify(outcome.attachment), 'utf8');
+        if (bytes > remaining) continue;
+        remaining -= bytes;
+        historyAttachments.push(outcome.attachment);
+      }
+
+      const data = {};
+      if (currentAttachments.length > 0) {
+        data.attachment = currentAttachments[0];
+        data.attachments = currentAttachments;
+      }
+      if (historyAttachments.length > 0) {
+        data.history_attachments = historyAttachments;
       }
       res.locals.employeeAttachments = data;
     }
@@ -130,4 +243,10 @@ async function resolveEmployeeAttachments(req, res, next) {
     return res.status(503).json({ error: '暂时无法读取附件，请稍后重试。' });
   }
 }
-module.exports = { resolveEmployeeAttachments };
+
+module.exports = {
+  resolveEmployeeAttachments,
+  MAX_EMPLOYEE_IMAGE_BYTES: maxImage,
+  MAX_EMPLOYEE_TEXT_BYTES: maxText,
+  EMPLOYEE_WIRE_BUDGET_BYTES: wireBudget,
+};

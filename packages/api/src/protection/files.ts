@@ -279,6 +279,13 @@ export const UPLOAD_EXTRACTED_TEXT_PLANS = {
   documentParser: 'document_parser',
 } as const;
 
+const RAG_OFFICE_DOCUMENT_MIME_TYPES: readonly RegExp[] = [
+  ...documentParserMimeTypes,
+  /^application\/(msword|rtf|epub\+zip|vnd\.ms-powerpoint)$/,
+  /^application\/vnd\.openxmlformats-officedocument\.presentationml\.(presentation|template)$/,
+  /^application\/vnd\.oasis\.opendocument\.(presentation|graphics)$/,
+];
+
 export type UploadExtractedTextPlan =
   (typeof UPLOAD_EXTRACTED_TEXT_PLANS)[keyof typeof UPLOAD_EXTRACTED_TEXT_PLANS];
 
@@ -309,14 +316,18 @@ export function getUploadExtractedTextPlan(
   ) {
     return UPLOAD_EXTRACTED_TEXT_PLANS.configuredOCR;
   }
-  /* Ahead of the parser gate: an explicitly narrowed text list names types the built-in
-   * parser does not handle, and processing sends those to RAG with native fallback off
-   * and inspects what comes back. Judging them by the parser's list alone would
-   * fail-close an upload that does have an extraction step. */
+  /* Ahead of the parser gate: when RAG_API_URL is configured, Office & PDF documents
+   * (including legacy .doc/.ppt/.rtf as well as .pdf/.docx/.xlsx/.xls/.odt/.ods) route
+   * through RAG `/text` (high-precision Markdown table + scanned OCR bridge) with built-in
+   * document_parser fallback on transient failure, while non-document binary/audio types
+   * remain excluded under a permissive default text matcher. */
+  const isRagOfficeDocument = RAG_OFFICE_DOCUMENT_MIME_TYPES.some((mimePattern) =>
+    mimePattern.test(input.mimeType),
+  );
   if (
     checkType != null &&
     input.ragConfigured &&
-    !isPermissiveMimeConfig(input.fileConfig.text?.supportedMimeTypes) &&
+    (!isPermissiveMimeConfig(input.fileConfig.text?.supportedMimeTypes) || isRagOfficeDocument) &&
     checkType(input.mimeType, input.fileConfig.text?.supportedMimeTypes ?? [])
   ) {
     return UPLOAD_EXTRACTED_TEXT_PLANS.configuredRAG;

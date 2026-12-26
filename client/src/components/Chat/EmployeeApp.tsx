@@ -22,7 +22,7 @@ import {
   SendButton,
   composerClearance,
 } from '@librechat/chat/components';
-import type { AppEmployee } from 'librechat-data-provider';
+import type { AppEmployee, EmployeeAttachmentItem, EmployeeTurn } from 'librechat-data-provider';
 import useEmployeeApp, { employeeDirectoryPath, lastEmployeeKey } from '~/hooks/useEmployeeApp';
 import useComposerBindings from '~/hooks/Input/useComposerBindings';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -55,6 +55,56 @@ type Proposal = {
 type EmployeeHistory = Awaited<ReturnType<typeof employeeAppService.history>>;
 type DialogueTurn = EmployeeHistory['items'][number] & { proposal?: Proposal };
 const label = (employee: AppEmployee) => employee.name + '(' + employee.username + ')';
+
+export const MAX_EMPLOYEE_ATTACHMENTS = 10;
+export const EMPLOYEE_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
+export const EMPLOYEE_ALLOWED_ATTACHMENT_RE =
+  /\.(pdf|docx?|xlsx?|pptx?|odt|ods|rtf|csv|tsv|md|markdown|txt|json|png|jpe?g|webp|gif)$/i;
+export const EMPLOYEE_FILE_INPUT_ACCEPT =
+  '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.rtf,.csv,.tsv,.md,.markdown,.txt,.json,.png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif';
+
+export function extractTurnAttachments(
+  turn: Pick<EmployeeTurn, 'attachment' | 'attachments'>,
+): Array<{ id: string; name: string }> {
+  if (Array.isArray(turn.attachments) && turn.attachments.length > 0) {
+    return turn.attachments.filter(
+      (item): item is EmployeeAttachmentItem =>
+        Boolean(item && typeof item.id === 'string' && typeof item.name === 'string'),
+    );
+  }
+  if (Array.isArray(turn.attachment?.items) && turn.attachment.items.length > 0) {
+    return turn.attachment.items.filter(
+      (item): item is EmployeeAttachmentItem =>
+        Boolean(item && typeof item.id === 'string' && typeof item.name === 'string'),
+    );
+  }
+  if (turn.attachment?.id && turn.attachment?.name) {
+    return [{ id: turn.attachment.id, name: turn.attachment.name }];
+  }
+  return [];
+}
+
+async function measureImageDimensions(file: File): Promise<{ width: number; height: number }> {
+  if (typeof createImageBitmap === 'function') {
+    const bitmap = await createImageBitmap(file);
+    const dims = { width: bitmap.width, height: bitmap.height };
+    bitmap.close();
+    return dims;
+  }
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve({ width: img.naturalWidth || 1, height: img.naturalHeight || 1 });
+    };
+    img.onerror = (err) => {
+      URL.revokeObjectURL(objectUrl);
+      reject(err);
+    };
+    img.src = objectUrl;
+  });
+}
 
 export default function EmployeeApp() {
   const t = useLocalize();
@@ -245,37 +295,47 @@ function EmployeeMessages({
     setDraftValue(text);
   }
   const [error, setError] = useState('');
-  const [attachment, setAttachment] = useState<{ id: string; name: string } | null>(null);
+  const [attachments, setAttachments] = useState<Array<{ id: string; name: string }>>([]);
   const upload = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const uploadLock = useRef(false);
-  async function attach(file?: File) {
-    if (!file || inFlight.current || uploadLock.current) return;
+  async function attachFiles(selected?: FileList | File[] | null) {
+    const files = selected ? Array.from(selected) : [];
+    if (!files.length || inFlight.current || uploadLock.current) return;
     setError('');
-    if (!/\.(pdf|docx|xlsx?|png|txt)$/i.test(file.name)) {
-      setError('请选择 PDF、Word (.docx)、Excel (.xls、.xlsx)、PNG 或 TXT。');
+    if (attachments.length + files.length > MAX_EMPLOYEE_ATTACHMENTS) {
+      setError(`单次最多添加 ${MAX_EMPLOYEE_ATTACHMENTS} 个附件。`);
+      return;
+    }
+    if (files.some((file) => !EMPLOYEE_ALLOWED_ATTACHMENT_RE.test(file.name))) {
+      setError(
+        '请选择支持的图片（PNG、JPG/JPEG、WebP、GIF）或办公文档（PDF、Word、Excel、PPT、CSV、Markdown、TXT）。',
+      );
       return;
     }
     uploadLock.current = true;
     setUploading(true);
     try {
-      const image = /\.png$/i.test(file.name);
-      const data = new FormData();
-      data.append('endpoint', 'MT Models');
-      data.append('endpointType', 'custom');
-      data.append('file', file, encodeURIComponent(file.name));
-      data.append('file_id', crypto.randomUUID());
-      data.append('message_file', 'true');
-      if (image) {
-        const bitmap = await createImageBitmap(file);
-        data.append('width', String(bitmap.width));
-        data.append('height', String(bitmap.height));
-        bitmap.close();
-      } else {
-        data.append('tool_resource', 'context');
+      const uploadedItems: Array<{ id: string; name: string }> = [];
+      for (const file of files) {
+        const isImage = EMPLOYEE_IMAGE_EXT_RE.test(file.name);
+        const data = new FormData();
+        data.append('endpoint', 'MT Models');
+        data.append('endpointType', 'custom');
+        data.append('file', file, encodeURIComponent(file.name));
+        data.append('file_id', crypto.randomUUID());
+        data.append('message_file', 'true');
+        if (isImage) {
+          const { width, height } = await measureImageDimensions(file);
+          data.append('width', String(width));
+          data.append('height', String(height));
+        } else {
+          data.append('tool_resource', 'context');
+        }
+        const saved = await (isImage ? dataService.uploadImage : dataService.uploadFile)(data);
+        uploadedItems.push({ id: saved.file_id, name: file.name });
       }
-      const saved = await (image ? dataService.uploadImage : dataService.uploadFile)(data);
-      setAttachment({ id: saved.file_id, name: file.name });
+      setAttachments((prev) => [...prev, ...uploadedItems]);
       token.current = null;
     } catch {
       setError('附件上传失败，请检查文件类型、大小及上传权限。');
@@ -300,7 +360,7 @@ function EmployeeMessages({
     if (readOnly || inFlight.current || uploadLock.current || !draft.trim()) return;
     if (
       !reportId &&
-      !attachment &&
+      attachments.length === 0 &&
       /^(?:请)?(?:帮我)?每(?:个)?小时(?:跟进|查看|检查|跟踪)(?:一下)?生产(?:的)?进度[，,、。\s]*(?:有变化(?:再|就)?(?:汇报|通知)(?:我)?)?[。！!]?$/u.test(
         draft.trim(),
       ) &&
@@ -321,7 +381,7 @@ function EmployeeMessages({
       const requestId = token.current.id;
       setOutgoing(draft.trim());
       setDraft('');
-      if (!attachment && !reportId) {
+      if (attachments.length === 0 && !reportId) {
         const parsed: Proposal = await request.post(scheduleUrl + 'draft', {
           ...(thread ? { conversation_id: thread } : {}),
           text: draft.trim(),
@@ -333,19 +393,29 @@ function EmployeeMessages({
           return;
         }
       }
-      const historyFiles = (history.data?.items ?? [])
-        .slice(-12)
-        .reverse()
-        .flatMap((turn) => (turn.status === 'done' && turn.attachment ? [turn.attachment.id] : []));
+      const currentFileIds = attachments.map((item) => item.id);
+      const historyFiles = [
+        ...new Set(
+          (history.data?.items ?? [])
+            .slice(-12)
+            .reverse()
+            .flatMap((turn) =>
+              turn.status === 'done'
+                ? extractTurnAttachments(turn).map((item) => item.id)
+                : [],
+            ),
+        ),
+      ].slice(0, 12);
       const result = await mutation.mutateAsync({
         ...(reportId ? { report_id: reportId } : {}),
         text: draft.trim(),
         request_id: requestId,
-        ...(attachment ? { file_id: attachment.id } : {}),
+        ...(currentFileIds.length === 1 ? { file_id: currentFileIds[0] } : {}),
+        ...(currentFileIds.length > 0 ? { file_ids: currentFileIds } : {}),
         ...(historyFiles.length ? { history_file_ids: historyFiles } : {}),
       });
       if (result.status === 'done') {
-        setAttachment(null);
+        setAttachments([]);
         token.current = null;
       } else {
         setError(t(result.status === 'pending' ? 'com_ui_loading' : 'com_mt_employee_send_failed'));
@@ -466,9 +536,19 @@ function EmployeeMessages({
                         turn.question
                       )}
                     </div>
-                    {turn.attachment && (
-                      <span className="text-text-secondary text-sm">{turn.attachment.name}</span>
-                    )}
+                    {(() => {
+                      const turnAttachments = extractTurnAttachments(turn);
+                      if (!turnAttachments.length) return null;
+                      return (
+                        <div className="flex flex-wrap gap-2">
+                          {turnAttachments.map((item) => (
+                            <span key={item.id} className="text-text-secondary text-sm">
+                              {item.name}
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </MessageRow>
                   <MessageRow
                     isCreatedByUser={false}
@@ -625,16 +705,18 @@ function EmployeeMessages({
               },
             }}
           />
-          <div className="flex min-w-0 items-center gap-2 px-2 pb-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 px-2 pb-2">
             <input
               ref={upload}
               hidden
               type="file"
-              accept=".pdf,.docx,.xls,.xlsx,.png,.txt"
+              multiple
+              accept={EMPLOYEE_FILE_INPUT_ACCEPT}
               onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
+                const selected = event.currentTarget.files;
+                const copy = selected ? Array.from(selected) : [];
                 event.currentTarget.value = '';
-                void attach(file);
+                void attachFiles(copy);
               }}
             />
             <Button
@@ -642,30 +724,40 @@ function EmployeeMessages({
               size="icon"
               variant="nav"
               aria-label="添加附件"
-              disabled={readOnly || busy || uploading || !history.isSuccess}
+              disabled={
+                readOnly ||
+                busy ||
+                uploading ||
+                !history.isSuccess ||
+                attachments.length >= MAX_EMPLOYEE_ATTACHMENTS
+              }
               onClick={() => upload.current?.click()}
             >
               <Paperclip className="size-4" />
             </Button>
             {uploading && <span role="status">{t('com_ui_loading')}</span>}
-            {attachment && (
-              <>
-                <span className="truncate text-sm">{attachment.name}</span>
+            {attachments.map((item) => (
+              <span
+                key={item.id}
+                className="border-border-light bg-surface-secondary inline-flex max-w-56 items-center gap-1 rounded-md border px-2 py-0.5 text-sm"
+              >
+                <span className="truncate">{item.name}</span>
                 <Button
                   type="button"
                   size="icon"
                   variant="nav"
-                  aria-label="移除附件"
+                  className="size-5"
+                  aria-label={attachments.length === 1 ? '移除附件' : `移除附件 ${item.name}`}
                   disabled={busy || uploading}
                   onClick={() => {
-                    setAttachment(null);
+                    setAttachments((prev) => prev.filter((candidate) => candidate.id !== item.id));
                     token.current = null;
                   }}
                 >
-                  <X className="size-4" />
+                  <X className="size-3.5" />
                 </Button>
-              </>
-            )}
+              </span>
+            ))}
             <div className="flex-1" />
             <SendButton
               text={draft}

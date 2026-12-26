@@ -110,6 +110,23 @@ describe('file content inspection policy', () => {
       }),
     ).toBe(false);
 
+    for (const officeMime of [
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ]) {
+      expect(
+        getUploadExtractedTextPlan({
+          ...baseInput,
+          mimeType: officeMime,
+          fileConfig: defaultExtraction,
+          ragConfigured: true,
+        }),
+      ).toBe(UPLOAD_EXTRACTED_TEXT_PLANS.configuredRAG);
+    }
+
     const configuredDocumentRAG = mergeFileConfig({
       ocr: { supportedMimeTypes: [] },
       text: { supportedMimeTypes: ['application/pdf'] },
