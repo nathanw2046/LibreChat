@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { logger } from '@librechat/data-schemas';
 import type { IUser } from '@librechat/data-schemas';
 import { isKnowledgeHistory, knowledgeTool, knowledgeGuide, KnowledgeTurn } from './knowledge';
 import { assertAutomaticDefinitions, schemaHash } from './automatic';
@@ -147,12 +148,18 @@ describe('current authorized MCP invocation', () => {
         expect(turn.publicParts).toEqual([]);
         expect(agent.toolDefinitions[0].description).toBe(knowledgeGuide);
         expect(tool.description).toBe(knowledgeGuide);
+        const info = jest.spyOn(logger, 'info');
         const result = await tool.invoke({
           name: knowledgeTool,
           args: {},
           id: 'tool-id',
           type: 'tool_call',
         });
+        expect(info).toHaveBeenCalledWith('[MCP] Tool result size', {
+          resultBytes: Buffer.byteLength(String(result.content)),
+          durationMs: expect.any(Number),
+        });
+        info.mockRestore();
         expect(result.content).toContain('E01');
         expect(result.content).toContain('直接证据已齐就停止检索');
         expect(tool.description).toContain('只围绕明确缺口继续');
