@@ -6,9 +6,13 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprot
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { IUser } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '~/mcp/types';
+import {
+  createEnterpriseGatewayWriteApprovalHook,
+  EnterpriseAccessError,
+  isGatewayCardProbe,
+} from './gateway';
 import { createMCPStructuredTool, formatMCPServerTools } from '~/mcp/tools';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
-import { EnterpriseAccessError, isGatewayCardProbe } from './gateway';
 import { assertAutomaticDefinitions, schemaHash } from './automatic';
 import { createEnterpriseAccess, enterpriseAccess } from './access';
 import { resolveMCPReinitializeConfig } from '~/mcp/reinitialize';
@@ -27,7 +31,18 @@ const user = { id: 'alex', provider: 'openid', role: 'USER' } as IUser;
 const identity = { serverName: 'sales', serverToolName: 'sales_query', url };
 const raw = { type: 'object' as const, properties: {} };
 const name = 'query_mcp_sales';
-const entry = {
+const entry: {
+  name: string;
+  description: string;
+  inputSchema: typeof raw;
+  _meta: {
+    'metactic/resource_id': string;
+    'metactic/server': string;
+    'metactic/tool': string;
+    'metactic/revision': number;
+    'metactic/policy'?: string;
+  };
+} = {
   name: 'opaque_version_7',
   description: 'Sales',
   inputSchema: raw,
@@ -501,5 +516,106 @@ describe('MT logical MCP gateway', () => {
         config: { mcpSettings: { allowedDomains: ['example.com'] } },
       }),
     ).toBe(false);
+  });
+
+  it('prompts confirm_required gateway tools when MT_LC_MCP_WRITE_APPROVAL is enabled and consumes approved toolCallId once', async () => {
+    const prevEnv = process.env.MT_LC_MCP_WRITE_APPROVAL;
+    delete process.env.MT_LC_MCP_WRITE_APPROVAL;
+    try {
+      const { access, run, state, rpc } = setup();
+      state.tools = [
+        entry,
+        {
+          name: 'opaque_write_7',
+          description: 'Create order',
+          inputSchema: raw,
+          _meta: {
+            'metactic/resource_id': 'rid-1',
+            'metactic/server': 'sales',
+            'metactic/tool': 'sales_create',
+            'metactic/revision': 7,
+            'metactic/policy': 'confirm_required' as const,
+          },
+        },
+      ];
+      const hookFactory = createEnterpriseGatewayWriteApprovalHook(access.gateway);
+      await run(async () => {
+        await access.gateway.authorize({ sales: config }, user.id, [origin, internal]);
+        await access.gateway.list('sales', config, user.id);
+        const hook = hookFactory({});
+        expect(hook).toBeDefined();
+
+        // Read-only tool does not ask
+        await expect(
+          hook!(
+            {
+              hook_event_name: 'PreToolUse',
+              runId: 'r1',
+              toolName: 'query_mcp_sales',
+              toolInput: {},
+              toolUseId: 'call-read',
+            },
+            new AbortController().signal,
+          ),
+        ).resolves.toEqual({});
+
+        // confirm_required tool asks
+        await expect(
+          hook!(
+            {
+              hook_event_name: 'PreToolUse',
+              runId: 'r1',
+              toolName: 'create_mcp_sales',
+              toolInput: {},
+              toolUseId: 'call-write-1',
+            },
+            new AbortController().signal,
+          ),
+        ).resolves.toMatchObject({ decision: 'ask' });
+
+        // Approve call-write-1 -> PreToolUse skips ask and call sends X-MT-LC-HITL-Approved: 1 ONCE
+        access.gateway.approveToolCalls(['call-write-1']);
+        await expect(
+          hook!(
+            {
+              hook_event_name: 'PreToolUse',
+              runId: 'r1',
+              toolName: 'create_mcp_sales',
+              toolInput: {},
+              toolUseId: 'call-write-1',
+            },
+            new AbortController().signal,
+          ),
+        ).resolves.toEqual({});
+
+        const writeIdentity = { serverName: 'sales', serverToolName: 'sales_create', url };
+        await access.gateway.run(
+          'create_mcp_sales',
+          writeIdentity,
+          () => access.gateway.call('sales', config, user.id, 'sales_create', {}),
+          { toolCallId: 'call-write-1' },
+        );
+        expect(rpc[rpc.length - 1]?.headers.get('X-MT-LC-HITL-Approved')).toBe('1');
+
+        // Second invocation with same toolCallId does NOT replay X-MT-LC-HITL-Approved
+        await access.gateway.run(
+          'create_mcp_sales',
+          writeIdentity,
+          () => access.gateway.call('sales', config, user.id, 'sales_create', {}),
+          { toolCallId: 'call-write-1' },
+        );
+        expect(rpc[rpc.length - 1]?.headers.get('X-MT-LC-HITL-Approved')).toBeNull();
+      });
+
+      // When 09 LC 配置 disables ordinary chat confirmation: hook factory opts out (returns undefined)
+      process.env.MT_LC_MCP_WRITE_APPROVAL = 'false';
+      expect(hookFactory({})).toBeUndefined();
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.MT_LC_MCP_WRITE_APPROVAL;
+      } else {
+        process.env.MT_LC_MCP_WRITE_APPROVAL = prevEnv;
+      }
+    }
   });
 });

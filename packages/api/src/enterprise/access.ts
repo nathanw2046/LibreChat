@@ -6,9 +6,14 @@ import type { Request, Response, NextFunction } from 'express';
 import type { KnowledgeAgent, KnowledgeIdentity } from './knowledge';
 import type { AutomaticSettings, AutomaticPlan } from './automatic';
 import type { GatewayScope } from './gateway';
+import {
+  createEnterpriseGatewayWriteApprovalHook,
+  createGateway,
+  EnterpriseAccessError,
+} from './gateway';
 import { KnowledgeTurn, hasKnowledgeTool, knowledgeGuide, knowledgeTool } from './knowledge';
 import { AutomaticMCPError, selectAutomaticMCP } from './automatic';
-import { createGateway, EnterpriseAccessError } from './gateway';
+import { registerToolApprovalHook } from '~/agents/hitl/hooks';
 import { assertMetacticCommercial } from './commercial';
 import { extractOpenIDTokenInfo } from '~/utils/oidc';
 
@@ -124,6 +129,7 @@ export function createEnterpriseAccess(
   const storage = new AsyncLocalStorage<Scope>();
   let settings: Settings | undefined;
   let knowledgeUrl: string | undefined;
+  let unregisterApprovalHook: (() => void) | undefined;
 
   const gateway = createGateway(
     request,
@@ -131,8 +137,22 @@ export function createEnterpriseAccess(
     (server, user) => allows('mcp', server, user),
   );
 
+  function syncGatewayApprovalHook() {
+    if (unregisterApprovalHook) {
+      unregisterApprovalHook();
+      unregisterApprovalHook = undefined;
+    }
+    if (gateway.enabled) {
+      unregisterApprovalHook = registerToolApprovalHook(
+        createEnterpriseGatewayWriteApprovalHook(gateway),
+        { matcher: '_mcp_' },
+      );
+    }
+  }
+
   function configure(value?: Settings, servers?: Record<string, unknown>) {
     gateway.configure(value, servers);
+    syncGatewayApprovalHook();
     settings = value;
     knowledgeUrl = undefined;
   }

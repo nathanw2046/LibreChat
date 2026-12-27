@@ -10,6 +10,7 @@ const {
 } = require('librechat-data-provider');
 const {
   applyFinalAnswerGuard,
+  enterpriseAccess,
   checkAccess,
   GenerationJobManager,
   GENERATION_RECOVERY_FAILED_ERROR,
@@ -1971,7 +1972,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         job.metadata.userSubmittedMessageFieldPaths = userSubmittedMessageFieldPaths;
       }
 
-      const mcpRequestBody =
+      const baseMcpRequestBody =
         job.metadata.mcpRequestBody ??
         createMCPRuntimeRequestBody({
           messageId: job.metadata.responseMessageId,
@@ -1981,6 +1982,32 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           codeWorkspaces: req.body.codeWorkspaces ?? req.resolvedConversation?.codeWorkspaces,
           parentMessageId: job.metadata.userMessage?.messageId ?? Constants.NO_PARENT,
         });
+      const mcpRequestBody = {
+        ...baseMcpRequestBody,
+        ...(req.body?.ephemeralAgent != null && baseMcpRequestBody.ephemeralAgent == null
+          ? { ephemeralAgent: req.body.ephemeralAgent }
+          : {}),
+        ...(typeof job.metadata?.userMessage?.text === 'string' && !baseMcpRequestBody.text
+          ? { text: job.metadata.userMessage.text }
+          : {}),
+      };
+      if (pendingAction.payload?.type === 'tool_approval' && Array.isArray(req.body?.decisions)) {
+        const validActionIds = new Set(
+          (pendingAction.payload.action_requests ?? [])
+            .map((item) => item?.tool_call_id)
+            .filter((id) => typeof id === 'string' && id.length > 0),
+        );
+        const approvedCallIds = req.body.decisions
+          .filter(
+            (item) =>
+              item &&
+              typeof item.tool_call_id === 'string' &&
+              validActionIds.has(item.tool_call_id) &&
+              (item.decision === 'approve' || item.decision === 'edit'),
+          )
+          .map((item) => item.tool_call_id);
+        enterpriseAccess?.gateway?.approveToolCalls?.(approvedCallIds);
+      }
       const result = await initializeClient({
         executionContext: restoreExecutionContext(req, job.metadata),
         scheduleJobIdentity: job.metadata,

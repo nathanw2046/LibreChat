@@ -65,6 +65,38 @@ test('only resolves an owned in-tenant message attachment and uses its stored te
   expect(next).toHaveBeenCalled();
 });
 
+test('includes raw_base64 and mime_type for stored binary Office/PDF attachments so sandbox openpyxl/Poppler receives authentic bytes', async () => {
+  const xlsxZipStub = Buffer.from('PK\x03\x04fake-xlsx-binary');
+  mockGetFiles.mockResolvedValueOnce([
+    {
+      filename: 'q4_production_batches.xlsx',
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      source: 'local',
+      filepath: '/uploads/owner/q4_production_batches.xlsx',
+      bytes: xlsxZipStub.length,
+      llmDeliveryPath: 'text',
+      text: '| batch | qty |\n| B01 | 120 |',
+    },
+  ]);
+  mockGetStrategyFunctions.mockReturnValue({
+    getDownloadStream: jest.fn(async () => Readable.from([xlsxZipStub])),
+  });
+
+  const res = response();
+  const next = jest.fn();
+  await resolveEmployeeAttachments(request({ file_id: id1 }), res, next);
+
+  expect(next).toHaveBeenCalledTimes(1);
+  expect(res.locals.employeeAttachments.attachment).toEqual({
+    id: id1,
+    name: 'q4_production_batches.xlsx',
+    kind: 'text',
+    content: '| batch | qty |\n| B01 | 120 |',
+    raw_base64: xlsxZipStub.toString('base64'),
+    mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+});
+
 test('denies inaccessible current files; omits inaccessible historical files', async () => {
   mockGetFiles.mockResolvedValue([]);
   const res = response(),

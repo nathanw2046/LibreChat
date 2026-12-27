@@ -81,10 +81,19 @@ export function createMCPStructuredTool(
           withToolApprovalTransport(
             invocation,
             () =>
-              enterpriseAccess.gateway.run(fields.name, identity, () => {
-                enterpriseAccess.recordAutomaticDispatch(fields.name);
-                return func(input, childConfig);
-              }),
+              enterpriseAccess.gateway.run(
+                fields.name,
+                identity,
+                () => {
+                  enterpriseAccess.recordAutomaticDispatch(fields.name);
+                  return func(input, childConfig);
+                },
+                {
+                  toolCallId: invocation?.toolCall?.id,
+                  unattended:
+                    invocation?.configurable?.__librechatBackgroundToolInvocation === true,
+                },
+              ),
             approvalInvocation,
           ),
       );

@@ -21,13 +21,19 @@ const ALLOWED_TOOL_ENV_KEYS = Object.freeze([
   'WOLFRAM_APP_ID',
   'RAG_API_URL',
   'RAG_API_TOKEN',
+  'MT_LC_MCP_WRITE_APPROVAL',
 ]);
 const ALLOWED_TOOL_ENV_KEY_SET = new Set(ALLOWED_TOOL_ENV_KEYS);
 
 function normalizeManagedHttpUrl(rawValue) {
   const trimmed = rawValue.trim();
-  // eslint-disable-next-line no-control-regex
-  if (!trimmed || /[\x00-\x20\x7f]/.test(trimmed) || trimmed.includes('${') || trimmed.includes('{{')) {
+  if (
+    !trimmed ||
+    // eslint-disable-next-line no-control-regex
+    /[\x00-\x20\x7f]/.test(trimmed) ||
+    trimmed.includes('${') ||
+    trimmed.includes('{{')
+  ) {
     return null;
   }
   let parsed;

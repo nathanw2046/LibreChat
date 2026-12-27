@@ -7,6 +7,7 @@ type Operation =
   | 'me'
   | 'employees'
   | 'messages'
+  | 'approvals'
   | 'watch'
   | 'inbox'
   | 'read'
@@ -15,6 +16,54 @@ type Operation =
   | 'plans'
   | 'manage';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const approvalTicket = /^[A-Za-z0-9_-]{8,64}$/;
+const approvalAllowedKeys = new Set(['decision', 'note', 'conversation_id', 'request_id']);
+
+type ApprovalBody = {
+  decision: 'approve' | 'reject';
+  note?: string;
+  conversation_id?: string;
+  request_id?: string;
+};
+
+function parseApprovalBody(
+  raw: unknown,
+): { ok: true; value: ApprovalBody } | { ok: false; error: string } {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: '审批请求格式无效。' };
+  }
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== Object.prototype && proto !== null) {
+    return { ok: false, error: '审批请求格式无效。' };
+  }
+  const record = raw as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!approvalAllowedKeys.has(key)) {
+      return { ok: false, error: '审批请求包含不允许的字段。' };
+    }
+  }
+  const { decision, note, conversation_id, request_id } = record;
+  if (decision !== 'approve' && decision !== 'reject') {
+    return { ok: false, error: '审批决策无效，仅支持 approve 或 reject。' };
+  }
+  if (note !== undefined && (typeof note !== 'string' || note.length > 500)) {
+    return { ok: false, error: '审批备注必须为不超过 500 字的文本。' };
+  }
+  if (
+    conversation_id !== undefined &&
+    (typeof conversation_id !== 'string' || !uuid.test(conversation_id))
+  ) {
+    return { ok: false, error: '会话标识无效。' };
+  }
+  if (request_id !== undefined && (typeof request_id !== 'string' || !uuid.test(request_id))) {
+    return { ok: false, error: '请求标识无效。' };
+  }
+  const value: ApprovalBody = { decision };
+  if (note !== undefined) value.note = note;
+  if (conversation_id !== undefined) value.conversation_id = conversation_id;
+  if (request_id !== undefined) value.request_id = request_id;
+  return { ok: true, value };
+}
 
 function upstreamBody(operation: Operation, req: Request, res: Response) {
   const body = req.body;
@@ -66,7 +115,7 @@ export function employeeAppHandler(
 ): (req: Request, res: Response) => Promise<Response> {
   return async (req: Request, res: Response) => {
     res.set('Cache-Control', 'no-store');
-    const turn = operation === 'messages' && req.method === 'POST';
+    const turn = (operation === 'messages' || operation === 'approvals') && req.method === 'POST';
     const disconnect = turn ? new AbortController() : undefined;
     const abort = () => disconnect?.abort();
     if (turn) {
@@ -79,9 +128,25 @@ export function employeeAppHandler(
       if (!context) {
         return operation === 'me' ? res.json({ apps: [] }) : res.sendStatus(404);
       }
+      if (operation === 'approvals' && req.method !== 'POST') {
+        return res.sendStatus(405);
+      }
       const id = req.params.id;
       let path: string = operation;
-      if (
+      let approvalPayload: ApprovalBody | undefined;
+      if (operation === 'approvals') {
+        const ticketId = req.params.ticketId;
+        if (typeof id !== 'string' || !uuid.test(id)) return res.sendStatus(404);
+        if (typeof ticketId !== 'string' || !approvalTicket.test(ticketId)) {
+          return res.status(400).json({ error: '审批单标识无效。' });
+        }
+        const parsed = parseApprovalBody(req.body);
+        if (!parsed.ok) {
+          return res.status(400).json({ error: parsed.error });
+        }
+        approvalPayload = parsed.value;
+        path = 'employees/' + encodeURIComponent(id) + '/approvals/' + encodeURIComponent(ticketId);
+      } else if (
         [
           'memory',
           'conversations',
@@ -128,14 +193,25 @@ export function employeeAppHandler(
         method: req.method,
         redirect: 'error',
         headers: { Authorization: 'Bearer ' + context.token, 'Content-Type': 'application/json' },
-        body: req.method === 'POST' ? JSON.stringify(upstreamBody(operation, req, res)) : undefined,
+        body:
+          req.method === 'POST'
+            ? JSON.stringify(
+                operation === 'approvals' ? approvalPayload : upstreamBody(operation, req, res),
+              )
+            : undefined,
         signal,
       });
       if (!upstream.ok) {
         await upstream.body?.cancel().catch(() => undefined);
         if (disconnect?.signal.aborted) return res;
         let error = '应用请求未完成，请检查权限、模型配置或稍后重试。';
-        if (turn && upstream.status === 504) {
+        if (operation === 'approvals' && upstream.status === 403) {
+          error = '无权处理此写操作审批，权限可能已变更。';
+        } else if (operation === 'approvals' && upstream.status === 409) {
+          error = '该审批单已被处理或状态已变化，请刷新对话查看最新结果。';
+        } else if (operation === 'approvals' && upstream.status === 410) {
+          error = '该审批单已过期，请重新发起操作。';
+        } else if (turn && upstream.status === 504) {
           error = '本轮处理超时，请缩小问题范围。';
         } else if (
           turn &&

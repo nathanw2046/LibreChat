@@ -423,12 +423,40 @@ export async function mintCodeApiToken(req: ServerRequest, codeWorkerId?: string
   return token;
 }
 
+function resolveStaticCodeApiKey(): string | undefined {
+  if (process.env.CODEAPI_AUTH_PROVIDER === 'none') {
+    return undefined;
+  }
+  const raw = process.env.LIBRECHAT_CODE_API_KEY?.trim();
+  if (!raw || raw === 'user_provided') {
+    return undefined;
+  }
+  return raw;
+}
+
 export async function getCodeApiAuthHeaders(
   req?: ServerRequest,
   codeWorkerId?: string,
 ): Promise<Record<string, string>> {
-  if (!req || !isCodeApiJwtAuthEnabled()) {
+  if (!req) {
     return {};
+  }
+  if (!isCodeApiJwtAuthEnabled()) {
+    if (codeWorkerId != null && codeWorkerId !== '') {
+      return {};
+    }
+    const apiKey = resolveStaticCodeApiKey();
+    if (!apiKey) {
+      return {};
+    }
+    const user = req.user as CodeApiUserContext | undefined;
+    const userId = user
+      ? (stringifyClaimValue(user.id) ?? stringifyClaimValue(user._id))
+      : undefined;
+    return {
+      'X-API-Key': apiKey,
+      ...(userId ? { 'User-Id': userId } : {}),
+    };
   }
   const token = await mintCodeApiToken(req, codeWorkerId);
   return token ? { Authorization: `Bearer ${token}` } : {};

@@ -255,6 +255,9 @@ function buildMtLcPolicy(instancePolicy, activeYamlDigest) {
       revision: instancePolicy.revision,
       configRevision: instancePolicy.configRevision,
       activeYamlDigest,
+      ...(typeof instancePolicy.mcpWriteApprovalEnabled === 'boolean'
+        ? { mcpWriteApprovalEnabled: instancePolicy.mcpWriteApprovalEnabled }
+        : {}),
     };
   }
   if (process.env.MT_LC_UI_POLICY_DIR || process.env.MT_PUBLISHER_SOCKET || activeYamlDigest) {

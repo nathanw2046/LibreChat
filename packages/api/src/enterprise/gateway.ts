@@ -5,6 +5,7 @@ import { CallToolResultSchema, ListToolsResultSchema } from '@modelcontextprotoc
 import { Constants, normalizeServerName, stripServerNamePrefixes } from 'librechat-data-provider';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { ToolApprovalHookFactory } from '~/agents/hitl/hooks';
 import type { MCPOptions, ParsedServerConfig } from '~/mcp/types';
 import type { KnowledgeIdentity } from './knowledge';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
@@ -29,8 +30,16 @@ const metadata = z.object({
   'metactic/server': z.string().min(1),
   'metactic/tool': z.string().min(1).max(160),
   'metactic/revision': z.number().int().positive().safe(),
+  'metactic/policy': z
+    .enum(['allow_readonly', 'confirm_required', 'sandbox_confined', 'deny'])
+    .optional(),
 });
-type Catalog = { tools: Tool[]; aliases: Map<string, string>; keys: Map<string, string> };
+type Catalog = {
+  tools: Tool[];
+  aliases: Map<string, string>;
+  keys: Map<string, string>;
+  confirmRequired: Set<string>;
+};
 type Settings = {
   url: string;
   mcpGateway?: Record<string, string>;
@@ -43,6 +52,13 @@ export interface GatewayScope {
   automatic?: object;
   authorizedGateway?: { url: string; settings: Settings; names: Set<string> };
   catalogs?: Map<string, { settings: Settings; value: Promise<Catalog> }>;
+  approvedToolCalls?: Set<string>;
+  unattended?: boolean;
+}
+
+export interface GatewayRunOptions {
+  toolCallId?: string;
+  unattended?: boolean;
 }
 
 function placeholder(config: unknown, url: string): config is MCPOptions {
@@ -82,6 +98,8 @@ async function connect<T>(
     url: string;
     resource: string;
     automatic: boolean;
+    unattended?: boolean;
+    hitlApproved?: boolean;
     request: (url: string, options: RequestInit) => Promise<Response>;
     token: () => Promise<string>;
   },
@@ -106,6 +124,8 @@ async function connect<T>(
       headers.set('X-MT-MCP-Client', token);
       headers.set('X-MT-MCP-Resource', binding.resource);
       if (binding.automatic) headers.set('X-MT-MCP-Automatic', '1');
+      if (binding.unattended) headers.set('X-MT-Unattended', '1');
+      if (binding.hitlApproved) headers.set('X-MT-LC-HITL-Approved', '1');
       const response = await binding.request(binding.url, {
         method: 'POST',
         body: init.body,
@@ -163,7 +183,12 @@ export interface Gateway {
     userId?: string,
     signal?: AbortSignal,
   ): Promise<Tool[]>;
-  run<T>(key: string, identity: KnowledgeIdentity | undefined, invoke: () => T): T;
+  run<T>(
+    key: string,
+    identity: KnowledgeIdentity | undefined,
+    invoke: () => T,
+    options?: GatewayRunOptions,
+  ): T;
   call(
     name: string,
     config: ParsedServerConfig,
@@ -172,6 +197,10 @@ export interface Gateway {
     args?: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<CallToolResult>;
+  requiresWriteApproval(toolName: string): Promise<boolean>;
+  approveToolCalls(toolCallIds: Iterable<string>): void;
+  isToolCallApproved(toolCallId?: string): boolean;
+  markUnattended(): void;
 }
 
 const cardProbe = z
@@ -201,6 +230,29 @@ export function isGatewayCardProbe(input: unknown): boolean {
   return cardProbe.safeParse(input).success;
 }
 
+export function createEnterpriseGatewayWriteApprovalHook(
+  gateway: Gateway,
+): ToolApprovalHookFactory {
+  return () => {
+    if (process.env.MT_LC_MCP_WRITE_APPROVAL === 'false') {
+      return undefined;
+    }
+    return async (input) => {
+      if (gateway.isToolCallApproved(input.toolUseId)) {
+        return {};
+      }
+      if (await gateway.requiresWriteApproval(input.toolName)) {
+        return {
+          decision: 'ask',
+          reason: '该企业写操作工具需经您本人确认参数后方可执行',
+          allowedDecisions: ['approve', 'reject', 'edit'],
+        };
+      }
+      return {};
+    };
+  };
+}
+
 export function createGateway(
   request: (url: string, options: RequestInit) => Promise<Response>,
   context: () => GatewayScope | undefined,
@@ -210,11 +262,14 @@ export function createGateway(
     key: string;
     identity: KnowledgeIdentity;
     sent: boolean;
+    toolCallId?: string;
+    unattended?: boolean;
   }>();
   let settings: Settings | undefined;
   let endpoint = '';
   // A hot removal cannot expose the old direct server in the boot-time registry.
   const reserved = new Set<string>();
+  const knownConfirmRequiredByServer = new Map<string, Set<string>>();
 
   function configure(config?: Settings, servers?: Record<string, unknown>) {
     const url = config?.mcpGateway ? new URL(path, config.url).href : '';
@@ -259,6 +314,7 @@ export function createGateway(
       const legacy = /^mt_mcp_([0-9a-f]{8})$/.exec(name);
       if (legacy) reserved.add(legacy[1]);
     }
+    knownConfirmRequiredByServer.clear();
     settings = config;
     endpoint = url;
   }
@@ -365,6 +421,7 @@ export function createGateway(
     const value = connect(binding, cutoff, 2 * MiB, async (client) => {
       const aliases = new Map<string, string>();
       const names = new Set<string>();
+      const rawConfirm = new Set<string>();
       const tools: Tool[] = [];
       let revision: number | undefined;
       let cursor: string | undefined;
@@ -390,13 +447,24 @@ export function createGateway(
             throw new EnterpriseAccessError(503);
           aliases.set(raw, tool.name);
           names.add(tool.name);
+          if (meta['metactic/policy'] === 'confirm_required') {
+            rawConfirm.add(raw);
+          }
           tools.push({ name: raw, description: tool.description, inputSchema: tool.inputSchema });
         }
         cursor = result.nextCursor;
         if (cursor == null) {
           if (settings !== active) throw new EnterpriseAccessError();
           const keys = stripServerNamePrefixes([...aliases.keys()], name);
-          return { tools, aliases, keys };
+          const confirmRequired = new Set<string>();
+          const suffix = Constants.mcp_delimiter + name;
+          for (const rawName of rawConfirm) {
+            confirmRequired.add(rawName + suffix);
+            const stripped = keys.get(rawName);
+            if (stripped) confirmRequired.add(stripped + suffix);
+          }
+          knownConfirmRequiredByServer.set(name, confirmRequired);
+          return { tools, aliases, keys, confirmRequired };
         }
       }
       throw new EnterpriseAccessError(503);
@@ -405,10 +473,72 @@ export function createGateway(
     return (await value).tools;
   }
 
-  function run<T>(key: string, identity: KnowledgeIdentity | undefined, invoke: () => T): T {
+  function run<T>(
+    key: string,
+    identity: KnowledgeIdentity | undefined,
+    invoke: () => T,
+    options?: GatewayRunOptions,
+  ): T {
     if (!identity || !protects(identity.serverName, identity.url)) return invoke();
     if (identity.url !== endpoint) throw new EnterpriseAccessError();
-    return dispatch.run({ key, identity, sent: false }, invoke);
+    return dispatch.run(
+      {
+        key,
+        identity,
+        sent: false,
+        toolCallId: options?.toolCallId,
+        unattended: options?.unattended === true,
+      },
+      invoke,
+    );
+  }
+
+  async function requiresWriteApproval(toolName: string): Promise<boolean> {
+    if (process.env.MT_LC_MCP_WRITE_APPROVAL === 'false' || !toolName) {
+      return false;
+    }
+    const scope = context();
+    if (scope?.catalogs) {
+      for (const entry of scope.catalogs.values()) {
+        try {
+          const catalog = await entry.value;
+          if (catalog.confirmRequired.has(toolName)) {
+            return true;
+          }
+        } catch {
+          // Ignore failed catalog entries during hook pre-check.
+        }
+      }
+    }
+    for (const [serverName, toolsSet] of knownConfirmRequiredByServer.entries()) {
+      if (protects(serverName) && toolsSet.has(toolName)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function approveToolCalls(toolCallIds: Iterable<string>): void {
+    const scope = context();
+    if (!scope) return;
+    scope.approvedToolCalls ??= new Set<string>();
+    for (const id of toolCallIds) {
+      if (typeof id === 'string' && id.length > 0 && id.length <= 256) {
+        scope.approvedToolCalls.add(id);
+      }
+    }
+  }
+
+  function isToolCallApproved(toolCallId?: string): boolean {
+    if (!toolCallId) return false;
+    return context()?.approvedToolCalls?.has(toolCallId) === true;
+  }
+
+  function markUnattended(): void {
+    const scope = context();
+    if (scope) {
+      scope.unattended = true;
+    }
   }
 
   async function call(
@@ -439,18 +569,33 @@ export function createGateway(
     // A legacy assistant may use the pre-strip key. Neither spelling may name a sibling.
     if (!alias || (permit.key !== tool + suffix && permit.key !== catalog.keys.get(tool) + suffix))
       throw new EnterpriseAccessError();
+    const unattended = permit.unattended === true || binding.scope.unattended === true;
+    let hitlApproved = false;
+    if (
+      !unattended &&
+      permit.toolCallId &&
+      binding.scope.approvedToolCalls?.has(permit.toolCallId)
+    ) {
+      binding.scope.approvedToolCalls.delete(permit.toolCallId);
+      hitlApproved = true;
+    }
     const timeout = AbortSignal.timeout(config.timeout || 60_000);
     const cutoff = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const result = await connect(binding, cutoff, MiB, async (client) => {
-      await assertMetacticCommercial();
-      await assertToolApprovalTransportEpoch(name, null, true);
-      cutoff.throwIfAborted();
-      return client.request(
-        { method: 'tools/call', params: { name: alias, arguments: args ?? {} } },
-        CallToolResultSchema,
-        { signal: cutoff },
-      );
-    });
+    const result = await connect(
+      { ...binding, unattended, hitlApproved },
+      cutoff,
+      MiB,
+      async (client) => {
+        await assertMetacticCommercial();
+        await assertToolApprovalTransportEpoch(name, null, true);
+        cutoff.throwIfAborted();
+        return client.request(
+          { method: 'tools/call', params: { name: alias, arguments: args ?? {} } },
+          CallToolResultSchema,
+          { signal: cutoff },
+        );
+      },
+    );
     if (settings !== binding.active) throw new EnterpriseAccessError();
     cutoff.throwIfAborted();
     return result;
@@ -464,6 +609,10 @@ export function createGateway(
     list,
     run,
     call,
+    requiresWriteApproval,
+    approveToolCalls,
+    isToolCallApproved,
+    markUnattended,
     get enabled() {
       return reserved.size > 0;
     },

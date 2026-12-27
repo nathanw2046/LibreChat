@@ -101,12 +101,26 @@ describe('employee workspace proxy', () => {
   });
 
   it('forwards multi-attachment arrays and localizes 422 errors when attachments array is present', async () => {
-    const att1 = { id: employee, name: 'photo1.jpg', kind: 'image', content: 'data:image/jpeg;base64,AA==' };
-    const att2 = { id: thread, name: 'photo2.webp', kind: 'image', content: 'data:image/webp;base64,BB==' };
+    const att1 = {
+      id: employee,
+      name: 'photo1.jpg',
+      kind: 'image',
+      content: 'data:image/jpeg;base64,AA==',
+    };
+    const att2 = {
+      id: thread,
+      name: 'photo2.webp',
+      kind: 'image',
+      content: 'data:image/webp;base64,BB==',
+    };
     const resOk = response();
     resOk.locals = { employeeAttachments: { attachment: att1, attachments: [att1, att2] } };
     await employeeAppHandler('messages')(
-      { params: { id: employee }, method: 'POST', body: { text: '对比两张现场图', request_id: employee } } as unknown as Request,
+      {
+        params: { id: employee },
+        method: 'POST',
+        body: { text: '对比两张现场图', request_id: employee },
+      } as unknown as Request,
       resOk,
     );
     const [, sentOpts] = jest.mocked(globalThis.fetch).mock.calls[0];
@@ -117,11 +131,17 @@ describe('employee workspace proxy', () => {
       attachments: [att1, att2],
     });
 
-    jest.mocked(globalThis.fetch).mockResolvedValueOnce(new globalThis.Response('private', { status: 422 }));
+    jest
+      .mocked(globalThis.fetch)
+      .mockResolvedValueOnce(new globalThis.Response('private', { status: 422 }));
     const res422 = response();
     res422.locals = { employeeAttachments: { attachments: [att1, att2] } };
     await employeeAppHandler('messages')(
-      { params: { id: employee }, method: 'POST', body: { text: '对比', request_id: employee } } as unknown as Request,
+      {
+        params: { id: employee },
+        method: 'POST',
+        body: { text: '对比', request_id: employee },
+      } as unknown as Request,
       res422,
     );
     expect(res422.status).toHaveBeenCalledWith(422);
@@ -249,5 +269,158 @@ describe('employee workspace proxy', () => {
     expect(String(url)).toBe('https://mt.example/api/v1/lc-apps/employees/' + employee + '/memory');
     expect(JSON.parse(String(opts?.body))).toEqual({ content: '偏好', revision: 4 });
     expect(opts?.headers).toMatchObject({ Authorization: 'Bearer visitor' });
+  });
+});
+
+describe('employee write-tool approval proxy (LC #34)', () => {
+  const employee = '10000000-0000-4000-8000-000000000000';
+  const thread = '20000000-0000-4000-8000-000000000000';
+  const reqId = '30000000-0000-4000-8000-000000000000';
+  const ticketId = '40000000-0000-4000-8000-000000000000';
+
+  beforeEach(() => {
+    jest
+      .spyOn(enterpriseAccess, 'employeeAppContext')
+      .mockReturnValue({ origin: 'https://mt.example', token: 'bound-user-token' });
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new globalThis.Response('{}'));
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each(['approve', 'reject'] as const)(
+    'proxies valid %s decision with bound Bearer token and allowlisted fields',
+    async (decision) => {
+      const res = response();
+      await employeeAppHandler('approvals')(
+        {
+          params: { id: employee, ticketId },
+          method: 'POST',
+          query: { account_id: 'spoofed' },
+          body: {
+            decision,
+            note: decision === 'approve' ? '确认提交' : '暂不执行',
+            conversation_id: thread,
+            request_id: reqId,
+          },
+        } as unknown as Request,
+        res,
+      );
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      const [url, opts] = jest.mocked(globalThis.fetch).mock.calls[0];
+      expect(String(url)).toBe(
+        `https://mt.example/api/v1/lc-apps/employees/${employee}/approvals/${ticketId}`,
+      );
+      expect(opts?.method).toBe('POST');
+      expect(opts?.headers).toMatchObject({
+        Authorization: 'Bearer bound-user-token',
+        'Content-Type': 'application/json',
+      });
+      expect(JSON.parse(String(opts?.body))).toEqual({
+        decision,
+        note: decision === 'approve' ? '确认提交' : '暂不执行',
+        conversation_id: thread,
+        request_id: reqId,
+      });
+      expect(res.listenerCount('close')).toBe(0);
+    },
+  );
+
+  it.each(['../admin', '../../secrets', 'ticket?x=1', 'short', 'a'.repeat(65), 'bad space id', ''])(
+    'rejects invalid ticketId %j without calling upstream',
+    async (badTicket) => {
+      const res = response();
+      await employeeAppHandler('approvals')(
+        {
+          params: { id: employee, ticketId: badTicket },
+          method: 'POST',
+          body: { decision: 'approve' },
+        } as unknown as Request,
+        res,
+      );
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['invalid decision', { decision: 'maybe' }],
+    ['missing decision', {}],
+    ['spoofed user_id', { decision: 'approve', user_id: 'admin' }],
+    ['spoofed account_id', { decision: 'approve', account_id: 'other' }],
+    ['spoofed owner_id', { decision: 'reject', owner_id: 'other' }],
+    ['unknown field', { decision: 'approve', extra: true }],
+    ['note too long', { decision: 'approve', note: 'x'.repeat(501) }],
+    ['invalid note type', { decision: 'approve', note: 123 }],
+    ['invalid conversation_id', { decision: 'approve', conversation_id: 'not-a-uuid' }],
+    ['invalid request_id', { decision: 'approve', request_id: 'not-a-uuid' }],
+  ] as const)('rejects %s payload without calling upstream', async (_label, body) => {
+    const res = response();
+    await employeeAppHandler('approvals')(
+      {
+        params: { id: employee, ticketId },
+        method: 'POST',
+        body,
+      } as unknown as Request,
+      res,
+    );
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-POST methods for approvals', async () => {
+    const res = response();
+    await employeeAppHandler('approvals')(
+      {
+        params: { id: employee, ticketId },
+        method: 'GET',
+      } as unknown as Request,
+      res,
+    );
+    expect(res.sendStatus).toHaveBeenCalledWith(405);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [403, '无权处理此写操作审批'],
+    [409, '该审批单已被处理或状态已变化'],
+    [410, '该审批单已过期'],
+  ] as const)('localizes approval error %i without leaking upstream body', async (status, text) => {
+    const upstream = new globalThis.Response('internal secret', { status });
+    jest.mocked(globalThis.fetch).mockResolvedValueOnce(upstream);
+    const res = response();
+    await employeeAppHandler('approvals')(
+      {
+        params: { id: employee, ticketId },
+        method: 'POST',
+        body: { decision: 'approve' },
+      } as unknown as Request,
+      res,
+    );
+    expect(res.status).toHaveBeenCalledWith(status);
+    expect(res.json).toHaveBeenCalledWith({ error: expect.stringContaining(text) });
+    expect(JSON.stringify((res.json as jest.Mock).mock.calls)).not.toContain('internal secret');
+  });
+
+  it('cancels approval resume on disconnect and uses turn timeout', async () => {
+    const res = response();
+    const timeout = jest.spyOn(AbortSignal, 'timeout');
+    const upstream = new globalThis.Response('{}');
+    jest.spyOn(upstream, 'json').mockImplementation(async () => {
+      res.emit('close');
+      return { answer: 'late' };
+    });
+    jest.mocked(globalThis.fetch).mockResolvedValueOnce(upstream);
+    await employeeAppHandler('approvals')(
+      {
+        params: { id: employee, ticketId },
+        method: 'POST',
+        body: { decision: 'approve' },
+      } as unknown as Request,
+      res,
+    );
+    expect(timeout).toHaveBeenCalledWith(195000);
+    expect(jest.mocked(globalThis.fetch).mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(res.listenerCount('close')).toBe(0);
+    expect(res.json).not.toHaveBeenCalled();
   });
 });

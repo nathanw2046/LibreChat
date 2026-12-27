@@ -208,6 +208,10 @@ async function readInstancePolicy() {
     policy.conversationImportMaxFileSizeBytes = data.conversationImportMaxFileSizeBytes;
   }
 
+  if (typeof data.mcpWriteApprovalEnabled === 'boolean') {
+    policy.mcpWriteApprovalEnabled = data.mcpWriteApprovalEnabled;
+  }
+
   const safeBanner = sanitizeBanner(data.banner);
   if (safeBanner !== undefined) {
     policy.banner = safeBanner;

@@ -4,16 +4,8 @@ import { useRecoilValue } from 'recoil';
 import { Button } from '@librechat/client';
 import { resolveComposerKeyDown } from '@librechat/chat';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Bot, Paperclip, RefreshCw, X } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  request,
-  apiBaseUrl,
-  dataService,
-  employeeAppService,
-  QueryKeys,
-  MutationKeys,
-} from 'librechat-data-provider';
+import { ArrowLeft, Bot, Paperclip, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import {
   ChatPane,
   MessageRow,
@@ -22,7 +14,22 @@ import {
   SendButton,
   composerClearance,
 } from '@librechat/chat/components';
-import type { AppEmployee, EmployeeAttachmentItem, EmployeeTurn } from 'librechat-data-provider';
+import {
+  request,
+  apiBaseUrl,
+  dataService,
+  decideEmployeeApproval,
+  employeeAppService,
+  QueryKeys,
+  MutationKeys,
+} from 'librechat-data-provider';
+import type {
+  AppEmployee,
+  EmployeeAttachmentItem,
+  EmployeeTurn,
+  TEmployeePendingApproval,
+} from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import useEmployeeApp, { employeeDirectoryPath, lastEmployeeKey } from '~/hooks/useEmployeeApp';
 import useComposerBindings from '~/hooks/Input/useComposerBindings';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -56,6 +63,204 @@ type EmployeeHistory = Awaited<ReturnType<typeof employeeAppService.history>>;
 type DialogueTurn = EmployeeHistory['items'][number] & { proposal?: Proposal };
 const label = (employee: AppEmployee) => employee.name + '(' + employee.username + ')';
 
+function getPendingApproval(turn: DialogueTurn): TEmployeePendingApproval | null {
+  const pending = turn.pending_approval;
+  if (!pending || typeof pending.ticket_id !== 'string' || !pending.ticket_id.trim()) {
+    return null;
+  }
+  if (pending.status && pending.status !== 'waiting_approval' && pending.status !== 'pending') {
+    return null;
+  }
+  return pending;
+}
+
+function formatApprovalExpiry(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+function formatPreviewValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+function renderTurnCitations(citations?: unknown[]) {
+  if (!Array.isArray(citations) || citations.length === 0) return null;
+  return (
+    <ul
+      aria-label="引用来源"
+      className="border-border-light text-text-secondary mt-2 flex flex-wrap gap-2 border-t pt-2 text-xs"
+    >
+      {citations.map((item, idx) => {
+        if (typeof item === 'string') {
+          return (
+            <li key={idx} className="bg-surface-secondary rounded px-2 py-0.5">
+              {item}
+            </li>
+          );
+        }
+        if (item && typeof item === 'object') {
+          const rec = item as Record<string, unknown>;
+          const text =
+            (typeof rec.title === 'string' && rec.title) ||
+            (typeof rec.name === 'string' && rec.name) ||
+            (typeof rec.label === 'string' && rec.label) ||
+            (typeof rec.source === 'string' && rec.source) ||
+            (typeof rec.url === 'string' && rec.url) ||
+            formatPreviewValue(rec);
+          const href =
+            typeof rec.url === 'string' && /^https?:\/\//i.test(rec.url) ? rec.url : undefined;
+          return (
+            <li key={idx} className="bg-surface-secondary rounded px-2 py-0.5">
+              {href ? (
+                <a className="underline" href={href} target="_blank" rel="noreferrer">
+                  {text}
+                </a>
+              ) : (
+                text
+              )}
+            </li>
+          );
+        }
+        return (
+          <li key={idx} className="bg-surface-secondary rounded px-2 py-0.5">
+            {String(item)}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+const APPROVAL_COPY = {
+  title: '写操作待本人确认',
+  badge: '待确认',
+  targetServer: '目标服务：',
+  toolName: '工具名称：',
+  expiresAt: '过期时间：',
+  argsPreview: '参数预览',
+  noArgs: '无参数',
+  dismissError: '关闭提示',
+  approve: '确认执行',
+  reject: '拒绝执行',
+  dismissedNotice: '已收起写操作确认卡，请刷新对话查看最新状态。',
+} as const;
+
+function ApprovalConfirmationCard({
+  approval,
+  submitting,
+  disabled,
+  errorMessage,
+  onDecide,
+  onDismiss,
+}: {
+  approval: TEmployeePendingApproval;
+  submitting: boolean;
+  disabled: boolean;
+  errorMessage?: string;
+  onDecide: (decision: 'approve' | 'reject') => void;
+  onDismiss: () => void;
+}) {
+  const entries =
+    approval.arguments_preview && typeof approval.arguments_preview === 'object'
+      ? Object.entries(approval.arguments_preview)
+      : [];
+  return (
+    <section
+      aria-label={APPROVAL_COPY.title}
+      data-testid="employee-approval-card"
+      className="border-border-light bg-surface-primary text-text-primary mt-2 w-full max-w-3xl space-y-3 rounded-xl border p-4 text-sm"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <ShieldAlert aria-hidden="true" className="text-text-secondary h-4 w-4 shrink-0" />
+          <strong className="font-semibold">{APPROVAL_COPY.title}</strong>
+        </div>
+        <span className="bg-status-warning-subtle text-text-primary rounded px-2 py-0.5 text-xs">
+          {APPROVAL_COPY.badge}
+        </span>
+      </div>
+      <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-2">
+        <div className="flex min-w-0 gap-1.5">
+          <dt className="text-text-secondary shrink-0">{APPROVAL_COPY.targetServer}</dt>
+          <dd className="min-w-0 truncate font-mono">{approval.server_key}</dd>
+        </div>
+        <div className="flex min-w-0 gap-1.5">
+          <dt className="text-text-secondary shrink-0">{APPROVAL_COPY.toolName}</dt>
+          <dd className="min-w-0 truncate font-mono">{approval.tool_name}</dd>
+        </div>
+        <div className="flex min-w-0 gap-1.5 sm:col-span-2">
+          <dt className="text-text-secondary shrink-0">{APPROVAL_COPY.expiresAt}</dt>
+          <dd className="min-w-0">{formatApprovalExpiry(approval.expires_at)}</dd>
+        </div>
+      </dl>
+      <div className="space-y-1">
+        <div className="text-text-secondary text-xs font-medium">{APPROVAL_COPY.argsPreview}</div>
+        {entries.length === 0 ? (
+          <p className="text-text-secondary text-xs">{APPROVAL_COPY.noArgs}</p>
+        ) : (
+          <dl className="bg-surface-secondary divide-border-light divide-y rounded-lg px-3 py-1 text-xs">
+            {entries.map(([key, value]) => {
+              const formatted = formatPreviewValue(value);
+              const multiline = typeof value === 'object' && value !== null;
+              return (
+                <div key={key} className="grid grid-cols-1 gap-1 py-1.5 sm:grid-cols-3 sm:gap-2">
+                  <dt className="text-text-secondary font-mono break-all">{key}</dt>
+                  <dd className="sm:col-span-2">
+                    {multiline ? (
+                      <pre className="bg-surface-primary text-text-primary overflow-x-auto rounded p-2 font-mono text-xs break-all whitespace-pre-wrap">
+                        {formatted}
+                      </pre>
+                    ) : (
+                      <span className="break-words whitespace-pre-wrap">{formatted}</span>
+                    )}
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        )}
+      </div>
+      {errorMessage && (
+        <div
+          role="alert"
+          className="bg-status-warning-subtle text-text-primary flex flex-wrap items-center justify-between gap-2 rounded-lg p-2.5 text-xs"
+        >
+          <span>{errorMessage}</span>
+          <Button type="button" variant="nav" onClick={onDismiss}>
+            {APPROVAL_COPY.dismissError}
+          </Button>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={submitting || disabled}
+          onClick={() => onDecide('approve')}
+        >
+          {APPROVAL_COPY.approve}
+        </Button>
+        <Button
+          type="button"
+          variant="nav"
+          disabled={submitting || disabled}
+          onClick={() => onDecide('reject')}
+        >
+          {APPROVAL_COPY.reject}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 export const MAX_EMPLOYEE_ATTACHMENTS = 10;
 export const EMPLOYEE_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 export const EMPLOYEE_ALLOWED_ATTACHMENT_RE =
@@ -67,15 +272,13 @@ export function extractTurnAttachments(
   turn: Pick<EmployeeTurn, 'attachment' | 'attachments'>,
 ): Array<{ id: string; name: string }> {
   if (Array.isArray(turn.attachments) && turn.attachments.length > 0) {
-    return turn.attachments.filter(
-      (item): item is EmployeeAttachmentItem =>
-        Boolean(item && typeof item.id === 'string' && typeof item.name === 'string'),
+    return turn.attachments.filter((item): item is EmployeeAttachmentItem =>
+      Boolean(item && typeof item.id === 'string' && typeof item.name === 'string'),
     );
   }
   if (Array.isArray(turn.attachment?.items) && turn.attachment.items.length > 0) {
-    return turn.attachment.items.filter(
-      (item): item is EmployeeAttachmentItem =>
-        Boolean(item && typeof item.id === 'string' && typeof item.name === 'string'),
+    return turn.attachment.items.filter((item): item is EmployeeAttachmentItem =>
+      Boolean(item && typeof item.id === 'string' && typeof item.name === 'string'),
     );
   }
   if (turn.attachment?.id && turn.attachment?.name) {
@@ -287,6 +490,68 @@ function EmployeeMessages({
     }
   }
   const [confirming, setConfirming] = useState(false);
+  const [approvingTicketId, setApprovingTicketId] = useState<string | null>(null);
+  const [approvalErrors, setApprovalErrors] = useState<Record<string, string>>({});
+  const [dismissedTickets, setDismissedTickets] = useState<Record<string, boolean>>({});
+  const approvalLock = useRef(false);
+  async function handleApprovalDecision(
+    turn: DialogueTurn,
+    approval: TEmployeePendingApproval,
+    decision: 'approve' | 'reject',
+  ) {
+    if (approvalLock.current || inFlight.current) return;
+    approvalLock.current = true;
+    setApprovingTicketId(approval.ticket_id);
+    setApprovalErrors((prev) => {
+      if (!prev[approval.ticket_id]) return prev;
+      const next = { ...prev };
+      delete next[approval.ticket_id];
+      return next;
+    });
+    setError('');
+    try {
+      const result = await decideEmployeeApproval(employeeId, approval.ticket_id, {
+        decision,
+        ...(thread ? { conversation_id: thread } : {}),
+      });
+      const merged: DialogueTurn = {
+        ...turn,
+        ...result,
+        id: result.id || turn.id,
+        question: result.question ?? turn.question,
+        answer: result.answer ?? '',
+        status: result.status ?? (result.pending_approval?.ticket_id ? 'waiting_approval' : 'done'),
+        pending_approval: result.pending_approval ?? null,
+      };
+      remember(merged);
+      if (merged.pending_approval?.ticket_id) {
+        const nextTicketId = merged.pending_approval.ticket_id;
+        setDismissedTickets((prev) => {
+          if (!prev[nextTicketId]) return prev;
+          const next = { ...prev };
+          delete next[nextTicketId];
+          return next;
+        });
+      }
+    } catch (cause) {
+      const response = (cause as { response?: { status?: number; data?: { error?: string } } })
+        ?.response;
+      const status = response?.status;
+      let message = response?.data?.error || '审批操作未完成，请稍后重试或刷新对话。';
+      if (status === 403) {
+        message = response?.data?.error || '无权处理此写操作审批，权限可能已变更。';
+      } else if (status === 409) {
+        message = response?.data?.error || '该审批单已被处理或状态已变化，请刷新对话查看最新结果。';
+      } else if (status === 410) {
+        message = response?.data?.error || '该审批单已过期，请重新发起操作。';
+      }
+      setApprovalErrors((prev) => ({ ...prev, [approval.ticket_id]: message }));
+      void client.invalidateQueries(historyKey);
+    } finally {
+      approvalLock.current = false;
+      setApprovingTicketId(null);
+    }
+  }
   const draftKey = employeeId + '/' + (thread ?? 'history');
   const [draft, setDraftValue] = useState(() => drafts.get(draftKey) ?? '');
   function setDraft(text: string) {
@@ -355,7 +620,15 @@ function EmployeeMessages({
       return;
     }
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
-  }, [source, last?.id, last?.status, last?.answer, outgoing, confirming]);
+  }, [
+    source,
+    last?.id,
+    last?.status,
+    last?.answer,
+    last?.pending_approval?.ticket_id,
+    outgoing,
+    confirming,
+  ]);
   async function send() {
     if (readOnly || inFlight.current || uploadLock.current || !draft.trim()) return;
     if (
@@ -400,9 +673,7 @@ function EmployeeMessages({
             .slice(-12)
             .reverse()
             .flatMap((turn) =>
-              turn.status === 'done'
-                ? extractTurnAttachments(turn).map((item) => item.id)
-                : [],
+              turn.status === 'done' ? extractTurnAttachments(turn).map((item) => item.id) : [],
             ),
         ),
       ].slice(0, 12);
@@ -417,6 +688,10 @@ function EmployeeMessages({
       if (result.status === 'done') {
         setAttachments([]);
         token.current = null;
+      } else if (result.status === 'waiting_approval' || result.pending_approval?.ticket_id) {
+        setAttachments([]);
+        token.current = null;
+        remember(result);
       } else {
         setError(t(result.status === 'pending' ? 'com_ui_loading' : 'com_mt_employee_send_failed'));
         if (!drafts.has(draftKey)) setDraft(draft);
@@ -557,15 +832,65 @@ function EmployeeMessages({
                     footer={null}
                     fullWidth={wide}
                   >
-                    {turn.status === 'done' ? (
-                      <div className="markdown prose max-w-full min-w-0 break-words">
-                        <MarkdownLite content={turn.answer} codeExecution={false} />
-                      </div>
-                    ) : (
-                      <p role="status">
-                        {t(turn.status === 'pending' ? 'com_ui_loading' : 'com_ui_error')}
-                      </p>
-                    )}
+                    {(() => {
+                      const pendingApproval = getPendingApproval(turn);
+                      const isDismissed = Boolean(
+                        pendingApproval && dismissedTickets[pendingApproval.ticket_id],
+                      );
+                      let statusNode: ReactNode = null;
+                      if (turn.status === 'done') {
+                        statusNode = (
+                          <>
+                            <div className="markdown prose max-w-full min-w-0 break-words">
+                              <MarkdownLite content={turn.answer} codeExecution={false} />
+                            </div>
+                            {renderTurnCitations(turn.citations)}
+                          </>
+                        );
+                      } else if (turn.status === 'waiting_approval' || pendingApproval) {
+                        if (turn.answer) {
+                          statusNode = (
+                            <div className="markdown prose max-w-full min-w-0 break-words">
+                              <MarkdownLite content={turn.answer} codeExecution={false} />
+                            </div>
+                          );
+                        } else if (readOnly || isDismissed) {
+                          statusNode = (
+                            <p role="status" className="text-text-secondary text-sm">
+                              {isDismissed ? APPROVAL_COPY.dismissedNotice : APPROVAL_COPY.title}
+                            </p>
+                          );
+                        }
+                      } else {
+                        statusNode = (
+                          <p role="status">
+                            {t(turn.status === 'pending' ? 'com_ui_loading' : 'com_ui_error')}
+                          </p>
+                        );
+                      }
+                      return (
+                        <>
+                          {statusNode}
+                          {!readOnly && pendingApproval && !isDismissed && (
+                            <ApprovalConfirmationCard
+                              approval={pendingApproval}
+                              submitting={approvingTicketId === pendingApproval.ticket_id}
+                              disabled={busy}
+                              errorMessage={approvalErrors[pendingApproval.ticket_id]}
+                              onDecide={(decision) =>
+                                void handleApprovalDecision(turn, pendingApproval, decision)
+                              }
+                              onDismiss={() =>
+                                setDismissedTickets((prev) => ({
+                                  ...prev,
+                                  [pendingApproval.ticket_id]: true,
+                                }))
+                              }
+                            />
+                          )}
+                        </>
+                      );
+                    })()}
                     {!readOnly && !reportId && last?.id === turn.id && last.proposal && (
                       <section
                         className="flex flex-wrap items-center gap-2"

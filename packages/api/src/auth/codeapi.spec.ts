@@ -21,6 +21,7 @@ const mockGetTenantId = jest.requireMock('@librechat/data-schemas').getTenantId 
 const ENV_KEYS = [
   'CODEAPI_AUTH_PROVIDER',
   'CODEAPI_JWT_ENABLED',
+  'LIBRECHAT_CODE_API_KEY',
   'CODEAPI_JWT_PRIVATE_KEY',
   'CODEAPI_JWT_PRIVATE_KEY_BASE64',
   'CODEAPI_JWT_PRIVATE_JWK_JSON',
@@ -116,6 +117,7 @@ describe('Code API JWT minting', () => {
     process.env.CODEAPI_JWT_MINT_CACHE_SECONDS = '30';
     delete process.env.CODEAPI_JWT_PRIVATE_KEY;
     delete process.env.CODEAPI_JWT_PRIVATE_KEY_BASE64;
+    delete process.env.LIBRECHAT_CODE_API_KEY;
     delete process.env.CODEAPI_JWT_SINGLE_TENANT_ID;
     delete process.env.TENANT_ISOLATION_STRICT;
     delete process.env.OPENID_REUSE_TOKENS;
@@ -360,6 +362,14 @@ describe('Code API JWT minting', () => {
     process.env.CODEAPI_AUTH_PROVIDER = 'legacy-api-key';
     delete process.env.CODEAPI_JWT_ENABLED;
     await expect(getCodeApiAuthHeaders(baseRequest())).resolves.toEqual({});
+
+    process.env.CODEAPI_AUTH_PROVIDER = 'api_key';
+    process.env.LIBRECHAT_CODE_API_KEY = 'mt-sandbox-secret';
+    await expect(getCodeApiAuthHeaders(baseRequest())).resolves.toEqual({
+      'X-API-Key': 'mt-sandbox-secret',
+      'User-Id': 'user_123',
+    });
+    await expect(getCodeApiAuthHeaders(baseRequest(), 'attached-worker-1')).resolves.toEqual({});
   });
 
   it('does not echo signing material when the private JWK is malformed', async () => {

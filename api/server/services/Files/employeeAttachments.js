@@ -6,6 +6,7 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const maxImage = 8 * 1024 * 1024;
 const maxText = 1024 * 1024;
+const maxBinaryDocument = 6 * 1024 * 1024;
 const wireBudget = 12 * 1024 * 1024;
 const maxCurrentAttachments = 10;
 const maxHistoryAttachments = 12;
@@ -42,13 +43,29 @@ const documents = new Set([
   'application/vnd.oasis.opendocument.presentation',
 ]);
 
-const images = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-  'image/webp',
-  'image/gif',
+const binarySandboxDocuments = new Set([
+  'application/pdf',
+  'application/msword',
+  'application/rtf',
+  'text/rtf',
+  'application/vnd.ms-excel',
+  'application/msexcel',
+  'application/x-msexcel',
+  'application/x-ms-excel',
+  'application/x-excel',
+  'application/x-dos_ms_excel',
+  'application/xls',
+  'application/x-xls',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.oasis.opendocument.text',
+  'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.oasis.opendocument.presentation',
 ]);
+
+const images = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']);
 
 const stores = new Set(['local', 's3', 'cloudfront', 'azure_blob', 'firebase']);
 
@@ -105,7 +122,43 @@ async function readOwnedAttachment(req, id, budget) {
     if (textBytes > maxText || textBytes > budget) {
       return { tooLarge: true };
     }
-    return { attachment: { id, name, kind: 'text', content: file.text } };
+    const attachment = { id, name, kind: 'text', content: file.text };
+    if (binarySandboxDocuments.has(mime) && stores.has(file.source)) {
+      const rawLimit = Math.min(
+        maxBinaryDocument,
+        Math.floor(((budget - textBytes - 256) * 3) / 4),
+      );
+      if (rawLimit > 0 && (typeof file.bytes !== 'number' || file.bytes <= rawLimit)) {
+        try {
+          const getStream = getStrategyFunctions(file.source)?.getDownloadStream;
+          if (typeof getStream === 'function') {
+            const docStream = await getStream(req, resolveDownloadPath(file));
+            const rawChunks = [];
+            let rawSize = 0;
+            let withinLimit = true;
+            try {
+              for await (const chunk of docStream) {
+                rawSize += chunk.length;
+                if (rawSize > rawLimit) {
+                  withinLimit = false;
+                  break;
+                }
+                rawChunks.push(chunk);
+              }
+            } finally {
+              docStream.destroy();
+            }
+            if (withinLimit && rawSize > 0) {
+              attachment.raw_base64 = Buffer.concat(rawChunks).toString('base64');
+              attachment.mime_type = storedMime || mime;
+            }
+          }
+        } catch {
+          // Graceful fallback to extracted Markdown text when raw blob is unavailable.
+        }
+      }
+    }
+    return { attachment };
   }
 
   if (

@@ -36,6 +36,11 @@ router.post(
   resolveEmployeeAttachments,
   employeeAppHandler('messages'),
 );
+router.post(
+  '/lc-apps/employees/:id/approvals/:ticketId',
+  requireJwtAuth,
+  employeeAppHandler('approvals'),
+);
 router.get('/access', requireJwtAuth, modelAccessController);
 router.get('/', requireJwtAuth, modelController);
 
