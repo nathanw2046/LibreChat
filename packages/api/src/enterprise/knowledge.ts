@@ -75,12 +75,17 @@ export function isKnowledgeHistory(message: {
   );
 }
 
-// MT can supplement the ten ordinary results with at most two graph originals
-// (or up to 6 in negotiated Property Graph mode) plus at most two verified GraphCards.
-// Parse the envelope first so invalid supplements can never become base items.
+// Graph cards are optional even for a fully populated graph receipt.
+// Count in-place hits against both limits, but only once in the envelope.
+const maxBases = 10;
+const maxSupplements = 6;
 const receipt = z.object({
-  count: z.number().int().min(0).max(16),
-  items: z.array(z.unknown()).max(16),
+  count: z
+    .number()
+    .int()
+    .min(0)
+    .max(maxBases + maxSupplements),
+  items: z.array(z.unknown()).max(maxBases + maxSupplements),
   graph_cards: z.array(z.unknown()).max(2).optional(),
 });
 const graphCardHopSchema = z.object({
@@ -304,9 +309,8 @@ export class KnowledgeTurn {
         const hasGraph = (item: unknown) =>
           item !== null && typeof item === 'object' && ('graph' in item || 'graph_base' in item);
         const supplements = items.filter(hasGraph).length;
-        const maxSupplements = rawCards?.length ? 6 : 2;
         let bases = count - supplements;
-        if (bases > 10) throw new Error(unavailable);
+        if (bases > maxBases) throw new Error(unavailable);
         let appended = false;
         for (const item of items) {
           if (!hasGraph(item)) {
@@ -318,7 +322,7 @@ export class KnowledgeTurn {
             const parsed = entry.parse(item);
             if (!parsed.graph) continue;
             if (parsed.graph_base) {
-              if (appended || bases >= 10) continue;
+              if (appended || bases >= maxBases) continue;
               bases++;
             } else {
               appended = true;

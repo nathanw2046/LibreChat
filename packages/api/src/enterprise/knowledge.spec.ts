@@ -1532,6 +1532,39 @@ describe('graph evidence in a single turn', () => {
     figures: [],
   };
 
+  test.each([3, 4, 5, 6])(
+    'keeps %i graph originals including an in-place hit without requiring a card',
+    async (count) => {
+      const additions = Array.from({ length: count - 1 }, (_, i) => ({
+        ...other,
+        citation_url: portal + path.replace('doc-one', 'extra-' + i),
+        graph: { review: 'unreviewed', proof: 'c'.repeat(64) },
+      }));
+      const items = [other, { ...linked, graph_base: true }, ...additions];
+      const f = fixture(main + ' [E02]');
+      const raw = f.turn.begin(true)(payload(items));
+      expect(raw).not.toMatch(/citation_url|graph_base|proof|graph_cards/);
+      const model = JSON.parse(raw);
+      expect(model.items).toHaveLength(count + 1);
+      expect(model.items[0].relation).toBeUndefined();
+      expect(model.items[1]).toMatchObject({ id: 'E02', relation: '图谱关联 · 已人工审核' });
+      expect(model.items[count].relation).toBe('图谱关联 · 未人工审核');
+      expect(await f.seal()).toContain('[E02 · 操作手册 · 第8块 · 图谱关联 · 已人工审核]');
+      expect(f.read).toHaveBeenCalledWith(path, undefined, proof);
+    },
+  );
+
+  test('rejects more than six graph originals without interpreting them as ordinary hits', () => {
+    const additions = Array.from({ length: 7 }, (_, i) => ({
+      ...linked,
+      figures: [],
+      citation_url: portal + path.replace('doc-one', 'extra-' + i),
+    }));
+    const result = JSON.parse(fixture().turn.begin(true)(payload([other, ...additions])));
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0].relation).toBeUndefined();
+  });
+
   test('accepts ten base originals and two distinct supplements without losing a base id', async () => {
     const bases = Array.from({ length: 10 }, (_, i) => ({
       ...record,
