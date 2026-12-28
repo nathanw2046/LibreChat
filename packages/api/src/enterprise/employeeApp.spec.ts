@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { Request, Response } from 'express';
-import { employeeAppHandler } from './employeeApp';
+import { employeeAppHandler, harnessRunHandler } from './employeeApp';
 import { enterpriseAccess } from './access';
 
 function response() {
@@ -422,5 +422,162 @@ describe('employee write-tool approval proxy (LC #34)', () => {
     expect(jest.mocked(globalThis.fetch).mock.calls[0][1]?.signal?.aborted).toBe(true);
     expect(res.listenerCount('close')).toBe(0);
     expect(res.json).not.toHaveBeenCalled();
+  });
+});
+
+describe('harness run proxy (LC-035)', () => {
+  const runId = '50000000-0000-4000-8000-000000000000';
+  const employee = '10000000-0000-4000-8000-000000000000';
+
+  function streamResponse() {
+    return Object.assign(new EventEmitter(), {
+      set: jest.fn(),
+      setHeader: jest.fn(),
+      flushHeaders: jest.fn(),
+      write: jest.fn(),
+      end: jest.fn(),
+      json: jest.fn(),
+      sendStatus: jest.fn(),
+      status: jest.fn().mockReturnThis(),
+    }) as unknown as Response;
+  }
+
+  beforeEach(() => {
+    jest
+      .spyOn(enterpriseAccess, 'employeeAppContext')
+      .mockReturnValue({ origin: 'https://mt.example', token: 'harness-user-token' });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('passes async_run boolean through employee messages proxy', async () => {
+    const call = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new globalThis.Response('{}'));
+    const res = response();
+    await employeeAppHandler('messages')(
+      {
+        params: { id: employee },
+        method: 'POST',
+        body: { text: 'analyze', request_id: employee, async_run: true },
+      } as unknown as Request,
+      res,
+    );
+    const opts = call.mock.calls[0][1]!;
+    expect(JSON.parse(String(opts.body))).toEqual({
+      text: 'analyze',
+      request_id: employee,
+      async_run: true,
+    });
+  });
+
+  it('proxies GET /harness/runs/:runId with Bearer token', async () => {
+    const call = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new globalThis.Response(JSON.stringify({ id: runId, status: 'running' })));
+    const res = response();
+    await harnessRunHandler('get')(
+      { params: { runId }, method: 'GET' } as unknown as Request,
+      res,
+    );
+    expect(String(call.mock.calls[0][0])).toBe(`https://mt.example/api/v1/harness/runs/${runId}`);
+    expect(call.mock.calls[0][1]?.headers).toMatchObject({
+      Authorization: 'Bearer harness-user-token',
+    });
+    expect(res.json).toHaveBeenCalledWith({ id: runId, status: 'running' });
+  });
+
+  it('proxies steer with allowlisted instruction and rejects malformed payloads', async () => {
+    const call = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new globalThis.Response(JSON.stringify({ id: 1, status: 'queued' })));
+    const res = response();
+    await harnessRunHandler('steer')(
+      {
+        params: { runId },
+        method: 'POST',
+        body: { instruction: '顺便按部门拆一下', spoof: 'ignored' },
+      } as unknown as Request,
+      res,
+    );
+    expect(String(call.mock.calls[0][0])).toBe(
+      `https://mt.example/api/v1/harness/runs/${runId}/steer`,
+    );
+    expect(JSON.parse(String(call.mock.calls[0][1]?.body))).toEqual({
+      instruction: '顺便按部门拆一下',
+    });
+
+    const badRes = response();
+    await harnessRunHandler('steer')(
+      { params: { runId }, method: 'POST', body: { instruction: '   ' } } as unknown as Request,
+      badRes,
+    );
+    expect(badRes.status).toHaveBeenCalledWith(422);
+  });
+
+  it('proxies cancel to POST /harness/runs/:runId/cancel', async () => {
+    const call = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new globalThis.Response(JSON.stringify({ id: runId, changed: true })));
+    const res = response();
+    await harnessRunHandler('cancel')(
+      { params: { runId }, method: 'POST', body: {} } as unknown as Request,
+      res,
+    );
+    expect(String(call.mock.calls[0][0])).toBe(
+      `https://mt.example/api/v1/harness/runs/${runId}/cancel`,
+    );
+    expect(res.json).toHaveBeenCalledWith({ id: runId, changed: true });
+  });
+
+  it('streams SSE events with after_seq and Last-Event-ID and aborts only the stream on close', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('id: 2\ndata: {"seq":2,"event_type":"todo_updated"}\n\n'));
+        controller.close();
+      },
+    });
+    const call = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new globalThis.Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+    );
+    const res = streamResponse();
+    await harnessRunHandler('events')(
+      {
+        params: { runId },
+        query: { after_seq: '1' },
+        headers: { 'last-event-id': '1' },
+        method: 'GET',
+      } as unknown as Request,
+      res,
+    );
+    expect(String(call.mock.calls[0][0])).toBe(
+      `https://mt.example/api/v1/harness/runs/${runId}/events?after_seq=1`,
+    );
+    expect(call.mock.calls[0][1]?.headers).toMatchObject({
+      Authorization: 'Bearer harness-user-token',
+      'Last-Event-ID': '1',
+    });
+    expect(res.set).toHaveBeenCalledWith('X-Accel-Buffering', 'no');
+    expect(res.write).toHaveBeenCalled();
+    expect(res.end).toHaveBeenCalled();
+    // Ensure /cancel was never called.
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects path-traversal artifact fileId without calling upstream', async () => {
+    const call = jest.spyOn(globalThis, 'fetch');
+    const res = streamResponse();
+    await harnessRunHandler('artifact')(
+      {
+        params: { runId, fileId: '../etc/passwd' },
+        query: {},
+        method: 'GET',
+      } as unknown as Request,
+      res,
+    );
+    expect(res.sendStatus).toHaveBeenCalledWith(400);
+    expect(call).not.toHaveBeenCalled();
   });
 });

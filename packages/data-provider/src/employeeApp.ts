@@ -26,6 +26,75 @@ export type TEmployeeApprovalDecisionPayload = {
   conversation_id?: string;
   request_id?: string;
 };
+export type HarnessTodoStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled';
+export type HarnessTodoItem = {
+  id: string;
+  title: string;
+  status: HarnessTodoStatus | string;
+};
+export type HarnessArtifactRef = {
+  id?: string;
+  file_id?: string;
+  name: string;
+  session_id?: string | null;
+  mime_type?: string | null;
+  bytes?: number | null;
+};
+export type HarnessRunSummary = {
+  id: string;
+  parent_run_id?: string | null;
+  depth?: number;
+  pending_approval_ticket_id?: string | null;
+  pending_approval?: TEmployeePendingApproval | null;
+  owner_id?: string;
+  employee_id?: string | null;
+  conversation_id?: string | null;
+  request_id?: string | null;
+  kind: string;
+  status: string;
+  model_id?: string;
+  steps?: { used: number; max: number };
+  tool_calls?: { used: number; max: number };
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    cached_tokens: number;
+    total_tokens: number;
+  };
+  compaction_count?: number;
+  compacted_through_seq?: number | null;
+  cancel_requested?: boolean;
+  todos: HarnessTodoItem[];
+  output_artifacts: HarnessArtifactRef[];
+  final_output?: string | null;
+  error?: { code: string; message: string } | null;
+  last_seq: number;
+  created_at?: string | null;
+  updated_at?: string | null;
+  completed_at?: string | null;
+};
+export type HarnessPublicEvent = {
+  run_id: string;
+  seq: number;
+  step_index: number;
+  event_type: string;
+  payload: Record<string, unknown>;
+  created_at?: string | null;
+};
+export type HarnessSteerReceipt = {
+  id: number;
+  run_id: string;
+  status: string;
+  consumed_at_seq: number | null;
+  created_at?: string | null;
+};
+export type HarnessCancelReceipt = {
+  id: string;
+  status: string;
+  cancel_requested: boolean;
+  changed: boolean;
+};
+
 export type EmployeeTurn = {
   id: string;
   question: string;
@@ -34,6 +103,7 @@ export type EmployeeTurn = {
   run_id?: string | null;
   citations?: unknown[];
   pending_approval?: TEmployeePendingApproval | null;
+  output_artifacts?: HarnessArtifactRef[] | null;
   attachment?: (EmployeeAttachmentItem & { items?: EmployeeAttachmentItem[] }) | null;
   attachments?: EmployeeAttachmentItem[] | null;
 };
@@ -71,6 +141,7 @@ export type EmployeeHistoryPage = {
   next_before?: string | null;
 };
 const base = () => apiBaseUrl() + '/api/models/lc-apps';
+const harnessRun = (runId: string) => base() + '/harness/runs/' + encodeURIComponent(runId);
 const employee = (id: string) => base() + '/employees/' + encodeURIComponent(id);
 const messages = (id: string) => employee(id) + '/messages';
 const approvals = (id: string, ticketId: string) =>
@@ -127,7 +198,23 @@ export const employeeAppService = {
       file_id?: string;
       file_ids?: string[];
       history_file_ids?: string[];
+      async_run?: boolean;
     },
   ): Promise<EmployeeTurn> => request.post(messages(id), body),
   decideApproval: decideEmployeeApproval,
+};
+
+export const harnessRunService = {
+  getRun: (runId: string): Promise<HarnessRunSummary> => request.get(harnessRun(runId)),
+  steer: (runId: string, instruction: string): Promise<HarnessSteerReceipt> =>
+    request.post(harnessRun(runId) + '/steer', { instruction }),
+  cancel: (runId: string): Promise<HarnessCancelReceipt> =>
+    request.post(harnessRun(runId) + '/cancel', {}),
+  eventsUrl: (runId: string, afterSeq = 0): string =>
+    harnessRun(runId) + '/events?after_seq=' + Math.max(0, Math.floor(afterSeq)),
+  artifactUrl: (runId: string, fileId: string, inline = false): string =>
+    harnessRun(runId) +
+    '/artifacts/' +
+    encodeURIComponent(fileId) +
+    (inline ? '?inline=true' : ''),
 };
