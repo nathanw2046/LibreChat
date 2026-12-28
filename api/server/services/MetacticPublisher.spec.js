@@ -104,7 +104,7 @@ describe('local publisher socket & managed tool environment', () => {
     await expect(startPublisherSocket(path.join(dir, 'next'), reload)).rejects.toThrow('non-root');
   });
 
-  it('exports exact 11 allowlisted tool env keys and enforces allowlist, URL/token safety, size, NUL, and baseline restoration', async () => {
+  it('exports exactly 12 tool env keys and enforces allowlist, URL/token safety, size, NUL, and baseline restoration', async () => {
     expect(ALLOWED_TOOL_ENV_KEYS).toEqual([
       'LIBRECHAT_CODE_BASEURL',
       'LIBRECHAT_CODE_API_KEY',
@@ -117,10 +117,12 @@ describe('local publisher socket & managed tool environment', () => {
       'WOLFRAM_APP_ID',
       'RAG_API_URL',
       'RAG_API_TOKEN',
+      'MT_LC_MCP_WRITE_APPROVAL',
     ]);
 
     const envFile = path.join(dir, 'custom-tool-env.json');
     process.env.WOLFRAM_APP_ID = 'boot-wolfram-id';
+    process.env.MT_LC_MCP_WRITE_APPROVAL = 'true';
     delete process.env.SD_WEBUI_URL;
     delete process.env.RAG_API_URL;
     delete process.env.RAG_API_TOKEN;
@@ -129,6 +131,7 @@ describe('local publisher socket & managed tool environment', () => {
       envFile,
       JSON.stringify({
         WOLFRAM_APP_ID: 'managed-wolfram-1',
+        MT_LC_MCP_WRITE_APPROVAL: 'false',
         SD_WEBUI_URL: 'http://sd.internal:7860',
         RAG_API_URL: 'http://mt-api:8180/api/v1/integrations/librechat/document-parser/',
         RAG_API_TOKEN: '  mt-rag-bridge-token-123  ',
@@ -143,6 +146,7 @@ describe('local publisher socket & managed tool environment', () => {
 
     await applyManagedToolEnv(envFile);
     expect(process.env.WOLFRAM_APP_ID).toBe('managed-wolfram-1');
+    expect(process.env.MT_LC_MCP_WRITE_APPROVAL).toBe('false');
     expect(process.env.SD_WEBUI_URL).toBe('http://sd.internal:7860');
     expect(process.env.RAG_API_URL).toBe(
       'http://mt-api:8180/api/v1/integrations/librechat/document-parser',
@@ -173,6 +177,7 @@ describe('local publisher socket & managed tool environment', () => {
       await applyManagedToolEnv(envFile);
       expect(process.env.RAG_API_URL).toBeUndefined();
       expect(process.env.RAG_API_TOKEN).toBeUndefined();
+      expect(process.env.MT_LC_MCP_WRITE_APPROVAL).toBe('true');
     }
 
     // Update WOLFRAM_APP_ID a second time, omit SD_WEBUI_URL -> SD_WEBUI_URL deleted, WOLFRAM baseline kept
@@ -180,17 +185,20 @@ describe('local publisher socket & managed tool environment', () => {
       envFile,
       JSON.stringify({
         WOLFRAM_APP_ID: 'managed-wolfram-2',
+        MT_LC_MCP_WRITE_APPROVAL: 'false',
       }),
       'utf8',
     );
     await applyManagedToolEnv(envFile);
     expect(process.env.WOLFRAM_APP_ID).toBe('managed-wolfram-2');
+    expect(process.env.MT_LC_MCP_WRITE_APPROVAL).toBe('false');
     expect(process.env.SD_WEBUI_URL).toBeUndefined();
 
     // Delete mt-tool-env.json -> WOLFRAM_APP_ID restored to original startup value!
     await fs.unlink(envFile);
     await applyManagedToolEnv(envFile);
     expect(process.env.WOLFRAM_APP_ID).toBe('boot-wolfram-id');
+    expect(process.env.MT_LC_MCP_WRITE_APPROVAL).toBe('true');
     expect(process.env.SD_WEBUI_URL).toBeUndefined();
   });
 

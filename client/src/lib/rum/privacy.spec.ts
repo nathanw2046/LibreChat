@@ -229,6 +229,8 @@ it.each(['request', 'response'])(
       'signature',
       'X-Signature',
       'signature-input',
+      'X-MT-Employee-Receipt',
+      'x_mt_employee_receipt',
     ];
     for (const header of headers) {
       for (const value of [secret, [secret]]) {

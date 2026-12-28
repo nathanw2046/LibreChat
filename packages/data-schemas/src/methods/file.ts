@@ -425,6 +425,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     _sortOptions?: Record<string, SortOrder> | null,
     selectFields?: Record<string, 0 | 1> | string | null,
     limit?: number | null,
+    primary?: boolean,
   ) => Promise<IMongoFile[] | null>;
   getProjectFiles: (options: ProjectFilesOptions) => Promise<ProjectFileRecord[]>;
   getAvailableProjectFiles: (
@@ -682,6 +683,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
    * @param _sortOptions - Optional sort parameters
    * @param selectFields - Fields to include/exclude in the query results. Default excludes the 'text' field
    * @param limit - Optional max number of documents to return (newest first)
+   * @param primary - Require a primary read for live authorization.
    * @returns A promise that resolves to an array of file documents
    */
   async function getFiles(
@@ -689,10 +691,12 @@ export function createFileMethods(mongoose: typeof import('mongoose')): {
     _sortOptions?: Record<string, SortOrder> | null,
     selectFields?: string | Record<string, 0 | 1> | null | undefined,
     limit?: number | null,
+    primary = false,
   ): Promise<IMongoFile[] | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
     const sortOptions = { updatedAt: -1 as SortOrder, ..._sortOptions };
     const query = File.find(filter);
+    if (primary) query.read('primary');
     if (selectFields != null) {
       query.select(selectFields);
     } else {

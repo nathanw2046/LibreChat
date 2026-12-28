@@ -1,4 +1,4 @@
-const { resolveDownloadPath } = require('@librechat/api');
+const { employeeFileVersion, resolveDownloadPath } = require('@librechat/api');
 const { FileContext } = require('librechat-data-provider');
 const db = require('~/models');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -94,6 +94,7 @@ async function readOwnedAttachment(req, id, budget) {
       },
       null,
       {
+        updatedAt: 1,
         filename: 1,
         type: 1,
         metadata: 1,
@@ -105,9 +106,14 @@ async function readOwnedAttachment(req, id, budget) {
         storageRegion: 1,
         llmDeliveryPath: 1,
       },
+      1,
+      true,
     )) ?? [];
   if (!file) return null;
+  return readEmployeeAttachment(req, id, budget, file);
+}
 
+async function readEmployeeAttachment(req, id, budget, file, binary = true) {
   const name = file.filename;
   const mime = normalizeMime(file.metadata?.routingMimeType ?? file.type);
   const storedMime = normalizeMime(file.type);
@@ -122,8 +128,8 @@ async function readOwnedAttachment(req, id, budget) {
     if (textBytes > maxText || textBytes > budget) {
       return { tooLarge: true };
     }
-    const attachment = { id, name, kind: 'text', content: file.text };
-    if (binarySandboxDocuments.has(mime) && stores.has(file.source)) {
+    const attachment = { id, name, kind: 'text', content: file.text, ...employeeFileVersion(file) };
+    if (binary && binarySandboxDocuments.has(mime) && stores.has(file.source)) {
       const rawLimit = Math.min(
         maxBinaryDocument,
         Math.floor(((budget - textBytes - 256) * 3) / 4),
@@ -197,6 +203,7 @@ async function readOwnedAttachment(req, id, budget) {
       id,
       name,
       kind: 'image',
+      ...employeeFileVersion(file),
       content:
         'data:' +
         canonicalImageMime(storedMime) +
@@ -298,6 +305,7 @@ async function resolveEmployeeAttachments(req, res, next) {
 }
 
 module.exports = {
+  readEmployeeAttachment,
   resolveEmployeeAttachments,
   MAX_EMPLOYEE_IMAGE_BYTES: maxImage,
   MAX_EMPLOYEE_TEXT_BYTES: maxText,
