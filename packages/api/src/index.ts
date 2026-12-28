@@ -191,7 +191,7 @@ export {
   isGatewayCardProbe,
   mcpGatewayInternalEndpoint,
 } from './enterprise/gateway';
-export { employeeAppHandler } from './enterprise/employeeApp';
+export { employeeAppHandler, harnessRunHandler } from './enterprise/employeeApp';
 export { createEmployeeSessions } from './enterprise/employeeSession';
 export { employeeFileVersion } from './enterprise/employeeFiles';
 export { schemaHash } from './enterprise/automatic';

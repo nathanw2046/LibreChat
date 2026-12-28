@@ -2,7 +2,7 @@ const express = require('express');
 const { modelController, modelAccessController } = require('~/server/controllers/ModelController');
 const { configMiddleware, requireJwtAuth } = require('~/server/middleware/');
 
-const { employeeAppHandler } = require('@librechat/api');
+const { employeeAppHandler, harnessRunHandler } = require('@librechat/api');
 const employeeSessions = process.env.MT_PUBLISHER_SOCKET
   ? require('~/server/services/EmployeeSessions')
   : undefined;
@@ -43,6 +43,15 @@ router.post(
   '/lc-apps/employees/:id/approvals/:ticketId',
   requireJwtAuth,
   employeeAppHandler('approvals', employeeSessions),
+);
+router.get('/lc-apps/harness/runs/:runId', requireJwtAuth, harnessRunHandler('get'));
+router.get('/lc-apps/harness/runs/:runId/events', requireJwtAuth, harnessRunHandler('events'));
+router.post('/lc-apps/harness/runs/:runId/steer', requireJwtAuth, harnessRunHandler('steer'));
+router.post('/lc-apps/harness/runs/:runId/cancel', requireJwtAuth, harnessRunHandler('cancel'));
+router.get(
+  '/lc-apps/harness/runs/:runId/artifacts/:fileId',
+  requireJwtAuth,
+  harnessRunHandler('artifact'),
 );
 router.get('/access', requireJwtAuth, modelAccessController);
 router.get('/', requireJwtAuth, modelController);

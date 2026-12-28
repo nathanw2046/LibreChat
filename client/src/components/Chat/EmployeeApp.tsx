@@ -39,6 +39,12 @@ import EmployeeMemoryDialog from './EmployeeMemoryDialog';
 import OpenSidebar from './Menus/OpenSidebar';
 import ChatHeaderBar from './ChatHeaderBar';
 import { WatchCard } from './WorkInbox';
+import {
+  HarnessTrajectoryBlock,
+  RunArtifactCards,
+  SteerComposerBar,
+  useHarnessRunStream,
+} from './Trajectory';
 import { useLocalize } from '~/hooks';
 import WorkPlans from './WorkPlans';
 import store from '~/store';
@@ -435,7 +441,11 @@ function EmployeeMessages({
     {
       retry: false,
       cacheTime: 0,
-      refetchInterval: (data) => (data?.items.at(-1)?.status === 'pending' ? 2500 : false),
+      refetchInterval: (data) => {
+        const tail = data?.items.at(-1);
+        if (tail?.status !== 'pending') return false;
+        return tail.run_id ? 8000 : 2500;
+      },
     },
   );
   const readOnly = Boolean(source || before || history.data?.conversation?.archived);
@@ -610,10 +620,27 @@ function EmployeeMessages({
     }
   }
   const [busy, setBusy] = useState(false);
+  const [streamingRunId, setStreamingRunId] = useState<string | null>(null);
   const token = useRef<{ id: string; reportId: string | null } | null>(null);
   const inFlight = useRef(false);
   const scroll = useRef<HTMLDivElement>(null);
   const last = history.data?.items.at(-1) as DialogueTurn | undefined;
+  const pendingTurnRunId = last?.status === 'pending' && last.run_id ? last.run_id : null;
+  const activeRunId = streamingRunId || pendingTurnRunId;
+  const liveStream = useHarnessRunStream({
+    runId: activeRunId,
+    mode: 'live',
+    enabled: Boolean(activeRunId) && !readOnly,
+    onTerminal: () => {
+      setStreamingRunId(null);
+      void client.invalidateQueries(historyKey);
+    },
+  });
+  useEffect(() => {
+    if (streamingRunId && last?.run_id === streamingRunId && last.status !== 'pending') {
+      setStreamingRunId(null);
+    }
+  }, [streamingRunId, last?.run_id, last?.status]);
   useEffect(() => {
     if (source) {
       document.getElementById('employee-source-' + source)?.scrollIntoView?.({ block: 'center' });
@@ -626,11 +653,26 @@ function EmployeeMessages({
     last?.status,
     last?.answer,
     last?.pending_approval?.ticket_id,
+    liveStream.state.lastSeq,
     outgoing,
     confirming,
   ]);
   async function send() {
     if (readOnly || inFlight.current || uploadLock.current || !draft.trim()) return;
+    if (activeRunId) {
+      const instruction = draft.trim();
+      setError('');
+      const steered = await liveStream.enqueueSteer(instruction);
+      if (steered.ok) {
+        setDraft('');
+      } else if (steered.status === 409) {
+        setError('当前任务已进入收尾阶段，请稍后作为新消息发送。');
+      } else {
+        setError('补充要求发送失败，请稍后重试。');
+      }
+      requestAnimationFrame(() => field.current?.focus());
+      return;
+    }
     if (
       !reportId &&
       attachments.length === 0 &&
@@ -681,6 +723,7 @@ function EmployeeMessages({
         ...(reportId ? { report_id: reportId } : {}),
         text: draft.trim(),
         request_id: requestId,
+        async_run: true,
         ...(currentFileIds.length === 1 ? { file_id: currentFileIds[0] } : {}),
         ...(currentFileIds.length > 0 ? { file_ids: currentFileIds } : {}),
         ...(historyFiles.length ? { history_file_ids: historyFiles } : {}),
@@ -691,6 +734,11 @@ function EmployeeMessages({
       } else if (result.status === 'waiting_approval' || result.pending_approval?.ticket_id) {
         setAttachments([]);
         token.current = null;
+        remember(result);
+      } else if (result.status === 'pending' && result.run_id) {
+        setAttachments([]);
+        token.current = null;
+        setStreamingRunId(result.run_id);
         remember(result);
       } else {
         setError(t(result.status === 'pending' ? 'com_ui_loading' : 'com_mt_employee_send_failed'));
@@ -837,35 +885,81 @@ function EmployeeMessages({
                       const isDismissed = Boolean(
                         pendingApproval && dismissedTickets[pendingApproval.ticket_id],
                       );
+                      const isLiveTurn = Boolean(
+                        turn.status === 'pending' && turn.run_id && turn.run_id === activeRunId,
+                      );
                       let statusNode: ReactNode = null;
                       if (turn.status === 'done') {
                         statusNode = (
                           <>
+                            {turn.run_id && (
+                              <HarnessTrajectoryBlock
+                                runId={turn.run_id}
+                                isLive={false}
+                                initialArtifacts={turn.output_artifacts}
+                                showArtifacts={false}
+                              />
+                            )}
                             <div className="markdown prose max-w-full min-w-0 break-words">
                               <MarkdownLite content={turn.answer} codeExecution={false} />
                             </div>
                             {renderTurnCitations(turn.citations)}
+                            {turn.run_id &&
+                              Array.isArray(turn.output_artifacts) &&
+                              turn.output_artifacts.length > 0 && (
+                                <RunArtifactCards
+                                  runId={turn.run_id}
+                                  artifacts={turn.output_artifacts}
+                                />
+                              )}
                           </>
                         );
                       } else if (turn.status === 'waiting_approval' || pendingApproval) {
-                        if (turn.answer) {
-                          statusNode = (
-                            <div className="markdown prose max-w-full min-w-0 break-words">
-                              <MarkdownLite content={turn.answer} codeExecution={false} />
-                            </div>
-                          );
-                        } else if (readOnly || isDismissed) {
-                          statusNode = (
-                            <p role="status" className="text-text-secondary text-sm">
-                              {isDismissed ? APPROVAL_COPY.dismissedNotice : APPROVAL_COPY.title}
-                            </p>
-                          );
-                        }
+                        statusNode = (
+                          <>
+                            {turn.run_id && (
+                              <HarnessTrajectoryBlock
+                                runId={turn.run_id}
+                                isLive={false}
+                                initialArtifacts={turn.output_artifacts}
+                              />
+                            )}
+                            {turn.answer ? (
+                              <div className="markdown prose max-w-full min-w-0 break-words">
+                                <MarkdownLite content={turn.answer} codeExecution={false} />
+                              </div>
+                            ) : readOnly || isDismissed ? (
+                              <p role="status" className="text-text-secondary text-sm">
+                                {isDismissed ? APPROVAL_COPY.dismissedNotice : APPROVAL_COPY.title}
+                              </p>
+                            ) : null}
+                          </>
+                        );
+                      } else if (isLiveTurn && turn.run_id) {
+                        statusNode = (
+                          <HarnessTrajectoryBlock
+                            runId={turn.run_id}
+                            isLive
+                            externalState={liveStream.state}
+                            externalLoading={liveStream.loading}
+                            externalError={liveStream.error}
+                            initialArtifacts={turn.output_artifacts}
+                          />
+                        );
                       } else {
                         statusNode = (
-                          <p role="status">
-                            {t(turn.status === 'pending' ? 'com_ui_loading' : 'com_ui_error')}
-                          </p>
+                          <>
+                            {turn.run_id && (
+                              <HarnessTrajectoryBlock
+                                runId={turn.run_id}
+                                isLive={false}
+                                initialArtifacts={turn.output_artifacts}
+                              />
+                            )}
+                            <p role="status">
+                              {t(turn.status === 'pending' ? 'com_ui_loading' : 'com_ui_error')}
+                            </p>
+                          </>
                         );
                       }
                       return (
@@ -964,6 +1058,13 @@ function EmployeeMessages({
           onFocusDraft={() => field.current?.focus()}
           hints={
             <>
+              {activeRunId && !readOnly && (
+                <SteerComposerBar
+                  canceling={liveStream.canceling}
+                  cancelRequested={liveStream.state.cancelRequested}
+                  onCancel={() => void liveStream.cancelRun()}
+                />
+              )}
               {reportId && (
                 <div className="flex items-center gap-1 text-sm">
                   <span>{t('com_mt_employee_follow_report')}</span>
@@ -988,9 +1089,11 @@ function EmployeeMessages({
               value: draft,
               disabled: readOnly || busy || !history.isSuccess,
               maxLength: 8000,
-              placeholder: history.isSuccess
-                ? t('com_endpoint_message_new', { 0: history.data.employee.name })
-                : t('com_ui_message_input'),
+              placeholder: activeRunId
+                ? '输入补充要求，AI 将在下一步安全采纳…'
+                : history.isSuccess
+                  ? t('com_endpoint_message_new', { 0: history.data.employee.name })
+                  : t('com_ui_message_input'),
               onChange: (e) => {
                 setDraft(e.target.value);
                 token.current = null;
@@ -1010,7 +1113,7 @@ function EmployeeMessages({
                   isComposing:
                     composing.current || event.nativeEvent.isComposing || event.keyCode === 229,
                   isSubmitting: busy,
-                  allowSubmitWhileGenerating: false,
+                  allowSubmitWhileGenerating: Boolean(activeRunId),
                   hasDuringRunModifier: false,
                 });
                 if (action === 'submit') {
