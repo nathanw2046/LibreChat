@@ -116,6 +116,7 @@ function upstreamBody(operation: Operation, req: Request, res: Response) {
       return {
         conversation_id: body.conversation_id,
         ...(operation === 'messages' ? { report_id: body.report_id } : {}),
+        ...(operation === 'messages' && body.async_run === true ? { async_run: true } : {}),
         text: body.text,
         request_id: body.request_id,
         ...(operation === 'messages' ? resolvedFiles(res) : {}),
@@ -278,6 +279,185 @@ export function employeeAppHandler(
         res.off('close', abort);
         req.off?.('aborted', abort);
       }
+    }
+  };
+}
+
+type HarnessAction = 'get' | 'events' | 'steer' | 'cancel' | 'artifact';
+const safeFileId = /^[A-Za-z0-9_.-]{1,128}$/;
+const nonNegInt = /^\d{1,12}$/;
+
+/**
+ * Proxy allowlisted MT Durable Agent Harness run inspection, SSE streaming,
+ * mid-run steering, explicit cancel, and authenticated artifact downloads.
+ *
+ * Strictly obeys D5: closing the client SSE connection aborts ONLY the upstream
+ * SSE reader and NEVER cancels the backend run.
+ */
+export function harnessRunHandler(
+  action: HarnessAction,
+): (req: Request, res: Response) => Promise<Response | void> {
+  return async (req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    const runId = req.params.runId;
+    if (typeof runId !== 'string' || !uuid.test(runId)) {
+      return res.sendStatus(404);
+    }
+    const fileId = req.params.fileId;
+    if (action === 'artifact' && (typeof fileId !== 'string' || !safeFileId.test(fileId))) {
+      return res.sendStatus(400);
+    }
+
+    const isStream = action === 'events';
+    const disconnect = isStream ? new AbortController() : undefined;
+    const abort = () => disconnect?.abort();
+    if (isStream) {
+      if (res.destroyed) return res;
+      res.once('close', abort);
+    }
+
+    try {
+      const context = await enterpriseAccess.employeeAppContext();
+      if (disconnect?.signal.aborted) return res;
+      if (!context) {
+        return res.sendStatus(404);
+      }
+
+      let path = `/api/v1/harness/runs/${encodeURIComponent(runId)}`;
+      let method: 'GET' | 'POST' = 'GET';
+      let bodyStr: string | undefined;
+
+      if (action === 'events') {
+        path += '/events';
+      } else if (action === 'steer') {
+        method = 'POST';
+        path += '/steer';
+        const rawInstruction = req.body?.instruction;
+        if (
+          typeof rawInstruction !== 'string' ||
+          !rawInstruction.trim() ||
+          rawInstruction.trim().length > 4000
+        ) {
+          return res.status(422).json({ error: '补充转向指令必须为 1 至 4000 字的非空文本。' });
+        }
+        bodyStr = JSON.stringify({ instruction: rawInstruction.trim() });
+      } else if (action === 'cancel') {
+        method = 'POST';
+        path += '/cancel';
+      } else if (action === 'artifact') {
+        path += `/artifacts/${encodeURIComponent(fileId)}`;
+      }
+
+      const url = new URL(path, context.origin);
+      const headers: Record<string, string> = {
+        Authorization: 'Bearer ' + context.token,
+      };
+      if (bodyStr !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
+
+      if (action === 'events') {
+        const afterSeq = req.query?.after_seq;
+        if (afterSeq !== undefined) {
+          if (typeof afterSeq !== 'string' || !nonNegInt.test(afterSeq)) {
+            return res.status(422).json({ error: 'after_seq 必须为非负整数。' });
+          }
+          url.searchParams.set('after_seq', afterSeq);
+        }
+        const lastEventId = req.headers['last-event-id'];
+        if (typeof lastEventId === 'string' && nonNegInt.test(lastEventId.trim())) {
+          headers['Last-Event-ID'] = lastEventId.trim();
+        }
+        headers['Accept'] = 'text/event-stream';
+      } else if (action === 'artifact' && req.query?.inline === 'true') {
+        url.searchParams.set('inline', 'true');
+      }
+
+      let timeoutMs = 15000;
+      if (action === 'events') {
+        timeoutMs = 300000;
+      } else if (action === 'artifact') {
+        timeoutMs = 60000;
+      }
+      const timeout = AbortSignal.timeout(timeoutMs);
+      const signal = disconnect ? AbortSignal.any([timeout, disconnect.signal]) : timeout;
+
+      const upstream = await fetch(url, {
+        method,
+        redirect: 'error',
+        headers,
+        body: bodyStr,
+        signal,
+      });
+
+      if (!upstream.ok) {
+        await upstream.body?.cancel().catch(() => undefined);
+        if (disconnect?.signal.aborted) return res;
+        let error = '运行请求未完成，请稍后重试。';
+        if (upstream.status === 403) {
+          error = '无权访问该运行任务或权限已变更。';
+        } else if (upstream.status === 404) {
+          error = action === 'artifact' ? '运行产物不存在或已过期。' : '运行任务不存在。';
+        } else if (upstream.status === 409 && action === 'steer') {
+          error = '当前任务已结束，无法追加转向指令。';
+        } else if (upstream.status === 429 && action === 'steer') {
+          error = '待处理补充指令过多，请等待当前步骤消化后再发送。';
+        }
+        return res.status(upstream.status).json({ error });
+      }
+
+      if (action === 'events') {
+        res.set('Content-Type', 'text/event-stream; charset=utf-8');
+        res.set('Cache-Control', 'no-cache, no-store');
+        res.set('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        if (!upstream.body) {
+          res.end();
+          return;
+        }
+        const reader = upstream.body.getReader();
+        try {
+          while (!disconnect?.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0 && !res.destroyed) {
+              res.write(Buffer.from(value));
+              (res as Response & { flush?: () => void }).flush?.();
+            }
+          }
+        } finally {
+          await reader.cancel().catch(() => undefined);
+          if (!res.writableEnded) {
+            res.end();
+          }
+        }
+        return;
+      }
+
+      if (action === 'artifact') {
+        const ct = upstream.headers.get('content-type') || 'application/octet-stream';
+        const cd = upstream.headers.get('content-disposition');
+        res.set('Content-Type', ct);
+        res.set('X-Content-Type-Options', 'nosniff');
+        res.set('Cache-Control', 'private, no-store');
+        if (cd) {
+          res.set('Content-Disposition', cd);
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        return res.status(200).send(buf);
+      }
+
+      const data = await upstream.json();
+      return res.json(data);
+    } catch (error) {
+      if (disconnect?.signal.aborted) return res;
+      if (res.headersSent) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      return res.sendStatus(error instanceof EnterpriseAccessError ? error.status : 503);
+    } finally {
+      if (isStream) res.off('close', abort);
     }
   };
 }
