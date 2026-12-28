@@ -590,11 +590,13 @@ const startServer = async () => {
       if (process.env.MT_PUBLISHER_SOCKET) {
         try {
           const { startPublisherSocket } = require('./services/MetacticPublisher');
+          const employeeSessions = require('./services/EmployeeSessions');
           const { reloadConfigCaches } = require('./services/Config/app');
           const publisher = await startPublisherSocket(
             process.env.MT_PUBLISHER_SOCKET,
             () => runAsSystem(() => reloadConfigCaches()),
             {
+              employeeSession: (req, res) => runAsSystem(() => employeeSessions.serve(req, res)),
               onReloadSuccess: () =>
                 runAsSystem(async () => {
                   const freshAppConfig = await getAppConfig({ baseOnly: true });

@@ -1,5 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Request, Response } from 'express';
+import type { EmployeeSessions } from './employeeSession';
 import { enterpriseAccess, EnterpriseAccessError } from './access';
+import { OpenIDFamilyError } from '../auth/openid/familyErrors';
+import { EMPLOYEE_TURN_TIMEOUT } from './employeeSession';
 
 type Operation =
   | 'conversations'
@@ -65,6 +69,16 @@ function parseApprovalBody(
   return { ok: true, value };
 }
 
+/** Only the server's resolved lists cross the wire. The legacy alias can contain a full PDF. */
+function resolvedFiles(res: Response) {
+  const { attachment, attachments, history_attachments } = res.locals?.employeeAttachments ?? {};
+  if (attachment && attachments?.length && !isDeepStrictEqual(attachment, attachments[0])) {
+    throw new Error('Conflicting resolved employee attachments');
+  }
+  const current = attachment && !attachments?.length ? [attachment] : attachments;
+  return { attachments: current, history_attachments };
+}
+
 function upstreamBody(operation: Operation, req: Request, res: Response) {
   const body = req.body;
   switch (operation) {
@@ -105,7 +119,7 @@ function upstreamBody(operation: Operation, req: Request, res: Response) {
         ...(operation === 'messages' && body.async_run === true ? { async_run: true } : {}),
         text: body.text,
         request_id: body.request_id,
-        ...res.locals?.employeeAttachments,
+        ...(operation === 'messages' ? resolvedFiles(res) : {}),
       };
   }
 }
@@ -113,15 +127,18 @@ function upstreamBody(operation: Operation, req: Request, res: Response) {
 /** Proxy only the allowlisted employee operations, in the authenticated request scope. */
 export function employeeAppHandler(
   operation: Operation,
+  sessions?: EmployeeSessions,
 ): (req: Request, res: Response) => Promise<Response> {
   return async (req: Request, res: Response) => {
     res.set('Cache-Control', 'no-store');
     const turn = (operation === 'messages' || operation === 'approvals') && req.method === 'POST';
     const disconnect = turn ? new AbortController() : undefined;
     const abort = () => disconnect?.abort();
+    let connection: Awaited<ReturnType<EmployeeSessions['open']>> | undefined;
     if (turn) {
-      if (res.destroyed) return res;
+      if (res.destroyed || req.aborted) return res;
       res.once('close', abort);
+      req.once?.('aborted', abort);
     }
     try {
       const context = await enterpriseAccess.employeeAppContext();
@@ -188,18 +205,29 @@ export function employeeAppHandler(
         if (typeof employee !== 'string' || !uuid.test(employee)) return res.sendStatus(400);
         url.searchParams.set('employee_id', employee);
       }
-      const timeout = AbortSignal.timeout(req.method === 'POST' ? 195000 : 15000);
+      const timeout = AbortSignal.timeout(req.method === 'POST' ? EMPLOYEE_TURN_TIMEOUT : 15000);
       const signal = disconnect ? AbortSignal.any([timeout, disconnect.signal]) : timeout;
+      const body =
+        req.method === 'POST'
+          ? JSON.stringify({
+              ...(operation === 'approvals' ? approvalPayload : upstreamBody(operation, req, res)),
+              ...(turn && sessions ? { employee_session_protocol: 1 } : {}),
+            })
+          : undefined;
+      const headers: Record<string, string> = {
+        Authorization: 'Bearer ' + context.token,
+        'Content-Type': 'application/json',
+      };
+      if (turn && sessions && body != null) {
+        connection = await sessions.open(req, url.pathname, context.token, body, signal);
+        signal.throwIfAborted();
+        headers['X-MT-Employee-Receipt'] = connection.receipt;
+      }
       const upstream = await fetch(url, {
         method: req.method,
         redirect: 'error',
-        headers: { Authorization: 'Bearer ' + context.token, 'Content-Type': 'application/json' },
-        body:
-          req.method === 'POST'
-            ? JSON.stringify(
-                operation === 'approvals' ? approvalPayload : upstreamBody(operation, req, res),
-              )
-            : undefined,
+        headers,
+        body,
         signal,
       });
       if (!upstream.ok) {
@@ -234,13 +262,23 @@ export function employeeAppHandler(
         return res.status(upstream.status).json({ error });
       }
       const data = await upstream.json();
+      // A successful legacy response cannot attest that MT claimed this exact turn.
+      if (connection && !(await connection.mayDeliver())) {
+        signal.throwIfAborted();
+        return res.sendStatus(503);
+      }
       if (turn) signal.throwIfAborted();
       return res.json(data);
     } catch (error) {
       if (disconnect?.signal.aborted) return res;
+      if (error instanceof OpenIDFamilyError) return res.sendStatus(error.statusCode);
       return res.sendStatus(error instanceof EnterpriseAccessError ? error.status : 503);
     } finally {
-      if (turn) res.off('close', abort);
+      connection?.close();
+      if (turn) {
+        res.off('close', abort);
+        req.off?.('aborted', abort);
+      }
     }
   };
 }
