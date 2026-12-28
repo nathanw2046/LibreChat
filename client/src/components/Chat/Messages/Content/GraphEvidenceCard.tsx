@@ -1,5 +1,6 @@
 import React, { memo, useMemo } from 'react';
 import { ChevronDown, ExternalLink, Network, ShieldAlert, TableProperties } from 'lucide-react';
+import { EmployeePortal, employeeCitationHref } from './employeeCitations';
 import { useLocalize } from '~/hooks';
 
 type ReviewState = 'approved' | 'unreviewed';
@@ -176,6 +177,7 @@ function QualifierPills({
 }
 
 const GraphEvidenceCard = memo(function GraphEvidenceCard({ raw }: { raw: string }) {
+  const portal = React.useContext(EmployeePortal);
   const localize = useLocalize();
   const card = useMemo(() => parseGraphCard(raw), [raw]);
   if (!card) {
@@ -254,7 +256,7 @@ const GraphEvidenceCard = memo(function GraphEvidenceCard({ raw }: { raw: string
                   <div className="text-text-secondary mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="truncate">{pageLabel}</span>
                     <a
-                      href={hop.citation_url}
+                      href={employeeCitationHref(hop.citation_url, portal)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-link hover:text-link-hover inline-flex items-center gap-1 font-medium hover:underline"
@@ -301,7 +303,7 @@ const GraphEvidenceCard = memo(function GraphEvidenceCard({ raw }: { raw: string
                   <div className="text-text-secondary mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="truncate">{pageLabel}</span>
                     <a
-                      href={attr.citation_url}
+                      href={employeeCitationHref(attr.citation_url, portal)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-link hover:text-link-hover inline-flex items-center gap-1 font-medium hover:underline"

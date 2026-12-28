@@ -37,11 +37,13 @@ import {
   useHarnessRunStream,
 } from './Trajectory';
 import useEmployeeApp, { employeeDirectoryPath, lastEmployeeKey } from '~/hooks/useEmployeeApp';
+import { EmployeePortal, employeePortalOrigin } from './Messages/Content/employeeCitations';
 import useComposerBindings from '~/hooks/Input/useComposerBindings';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import MarkdownLite from './Messages/Content/MarkdownLite';
 import { chatDirectionAtom } from '~/store/chatDirection';
 import EmployeeMemoryDialog from './EmployeeMemoryDialog';
+import { useGetStartupConfig } from '~/data-provider';
 import OpenSidebar from './Menus/OpenSidebar';
 import ChatHeaderBar from './ChatHeaderBar';
 import { WatchCard } from './WorkInbox';
@@ -396,6 +398,8 @@ function EmployeeMessages({
 }) {
   const t = useLocalize();
   const client = useQueryClient();
+  const { data: startup } = useGetStartupConfig();
+  const portal = employeePortalOrigin(startup?.mtPortalUrl);
   const [params, setParams] = useSearchParams();
   const source = params.get('source');
   const reportId = params.get('report');
@@ -907,7 +911,9 @@ function EmployeeMessages({
                               />
                             )}
                             <div className="markdown prose max-w-full min-w-0 break-words">
-                              <MarkdownLite content={turn.answer} codeExecution={false} />
+                              <EmployeePortal.Provider value={portal}>
+                                <MarkdownLite content={turn.answer} codeExecution={false} />
+                              </EmployeePortal.Provider>
                             </div>
                             {renderTurnCitations(turn.citations)}
                             {turn.run_id &&

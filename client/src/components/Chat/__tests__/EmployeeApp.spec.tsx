@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { dataService, employeeAppService, request } from 'librechat-data-provider';
 import EmployeeDirectoryPanel from '~/components/Nav/EmployeeDirectoryPanel';
+import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import EmployeeAppButton from '~/components/Nav/EmployeeAppButton';
 import EmployeeApp from '../EmployeeApp';
 import WorkInbox from '../WorkInbox';
@@ -15,10 +16,6 @@ jest.mock('librechat-data-provider', () => {
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: 'one' } }) }));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => () => false);
 jest.mock('../Menus/OpenSidebar', () => () => null);
-jest.mock('../Messages/Content/MarkdownLite', () => ({
-  __esModule: true,
-  default: ({ content }: { content: string }) => <div>{content}</div>,
-}));
 jest.mock('~/hooks', () => {
   const labels = jest.requireActual('~/locales/zh-Hans/translation.json');
   return {
@@ -39,6 +36,7 @@ jest.mock('~/hooks/Input/useComposerBindings', () => () => ({
   yieldedChords: new Set(),
 }));
 jest.mock('@librechat/client', () => ({
+  useToastContext: () => ({ showToast: jest.fn() }),
   OGDialog: ({ children }: any) => <>{children}</>,
   OGDialogContent: ({ children }: any) => <div role="dialog">{children}</div>,
   OGDialogHeader: ({ children }: any) => <>{children}</>,
@@ -80,8 +78,9 @@ const employee = {
   username: 'ai-gm',
 };
 const turn = { id: 'request', question: '你好', answer: '收到', status: 'done' };
-function setup(path = '/employees') {
+function setup(path = '/employees', mtPortalUrl?: string) {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (mtPortalUrl) query.setQueryData(startupConfigKey(false), { mtPortalUrl });
   return render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={query}>
@@ -143,6 +142,34 @@ test('opens an employee, sends a private turn, and reads back its answer', async
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0][0]).toBe(employee.id);
 });
+test.each([
+  ['https://console.example.test/api/v1/portal-auth/login?entry=portal_skills', true],
+  ['http://console.example.test/api/v1/portal-auth/login?entry=portal_skills', false],
+  [undefined, false],
+] as const)(
+  'applies the configured portal only to the delivered employee answer (%s)',
+  async (url, enabled) => {
+    const path = '/api/v1/knowledge/citations/doc-A/snapshot_1/2';
+    const question = '[用户输入](' + path + ')';
+    const answer = '受理条件 [E01](' + path + ')。';
+    jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
+    jest.spyOn(employeeAppService, 'history').mockResolvedValue({
+      employee,
+      items: [{ ...turn, question, answer }],
+    });
+    setup('/employees/' + employee.id, url);
+    expect(await screen.findByText(question)).toBeVisible();
+    expect(screen.queryByRole('link', { name: '用户输入' })).toBeNull();
+    expect(screen.getByText('E01')).toBeVisible();
+    const source = screen.queryByRole('link', { name: 'E01' });
+    if (enabled) {
+      expect(source).toHaveAttribute('href', 'https://console.example.test' + path);
+    } else {
+      expect(source).toBeNull();
+    }
+  },
+);
+
 test('revoked deep link hides employee name and disables sending', async () => {
   jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
   const history = jest.spyOn(employeeAppService, 'history').mockRejectedValue(new Error('denied'));

@@ -1,5 +1,6 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
+import { EmployeePortal } from '../employeeCitations';
 import GraphEvidenceCard from '../GraphEvidenceCard';
 
 describe('GraphEvidenceCard (LC-033)', () => {
@@ -45,6 +46,7 @@ describe('GraphEvidenceCard (LC-033)', () => {
     expect(links[0].getAttribute('href')).toBe(
       'https://chat.metactic.ai/api/v1/knowledge/citations/doc1/snap1/2',
     );
+    expect(links[1]).toHaveAttribute('href', '/api/v1/knowledge/citations/doc2/snap2/5');
   });
 
   test('renders attributes card with unit and review badge', () => {
@@ -74,6 +76,51 @@ describe('GraphEvidenceCard (LC-033)', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('最大工作压力')).toBeInTheDocument();
     expect(screen.getByText('25 MPa')).toBeInTheDocument();
+    expect(screen.getByRole('link')).toHaveAttribute(
+      'href',
+      '/api/v1/knowledge/citations/doc1/snap1/2',
+    );
+  });
+
+  describe.each(['path', 'attributes'])('employee %s evidence', (kind) => {
+    const origin = 'https://console.example.test:8443';
+    const citation = '/api/v1/knowledge/citations/doc-1/snap_2/8';
+
+    function card(citation_url: string, portal: string | null) {
+      const evidence = { citation_url, page: 8, review: 'approved', doc_title: '验收手册' };
+      const data =
+        kind === 'path'
+          ? { hops: [{ ...evidence, source: 'A', predicate: '引用', target: 'B' }] }
+          : { entity_name: 'A', attributes: [{ ...evidence, key: '标准', value: 'B' }] };
+      return (
+        <EmployeePortal.Provider value={portal}>
+          <GraphEvidenceCard raw={JSON.stringify({ kind, review: 'approved', ...data })} />
+        </EmployeePortal.Provider>
+      );
+    }
+
+    it('uses the configured portal while keeping the card collapsed and re-evaluates a missing configuration', () => {
+      const { container, rerender } = render(card(citation, origin));
+      expect(container.querySelector('details')).not.toHaveAttribute('open');
+      const link = container.querySelector('a[href]');
+      expect(link).toHaveAttribute('href', origin + citation);
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+      rerender(card(citation, null));
+      expect(container.querySelector('a[href]')).toBeNull();
+      rerender(card(origin + citation, origin));
+      expect(container.querySelector('a[href]')).toHaveAttribute('href', origin + citation);
+    });
+
+    it('does not make a foreign citation clickable', () => {
+      const { container } = render(card('https://other.example.test' + citation, origin));
+      expect(container.querySelector('a[href]')).toBeNull();
+    });
+
+    it('continues to reject a malformed citation before displaying any card', () => {
+      const { container } = render(card(citation + '?uid=unexpected', origin));
+      expect(container.firstChild).toBeNull();
+    });
   });
 
   test('fails closed and renders null on untrusted citation_url or malformed JSON', () => {
