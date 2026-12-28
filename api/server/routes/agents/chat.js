@@ -25,6 +25,7 @@ const AgentController = require('~/server/controllers/agents/request');
 const ResumeController = require('~/server/controllers/agents/resume');
 const addTitle = require('~/server/services/Endpoints/agents/title');
 const { getFiles, getRoleByName } = require('~/models');
+const webChat = require('~/server/services/EnterpriseWebChat');
 
 const router = express.Router();
 
@@ -60,6 +61,9 @@ router.use(checkAgentAccess);
 router.use(checkAgentResourceAccess);
 router.use(validateConvoAccess);
 router.use(guardSubagentThreadTurn);
+if (webChat) {
+  router.use(webChat.start);
+}
 router.use(buildEndpointOption);
 
 const controller = async (req, res, next) => {

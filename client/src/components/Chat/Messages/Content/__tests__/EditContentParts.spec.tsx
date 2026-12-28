@@ -10,6 +10,15 @@ const mockMutateAsync = jest.fn();
 const mockSetMessages = jest.fn();
 const mockAsk = jest.fn();
 
+let mockStartup: { mtWebChatHarness?: boolean } | undefined;
+jest.mock('~/data-provider/Endpoints/queries', () => ({
+  useGetStartupConfig: () => ({ data: mockStartup }),
+}));
+
+beforeEach(() => {
+  mockStartup = { mtWebChatHarness: false };
+});
+
 jest.mock('recoil', () => ({
   useRecoilValue: () => undefined,
 }));
@@ -73,6 +82,34 @@ const content = [
 ] as TMessageContentParts[];
 
 describe('EditContentParts', () => {
+  it.each([undefined, {}, { mtWebChatHarness: true }])(
+    'does not mount edit or rerun shortcuts before legacy mode is confirmed (%j)',
+    (startup) => {
+      mockStartup = startup;
+      const enterEdit = jest.fn();
+      const ask = mockAsk;
+      render(
+        <EditContentParts
+          content={[{ type: ContentTypes.TEXT, text: parentMessage.text }]}
+          messageId={parentMessage.messageId}
+          isSubmitting={false}
+          enterEdit={enterEdit}
+          siblingIdx={0}
+          setSiblingIdx={jest.fn()}
+          renderReadOnlyPart={() => null}
+        />,
+      );
+      expect(screen.getByRole('status')).toHaveTextContent('com_nav_not_supported');
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(screen.getAllByRole('button')).toHaveLength(1);
+      fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
+      expect(enterEdit).toHaveBeenCalledWith(true);
+      expect(ask).not.toHaveBeenCalled();
+      expect(mockMutateAsync).not.toHaveBeenCalled();
+    },
+  );
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockMutateAsync.mockReset();
@@ -387,7 +424,7 @@ describe('EditContentParts', () => {
         text: 'Check the service',
         conversationId: parentMessage.conversationId,
       }),
-      expect.objectContaining({ overrideFiles: parentMessage.files ?? [] }),
+      expect.objectContaining({ isUserEdit: true, overrideFiles: parentMessage.files ?? [] }),
     );
     expect(setSiblingIdx).toHaveBeenCalledWith(-1);
     expect(enterEdit).toHaveBeenCalledWith(true);

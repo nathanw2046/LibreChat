@@ -23,6 +23,8 @@ export type TOptions = {
   isRegenerate?: boolean;
   isContinued?: boolean;
   isEdited?: boolean;
+  /** A user-message rerun must not change the assistant edit/continue shape. */
+  isUserEdit?: boolean;
   /**
    * Manual context compaction: a summarize-only turn hung off the branch's
    * leaf (`messageId`). Shaped like a regenerate on the client (no new user

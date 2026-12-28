@@ -1,0 +1,901 @@
+import express from 'express';
+import mongoose from 'mongoose';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { randomUUID, createHash } from 'node:crypto';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createModels, createMethods } from '@librechat/data-schemas';
+import type { Server } from 'node:http';
+import type { Snapshot } from './contract';
+import { createOpenIDFamilyService } from '../../auth/openid/family';
+import { createEmployeeSessions } from '../employeeSession';
+import { command, endpoint } from './contract';
+import { enterpriseAccess } from '../access';
+import { createWebChat } from './index';
+
+const token = 'test-scope';
+const user = {
+  applicationId: 'lc',
+  familyId: 'family',
+  appUserId: 'member',
+  lifecycleRevision: 1,
+  openidSubject: 'human',
+  openidIssuer: 'https://issuer.invalid',
+  tenantId: 'test',
+};
+const send = {
+  endpoint,
+  text: 'First',
+  model: 'example-model',
+  clientRequestId: 'turn-1',
+  isRegenerate: false,
+  isTemporary: false,
+  isContinued: false,
+  parentMessageId: '00000000-0000-0000-0000-000000000000',
+  ephemeralAgent: { autoMcp: false },
+};
+
+describe('single-lane admission', () => {
+  it.each([
+    { ephemeralAgent: { mcp: ['managed'] } },
+    { ephemeralAgent: { autoMcp: true } },
+    { ephemeralAgent: { execute_code: true } },
+    { addedConvo: {} },
+    { agent_id: 'agent' },
+    { isTemporary: true },
+    { isRegenerate: true },
+    { isEdited: true },
+    { files: [{}] },
+    { text: ' ' },
+    { parentMessageId: randomUUID() },
+    { clientRequestId: 'x'.repeat(129) },
+    { expectedPredecessorCreatedAt: -1 },
+    { compact: true },
+    { manualSkills: ['skill'] },
+  ])('refuses unsupported intent %j', (change) => {
+    expect(() => command({ ...send, ...change })).toThrow();
+  });
+});
+
+describe('LC v2 authenticated projection with local MT fixture', () => {
+  let mongo: MongoMemoryServer;
+  let db: ReturnType<typeof createMethods>;
+  let server: Server, origin: string;
+  let view: Snapshot;
+  let state: 'started' | 'resumed' | 'settled';
+  let wire: object[];
+  let claim: boolean;
+  let revoked: boolean;
+  let conflict: string | undefined;
+  let denied: boolean;
+  let historyOverride: object | undefined;
+  let pending: boolean;
+  let ackFailure: [number, string] | undefined;
+  let settleOnAbort: boolean;
+  let startOverride: object | undefined;
+  const calls: Array<{ op: string; payload: object }> = [];
+  const path = '/' + encodeURIComponent(endpoint);
+  const post = (suffix: string, data: object) =>
+    fetch(origin + '/chat' + suffix, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-LibreChat-Generation-Protocol': '2',
+        'X-MT-Employee-Receipt': 'browser-forgery',
+      },
+      body: JSON.stringify(data),
+    });
+  const get = (suffix: string) =>
+    fetch(origin + '/chat' + suffix, {
+      headers: { 'X-LibreChat-Generation-Protocol': '2' },
+    });
+  const stream = () =>
+    '/stream/' + view.conversation_id + '?generationCreatedAt=' + view.generation_created_at;
+  const ref = () => ({
+    generation_id: view.generation_id,
+    conversation_id: view.conversation_id,
+    generation_created_at: view.generation_created_at,
+    state,
+    response_message_id: view.assistant.message_id,
+  });
+  const final = (text: string) => ({
+    type: 'final',
+    generation_id: view.generation_id,
+    public_seq: view.public_seq + 1,
+    status: 'completed',
+    text,
+  });
+  function next(text = 'First', parent: string | null = null) {
+    view = {
+      type: 'snapshot',
+      model: send.model,
+      generation_id: randomUUID(),
+      conversation_id: parent ? view.conversation_id : randomUUID(),
+      generation_created_at: parent ? view.generation_created_at + 1 : Date.now(),
+      public_seq: 0,
+      status: 'running',
+      user: { message_id: randomUUID(), parent_message_id: parent, text },
+      assistant: { message_id: randomUUID(), text: '' },
+    };
+    state = 'started';
+    wire = [view, final('Reviewed')];
+  }
+  beforeAll(async () => {
+    const probe = createServer().listen(0, '127.0.0.1');
+    await once(probe, 'listening');
+    const bound = probe.address();
+    await new Promise<void>((done) => probe.close(() => done()));
+    if (!bound || typeof bound === 'string') throw new Error('no loopback port');
+    mongo = await MongoMemoryServer.create({
+      instance: {
+        ip: '127.0.0.1',
+        port: bound.port,
+        portGeneration: false,
+        args: ['--nounixsocket'],
+      },
+    });
+    await mongoose.connect(mongo.getUri(), { autoIndex: false, autoCreate: false });
+    createModels(mongoose);
+    await Promise.all(
+      ['OpenIDFamily', 'Conversation', 'Message'].map((name) =>
+        mongoose.models[name].createIndexes(),
+      ),
+    );
+    db = createMethods(mongoose);
+    const getConfig = async () => ({ enabled: true, applicationId: user.applicationId });
+    const family = createOpenIDFamilyService({
+      db,
+      getConfig,
+      getJwtRefreshSecret: () => 'fixture-only',
+      getSessionLifetimeMs: () => 300000,
+      encrypt: async () => {
+        throw new Error('unexpected credential exchange');
+      },
+      decrypt: async () =>
+        JSON.stringify({
+          accessToken: token,
+          refreshToken: 'test-refresh',
+          refreshTokenHistory: [],
+          lastRefreshedAt: Date.now(),
+        }),
+    });
+    const sessions = createEmployeeSessions({
+      socketPath: 'fixture',
+      getConfig,
+      family,
+      find: db.findOpenIDFamily,
+    });
+    if (!sessions) throw new Error('no sessions');
+    const app = express();
+    app.post('/employee-session', sessions.serve);
+    app.post(
+      '/api/v1/integrations/librechat/chat/:op',
+      express.text({ type: 'application/json' }),
+      async (req, res) => {
+        const receipt = req.get('X-MT-Employee-Receipt');
+        const body: string = req.body;
+        if (
+          !receipt ||
+          receipt === 'browser-forgery' ||
+          req.get('Authorization') !== 'Bearer ' + token
+        ) {
+          res.sendStatus(403);
+          return;
+        }
+        if (claim) {
+          const requestHash = createHash('sha256')
+            .update(['v1', 'POST', req.path, token, body].join('\n'))
+            .digest('hex');
+          const claimed = await fetch(origin + '/employee-session', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ op: 'claim', receipt, requestHash }),
+          });
+          if (!(await claimed.json()).ok) {
+            res.sendStatus(403);
+            return;
+          }
+        }
+        const op = req.params.op;
+        calls.push({ op, payload: JSON.parse(body) });
+        if (denied) res.status(403).json({ error: { message: 'private' } });
+        else if (op === 'history') {
+          const messages: object[] = [{ ...view.user, role: 'user' }];
+          if (view.status !== 'running')
+            messages.push({
+              ...view.assistant,
+              role: 'assistant',
+              parent_message_id: view.user.message_id,
+              ...(view.status !== 'completed' && {
+                placeholder_created_at: view.generation_created_at,
+              }),
+              model_id: view.model,
+              status: view.status,
+            });
+          res.json(historyOverride ?? { messages, snapshot: view, anchor_pending: pending });
+        } else if (op === 'projected') {
+          if (ackFailure) {
+            const [status, message] = ackFailure;
+            res.status(status).json({ error: { code: String(status), message } });
+          } else {
+            pending = false;
+            res.json({ ok: true });
+          }
+        } else if (op === 'delete') res.json({ ok: true });
+        else if (op === 'start' && conflict)
+          res
+            .status(409)
+            .json({ error: { code: '409', message: conflict, request_id: 'private' } });
+        else if (op === 'start') res.json(startOverride ?? ref());
+        else if (op === 'active') res.json({ active: [ref()] });
+        else if (op === 'abort' && settleOnAbort) {
+          state = 'settled';
+          view = {
+            ...view,
+            status: 'completed',
+            public_seq: 1,
+            assistant: { ...view.assistant, text: 'Reviewed' },
+          };
+          res.status(409).json({ error: { code: '409', message: 'GENERATION_SETTLED' } });
+        } else if (op === 'abort') res.json({ ok: true });
+        else if (op === 'status')
+          res.json({ ...ref(), active: state !== 'settled', snapshot: view });
+        else if (op === 'events') {
+          if (revoked) await mongoose.models.OpenIDFamily.deleteMany({});
+          res.set('Content-Type', 'text/event-stream');
+          for (const row of wire) {
+            res.write('event: message\nda');
+            res.write('ta: ' + JSON.stringify(row) + '\n\n');
+          }
+          res.end();
+        } else res.sendStatus(404);
+      },
+    );
+    const handlers = createWebChat({
+      db,
+      sessions,
+      send: fetch,
+      protocol: (req) => Number(req.get('X-LibreChat-Generation-Protocol')),
+    });
+    app.use(express.json());
+    app.use(['/chat', '/messages', '/convos'], (req, _res, next) => {
+      Object.assign(req, {
+        user: {
+          id: user.appUserId,
+          openidId: user.openidSubject,
+          openidIssuer: user.openidIssuer,
+          tenantId: user.tenantId,
+          provider: 'openid',
+        },
+        session: { openidTokens: { ...user } },
+      });
+      next();
+    });
+    app.get('/chat/active', handlers.active);
+    app.get('/chat/status/:conversationId', handlers.status);
+    app.get('/chat/stream/:streamId', handlers.stream);
+    app.post('/chat/abort', handlers.abort);
+    app.use('/chat', handlers.controls);
+    app.post('/chat/:endpoint', handlers.start);
+    app.get(
+      ['/messages', '/messages/:conversationId', '/messages/:conversationId/:messageId'],
+      handlers.history,
+    );
+    app.use('/messages', handlers.unavailable);
+    app.use('/convos', handlers.conversations);
+    app.delete('/convos', (req, res) => {
+      res.json(req.body);
+    });
+    server = createServer(app).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no loopback');
+    origin = 'http://127.0.0.1:' + address.port;
+  }, 30000);
+  afterAll(async () => {
+    if (server) {
+      server.closeAllConnections();
+      await new Promise<void>((done) => server.close(() => done()));
+    }
+    await mongoose.disconnect();
+    await mongo?.stop();
+  });
+  beforeEach(async () => {
+    next();
+    calls.length = 0;
+    claim = true;
+    revoked = false;
+    conflict = undefined;
+    historyOverride = undefined;
+    pending = true;
+    ackFailure = undefined;
+    settleOnAbort = false;
+    startOverride = undefined;
+    denied = false;
+    jest.spyOn(enterpriseAccess, 'employeeAppContext').mockReturnValue({ origin, token });
+    await mongoose.models.OpenIDFamily.deleteMany({});
+    await db.createOpenIDFamily({
+      ...user,
+      credentialGrantRef: 'grant',
+      refreshTokenHashes: ['test'],
+      status: 'live',
+      recordVersion: 1,
+      currentCredentialGeneration: 1,
+      encryptedActiveCredential: 'sealed',
+      acceptedBearers: [],
+      absoluteExpiresAt: new Date(Date.now() + 120000),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  });
+
+  it('projects an immutable first turn, deduplicates a reconnect, and submits only the approved parent', async () => {
+    const result = await post(path, {
+      ...send,
+      history: ['private'],
+      binding: 'forged',
+      user: 'forged',
+    });
+    expect(await result.json()).toMatchObject({
+      status: 'started',
+      bindNewConversationAbort: true,
+      streamId: view.conversation_id,
+      generationCreatedAt: view.generation_created_at,
+      generationProtocolVersion: 2,
+    });
+    expect(calls[0].payload).toEqual({
+      client_request_id: 'turn-1',
+      is_temporary: false,
+      turn: { operation: 'send', text: 'First' },
+      targets: [{ kind: 'model', model: send.model, mcp: { mode: 'off' } }],
+    });
+    const data = await (await get(stream())).text();
+    expect(data).toContain('"created":true');
+    expect(data).toContain('"final":true');
+    expect(data).toContain('Reviewed');
+    expect(data).not.toContain('generation_id');
+    expect(await (await get(stream() + '&resume=true')).text()).toContain('"sync":true');
+    const parent = view.assistant.message_id;
+    next('Follow up', parent);
+    const second = await post(path, {
+      ...send,
+      conversationId: view.conversation_id,
+      parentMessageId: parent,
+      clientRequestId: 'turn-2',
+      text: view.user.text,
+    });
+    expect(second.status).toBe(200);
+    expect(await second.json()).not.toHaveProperty('bindNewConversationAbort');
+    expect(calls[calls.length - 1]?.payload).toMatchObject({
+      turn: { parent: { message_id: parent, revision: 1 } },
+    });
+    expect(await (await get(stream())).text()).toContain('"final":true');
+    expect(
+      await mongoose.models.Message.countDocuments({ conversationId: view.conversation_id }),
+    ).toBe(4);
+  });
+
+  it('reconciles only a verified predecessor conflict using MT’s error envelope', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    await (await get(stream())).text();
+    const parent = view.assistant.message_id;
+    next('Concurrent turn', parent);
+    const stale = {
+      ...send,
+      conversationId: view.conversation_id,
+      parentMessageId: parent,
+      clientRequestId: 'stale',
+      expectedPredecessorCreatedAt: view.generation_created_at - 1,
+    };
+    conflict = 'GENERATION_PREDECESSOR_MISMATCH';
+    const answer = await post(path, stale);
+    expect(answer.status).toBe(409);
+    expect(await answer.json()).toEqual({
+      code: conflict,
+      status: 'predecessor_mismatch',
+      predecessorVerified: true,
+      generationProtocolVersion: 2,
+      generationCreatedAt: view.generation_created_at,
+      conversationId: view.conversation_id,
+      streamId: view.conversation_id,
+      active: true,
+    });
+    conflict = 'private raw exception';
+    const failure = await post(path, stale);
+    expect(failure.status).toBe(409);
+    expect(await failure.json()).toEqual({
+      code: 'CHAT_REQUEST_FAILED',
+      generationProtocolVersion: 2,
+    });
+  });
+
+  it('fences stale stream and abort, authorizes a current abort, and rejects unclaimed receipts', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    // A missing projection must remain missing when only stale controls run.
+    expect(
+      (await mongoose.models.Message.deleteOne({ messageId: view.user.message_id })).deletedCount,
+    ).toBe(1);
+    const streamId = view.conversation_id;
+    expect(
+      (
+        await post('/abort', {
+          conversationId: 'new',
+          generationCreatedAt: view.generation_created_at,
+        })
+      ).status,
+    ).toBe(400);
+    expect((await get('/stream/' + streamId + '?generationCreatedAt=1')).status).toBe(409);
+    expect((await post('/abort', { streamId, generationCreatedAt: 1 })).status).toBe(409);
+    expect(calls.some((call) => ['events', 'abort'].includes(call.op))).toBe(false);
+    expect(
+      await mongoose.models.Message.countDocuments({ conversationId: view.conversation_id }),
+    ).toBe(0);
+    expect(
+      (
+        await post('/abort', {
+          streamId,
+          conversationId: 'new',
+          generationCreatedAt: view.generation_created_at,
+        })
+      ).status,
+    ).toBe(200);
+    expect(calls[calls.length - 1]?.payload).toEqual({
+      conversation_id: streamId,
+      generation_id: view.generation_id,
+      generation_created_at: view.generation_created_at,
+    });
+    claim = false;
+    expect((await get('/active')).status).toBe(403);
+  });
+
+  it('does not deliver from a family retired after the events claim', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    expect(
+      (await mongoose.models.Message.deleteOne({ messageId: view.user.message_id })).deletedCount,
+    ).toBe(1);
+    revoked = true;
+    expect((await get(stream())).status).toBe(403);
+    expect(
+      await mongoose.models.Message.countDocuments({ conversationId: view.conversation_id }),
+    ).toBe(0);
+  });
+
+  it('materializes a settled status once and never recreates an erased conversation', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    view = {
+      ...view,
+      public_seq: 1,
+      status: 'completed',
+      assistant: { ...view.assistant, text: 'Reviewed' },
+    };
+    state = 'settled';
+    const url = '/status/' + view.conversation_id;
+    expect(await (await get(url)).json()).toEqual({ active: false, generationProtocolVersion: 2 });
+    expect((await get(url)).status).toBe(200);
+    const late = await post('/abort', {
+      streamId: view.conversation_id,
+      generationCreatedAt: view.generation_created_at,
+    });
+    expect(await late.json()).toMatchObject({
+      success: false,
+      settled: true,
+      streamId: view.conversation_id,
+    });
+    expect(calls.some((call) => call.op === 'abort')).toBe(false);
+    expect(
+      await mongoose.models.Message.countDocuments({ conversationId: view.conversation_id }),
+    ).toBe(2);
+    await mongoose.models.Conversation.deleteOne({ conversationId: view.conversation_id });
+    expect((await get(url)).status).toBe(404);
+    expect(
+      await mongoose.models.Conversation.exists({ conversationId: view.conversation_id }),
+    ).toBeNull();
+  });
+
+  it.each(['resumed', 'settled'] as const)(
+    'recovers an unacknowledged %s first turn only via same-key start',
+    async (replay) => {
+      const owner = { conversationId: view.conversation_id };
+      const original = jest
+        .spyOn(db, 'saveConvo')
+        .mockRejectedValueOnce(new Error('lost first response'));
+      try {
+        expect((await post(path, send)).status).toBe(503);
+      } finally {
+        original.mockRestore();
+      }
+      expect(pending).toBe(true);
+      expect(await mongoose.models.Conversation.exists(owner)).toBeNull();
+      state = replay;
+      if (replay === 'settled')
+        view = {
+          ...view,
+          status: 'completed',
+          public_seq: 1,
+          assistant: { ...view.assistant, text: 'Reviewed' },
+        };
+      expect((await get('/status/' + view.conversation_id)).status).toBe(404);
+      expect((await fetch(origin + '/messages/' + view.conversation_id)).status).toBe(404);
+      expect((await post(path, send)).status).toBe(200);
+      expect(pending).toBe(false);
+      expect(calls.filter((c) => c.op === 'projected')).toEqual([
+        {
+          op: 'projected',
+          payload: {
+            conversation_id: view.conversation_id,
+            generation_id: view.generation_id,
+            generation_created_at: view.generation_created_at,
+          },
+        },
+      ]);
+      expect((await post(path, send)).status).toBe(200);
+      expect(calls.filter((c) => c.op === 'projected')).toHaveLength(1);
+      expect(await mongoose.models.Message.countDocuments(owner)).toBe(
+        replay === 'settled' ? 2 : 1,
+      );
+      await mongoose.models.Conversation.deleteOne(owner);
+      expect((await post(path, send)).status).toBe(404);
+      expect(await mongoose.models.Conversation.exists(owner)).toBeNull();
+    },
+  );
+
+  it('rejects a different first turn or model before any projection writes', async () => {
+    for (const snapshot of [
+      { ...view, model: 'different' },
+      { ...view, generation_id: randomUUID() },
+      { ...view, generation_created_at: view.generation_created_at + 1 },
+      { ...view, conversation_id: randomUUID() },
+      { ...view, assistant: { message_id: randomUUID(), text: '' } },
+      { ...view, user: { ...view.user, text: 'changed' } },
+      { ...view, user: { ...view.user, parent_message_id: randomUUID() } },
+    ]) {
+      historyOverride = {
+        snapshot,
+        anchor_pending: true,
+        messages: [{ ...snapshot.user, role: 'user' }],
+      };
+      expect((await post(path, send)).status).toBe(503);
+    }
+    expect(
+      await mongoose.models.Conversation.exists({ conversationId: view.conversation_id }),
+    ).toBeNull();
+    expect(calls.some((c) => c.op === 'projected')).toBe(false);
+  });
+
+  it('keeps ambiguous ACKs and removes an allocation only for a proven deletion', async () => {
+    const owner = { conversationId: view.conversation_id };
+    ackFailure = [504, 'private'];
+    expect((await post(path, send)).status).toBe(504);
+    expect(await mongoose.models.Conversation.exists(owner)).not.toBeNull();
+    state = 'resumed';
+    ackFailure = [410, 'private'];
+    expect((await post(path, send)).status).toBe(410);
+    expect(await mongoose.models.Message.countDocuments(owner)).toBe(1);
+    ackFailure = [410, 'CHAT_DELETED'];
+    expect((await post(path, send)).status).toBe(410);
+    expect(await mongoose.models.Conversation.exists(owner)).toBeNull();
+    expect(await mongoose.models.Message.countDocuments(owner)).toBe(0);
+  });
+
+  it('does not materialize a newer generation during a settled retry or a previous response with the same epoch', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    await (await get(stream())).text();
+    const parent = view.assistant.message_id;
+    next('Follow up', parent);
+    const stale = {
+      ...send,
+      conversationId: view.conversation_id,
+      parentMessageId: parent,
+      clientRequestId: 'retry-2',
+      text: view.user.text,
+    };
+    state = 'settled';
+    startOverride = ref();
+    for (const offset of [1, 0]) {
+      const previous = view.generation_created_at;
+      view = {
+        ...view,
+        generation_id: randomUUID(),
+        generation_created_at: previous + offset,
+        status: 'completed',
+        public_seq: 1,
+        user: { ...view.user, message_id: randomUUID() },
+        assistant: { message_id: randomUUID(), text: 'Do not project' },
+      };
+      expect((await post(path, stale)).status).toBe(409);
+      expect(
+        await mongoose.models.Message.countDocuments({ conversationId: view.conversation_id }),
+      ).toBe(2);
+      view = { ...view, generation_created_at: previous };
+    }
+  });
+
+  it('reports a concurrently settled stop without replacing the reviewed answer', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    settleOnAbort = true;
+    const result = await post('/abort', {
+      conversationId: view.conversation_id,
+      generationCreatedAt: view.generation_created_at,
+    });
+    expect(await result.json()).toMatchObject({
+      settled: true,
+      success: false,
+      streamId: view.conversation_id,
+    });
+    expect(
+      await mongoose.models.Message.findOne({ messageId: view.assistant.message_id }),
+    ).toMatchObject({ text: 'Reviewed', unfinished: false });
+  });
+
+  it.each(['failed', 'interrupted'] as const)(
+    'pins the empty %s parent to its authorized current generation',
+    async (outcome) => {
+      expect((await post(path, send)).status).toBe(200);
+      state = 'settled';
+      view = { ...view, status: outcome, public_seq: 1 };
+      const url = origin + '/messages/' + view.conversation_id;
+      const history = await fetch(url);
+      const rows = await history.json();
+      expect(rows).toHaveLength(2);
+      expect(rows[1]).toMatchObject({
+        messageId: view.assistant.message_id,
+        parentMessageId: view.user.message_id,
+        text: '',
+        error: outcome === 'failed',
+        unfinished: true,
+        finish_reason: outcome === 'failed' ? 'error' : 'abort',
+      });
+      const follow = {
+        ...send,
+        conversationId: view.conversation_id,
+        parentMessageId: view.assistant.message_id,
+        clientRequestId: 'after-stop',
+        text: 'Try a different task',
+      };
+      const epoch = view.generation_created_at;
+      const previous = view;
+      expect(
+        (await post(path, { ...follow, expectedPredecessorCreatedAt: epoch - 1 })).status,
+      ).toBe(409);
+      const blocked = [
+        { ...view, status: outcome === 'interrupted' ? 'failed' : 'interrupted' },
+        { ...view, user: { ...view.user, message_id: randomUUID() } },
+        { ...view, assistant: { ...view.assistant, message_id: randomUUID() } },
+        { ...view, model: 'other' },
+      ];
+      for (const snapshot of blocked) {
+        historyOverride = {
+          snapshot,
+          anchor_pending: false,
+          messages: [{ ...snapshot.user, role: 'user' }],
+        };
+        expect((await post(path, follow)).status).toBe(409);
+      }
+      const question = { role: 'user', ...previous.user };
+      const placeholder = {
+        ...previous.assistant,
+        role: 'assistant',
+        status: outcome,
+        model_id: view.model,
+        parent_message_id: view.user.message_id,
+      };
+      for (const messages of [
+        [question],
+        [question, { ...placeholder, text: 'unapproved' }],
+        [question, { ...placeholder, status: 'completed' }],
+      ]) {
+        historyOverride = { messages, snapshot: previous, anchor_pending: false };
+        expect((await fetch(url)).status).toBe(503);
+        expect((await post(path, follow)).status).toBe(503);
+      }
+      historyOverride = undefined;
+      const filter = { messageId: view.assistant.message_id };
+      await mongoose.models.Message.collection.updateOne(filter, {
+        $set: { content: [{ type: 'text', text: 'unapproved' }] },
+      });
+      expect((await post(path, follow)).status).toBe(409);
+      await mongoose.models.Message.collection.updateOne(filter, { $set: { content: [] } });
+      expect(calls.filter((call) => call.op === 'start')).toHaveLength(1);
+      next(follow.text, follow.parentMessageId);
+      startOverride = ref();
+      const following = view;
+      view = previous;
+      expect((await post(path, follow)).status).toBe(200);
+      expect(calls[calls.length - 1]).toMatchObject({
+        op: 'start',
+        payload: {
+          expected_predecessor_created_at: epoch,
+          turn: {
+            operation: 'send',
+            text: follow.text,
+            parent: { message_id: follow.parentMessageId, revision: 1 },
+          },
+        },
+      });
+      view = following;
+      historyOverride = {
+        messages: [question, placeholder, { ...following.user, role: 'user' }],
+        snapshot: following,
+        anchor_pending: false,
+      };
+      expect(await (await fetch(url)).json()).toHaveLength(3);
+      expect((await post(path, { ...follow, clientRequestId: 'branch' })).status).toBe(409);
+      expect(calls.filter((call) => call.op === 'start')).toHaveLength(2);
+
+      // Only the original clock in MT history can recover a lost acknowledgement.
+      const marker = { ...placeholder, placeholder_created_at: epoch };
+      historyOverride = {
+        messages: [question, marker, marker, { ...following.user, role: 'user' }],
+        snapshot: following,
+        anchor_pending: false,
+      };
+      expect((await post(path, follow)).status).toBe(503);
+      historyOverride = {
+        messages: [question, marker, { ...following.user, role: 'user' }],
+        snapshot: following,
+        anchor_pending: false,
+      };
+      const read = await (await fetch(url)).json();
+      expect(read[1]).not.toHaveProperty('placeholder_created_at');
+      const stored = await mongoose.models.Message.collection.findOne(filter);
+      expect(stored).not.toHaveProperty('placeholder_created_at');
+      expect(
+        (await post(path, { ...follow, expectedPredecessorCreatedAt: epoch + 1 })).status,
+      ).toBe(409);
+      expect(calls.filter((call) => call.op === 'start')).toHaveLength(2);
+      startOverride = { ...ref(), state: 'resumed' };
+      expect((await post(path, follow)).status).toBe(200);
+      expect((await post(path, { ...follow, expectedPredecessorCreatedAt: epoch })).status).toBe(
+        200,
+      );
+      const starts = calls.filter((call) => call.op === 'start');
+      expect(starts).toHaveLength(4);
+      expect(starts[2].payload).toEqual(starts[1].payload);
+      expect(starts[3].payload).toEqual(starts[1].payload);
+      conflict = 'GENERATION_PREDECESSOR_MISMATCH';
+      expect((await post(path, { ...follow, clientRequestId: 'branch' })).status).toBe(409);
+      const retry = calls.filter((call) => call.op === 'start');
+      expect(retry).toHaveLength(5);
+      expect(retry[4].payload).toMatchObject({
+        expected_predecessor_created_at: epoch,
+        client_request_id: 'branch',
+      });
+    },
+  );
+
+  it('projects only known activity and text events once in sequence', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    const generation_id = view.generation_id;
+    const activity = { type: 'activity', generation_id, label: 'reviewing', public_seq: 1 };
+    const delta = { type: 'delta', generation_id, text: 'Public fragment', public_seq: 2 };
+    wire = [view, activity, activity, delta, delta, { ...final('Reviewed'), public_seq: 3 }];
+    const output = await (await get(stream())).text();
+    expect(output.match(/Public fragment/g)).toHaveLength(1);
+    expect(output.match(/Reviewing/g)).toHaveLength(1);
+    expect(output.match(/"final":true/g)).toHaveLength(1);
+    expect(
+      await mongoose.models.Message.findOne({ messageId: view.assistant.message_id }),
+    ).toMatchObject({ text: 'Reviewed' });
+  });
+
+  it('rejects unknown frames, cross-generation views and unsupported controls without leaking raw errors', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    for (const extra of [
+      { reasoning: 'private' },
+      { generation_id: randomUUID() },
+      { model: 'other' },
+      { user: { ...view.user, message_id: randomUUID() } },
+      { user: { ...view.user, text: 'private' } },
+      { type: 'unknown' },
+    ]) {
+      wire = [{ ...view, ...extra }];
+      const response = await get(stream());
+      expect(response.status).toBe(503);
+      expect(await response.text()).not.toContain('private');
+    }
+    expect((await post('/resume', {})).status).toBe(409);
+    expect((await post('/steer', {})).status).toBe(409);
+    expect((await post('/agents', send)).status).toBe(409);
+  });
+
+  it('uses MT history for all reads and exports, repairs a missed terminal, and omits other Mongo fields', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    view = {
+      ...view,
+      status: 'completed',
+      public_seq: 1,
+      assistant: { ...view.assistant, text: 'Reviewed' },
+    };
+    const list = origin + '/messages/' + view.conversation_id;
+    const read = await fetch(list);
+    expect(read.status).toBe(200);
+    const rows = await read.json();
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toMatchObject({
+      text: 'Reviewed',
+      messageId: view.assistant.message_id,
+      parentMessageId: view.user.message_id,
+    });
+    const filter = { messageId: view.assistant.message_id };
+    await mongoose.models.Message.collection.updateOne(filter, {
+      $set: { content: [{ type: 'text', text: 'private' }], files: [{ filepath: 'private' }] },
+    });
+    expect(await (await fetch(list)).json()).toEqual(rows);
+    expect(await (await fetch(list + '/' + view.assistant.message_id)).json()).toEqual([rows[1]]);
+    expect(
+      await (await fetch(origin + '/messages?conversationId=' + view.conversation_id)).json(),
+    ).toEqual({ messages: rows, nextCursor: null });
+    expect(calls.filter((call) => call.op === 'history')).toHaveLength(5);
+    denied = true;
+    const deniedRead = await fetch(list);
+    expect(deniedRead.status).toBe(403);
+    expect(await deniedRead.text()).not.toMatch(/Reviewed|private/);
+    denied = false;
+    await mongoose.models.Message.collection.updateOne(filter, { $set: { text: 'private' } });
+    expect((await fetch(list)).status).toBe(503);
+    expect((await mongoose.models.Message.findOne(filter)).text).toBe('private');
+  });
+
+  it('requires matching node identity and ownership, including when a message id is occupied', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    const list = origin + '/messages/' + view.conversation_id;
+    for (const messages of [
+      [],
+      [{ ...view.user, role: 'user', text: 'private' }],
+      [{ ...view.user, role: 'user', tool: 'private' }],
+    ]) {
+      historyOverride = { snapshot: view, messages, anchor_pending: false };
+      expect((await fetch(list)).status).toBe(503);
+    }
+    historyOverride = undefined;
+    expect(
+      (await mongoose.models.Message.deleteOne({ messageId: view.user.message_id })).deletedCount,
+    ).toBe(1);
+    await mongoose.models.Message.collection.insertOne({
+      messageId: view.user.message_id,
+      conversationId: view.conversation_id,
+      user: 'other',
+      text: 'private',
+    });
+    expect((await fetch(list)).status).toBe(503);
+    expect(await mongoose.models.Message.countDocuments({ messageId: view.user.message_id })).toBe(
+      1,
+    );
+  });
+
+  it('fences propagation, bulk deletion and direct mutations and accepts only owner tombstones', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    const conversationId = view.conversation_id;
+    const erase = (suffix: string, arg: object) =>
+      fetch(origin + '/convos' + suffix, {
+        method: 'DELETE',
+        body: JSON.stringify({ arg }),
+        headers: { 'Content-Type': 'application/json' },
+      });
+    for (const path of ['/messages?search=query', '/convos?search=q']) {
+      expect((await fetch(origin + path)).status).toBe(409);
+    }
+    for (const path of [
+      '/messages/' + conversationId,
+      '/convos/fork',
+      '/convos/duplicate',
+      '/convos/import',
+    ]) {
+      expect((await fetch(origin + path, { method: 'POST' })).status).toBe(409);
+    }
+    expect((await erase('', {})).status).toBe(409);
+    expect((await erase('/all', { conversationId })).status).toBe(409);
+    expect((await erase('', { conversationId: randomUUID() })).status).toBe(404);
+    expect(calls.some((c) => c.op === 'delete')).toBe(false);
+    denied = true;
+    expect((await erase('', { conversationId })).status).toBe(403);
+    denied = false;
+    expect(
+      await (await erase('', { conversationId, endpoint: 'other', thread_id: 'private' })).json(),
+    ).toEqual({ arg: { conversationId } });
+    expect(calls[calls.length - 1]).toEqual({
+      op: 'delete',
+      payload: { conversation_id: conversationId },
+    });
+  });
+});

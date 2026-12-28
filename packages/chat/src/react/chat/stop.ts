@@ -8,6 +8,7 @@ import {
   activeGenerationProtocolVersionByConvoId,
 } from '../steer/atoms';
 import { stopRequestedByConvoId, drainAfterAbortByIndex, runEndByIndex } from '../steer/queue';
+import { newConversationAbortStream } from '../../core/resumable/newConversationAbort';
 import { resolveAbortSteerTarget, supportsGenerationProtocolV2 } from '../../core';
 import useSteerConvert from '../steering/useSteerConvert';
 import { useClearSubmissions } from '../submission';
@@ -108,6 +109,10 @@ export function useStopGenerating(
       // start the NEXT submission) while the abort response is in flight;
       // the fallback clear below must not tear down that new run.
       const submissionAtAbort = captureSubmission();
+      const streamId =
+        conversationId === Constants.NEW_CONVO && activeGenerationProtocolVersion === 2
+          ? newConversationAbortStream(submissionAtAbort, activeGenerationCreatedAt)
+          : undefined;
       const stoppedRun = { generationCreatedAt: activeGenerationCreatedAt };
       const stopFamily = stopRequestedByConvoId(conversationId);
       queueStore.set(stopFamily, stoppedRun);
@@ -115,6 +120,7 @@ export function useStopGenerating(
         console.log('[useChatHelpers] Calling abort mutation for:', conversationId);
         const response = await abortStream({
           conversationId,
+          ...(streamId && { streamId }),
           ...(activeGenerationCreatedAt != null && {
             generationCreatedAt: activeGenerationCreatedAt,
           }),

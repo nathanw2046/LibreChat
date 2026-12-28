@@ -1,0 +1,186 @@
+import { z } from 'zod';
+import { Constants } from 'librechat-data-provider';
+
+export const endpoint = 'MT Models';
+export const id = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+export const millis = z.number().int().nonnegative().safe();
+const text = z.string().refine((s) => !s.includes('\0'));
+const model = text.refine((s) => s.trim().length > 0 && s.length <= 120);
+const terminal = z.enum(['completed', 'interrupted', 'failed']);
+const cursor = { generation_id: id, public_seq: millis };
+
+const snapshot = z
+  .object({
+    ...cursor,
+    type: z.literal('snapshot'),
+    conversation_id: id,
+    generation_created_at: millis,
+    status: z.enum(['running', ...terminal.options]),
+    model,
+    user: z.object({ message_id: id, parent_message_id: id.nullable(), text }).strict(),
+    assistant: z.object({ message_id: id, text }).strict(),
+  })
+  .strict();
+
+export const frame = z.discriminatedUnion('type', [
+  snapshot,
+  z
+    .object({ ...cursor, type: z.literal('activity'), label: z.enum(['running', 'reviewing']) })
+    .strict(),
+  z
+    .object({ ...cursor, type: z.literal('delta'), text: text.refine((s) => s.length > 0) })
+    .strict(),
+  z.object({ ...cursor, type: z.literal('final'), status: terminal, text }).strict(),
+]);
+
+export const generation = z
+  .object({
+    conversation_id: id,
+    generation_id: id,
+    generation_created_at: millis,
+    state: z.enum(['started', 'resumed', 'settled', 'replaced']),
+    response_message_id: id.optional(),
+  })
+  .strict();
+export const active = z.object({ active: z.array(generation) }).strict();
+export const status = z.union([
+  generation.extend({ active: z.boolean(), snapshot }),
+  z.object({ active: z.literal(false) }).strict(),
+]);
+export const cancelled = z.object({ ok: z.literal(true) }).strict();
+const node = { message_id: id, text: text.refine((s) => !!s.trim()) };
+export const history = z
+  .object({
+    anchor_pending: z.boolean(),
+    snapshot,
+    messages: z.array(
+      z.discriminatedUnion('role', [
+        z.object({ ...node, role: z.literal('user'), parent_message_id: id.nullable() }).strict(),
+        z
+          .object({
+            message_id: id,
+            text,
+            role: z.literal('assistant'),
+            parent_message_id: id,
+            model_id: model,
+            status: terminal,
+            placeholder_created_at: millis.optional(),
+          })
+          .strict(),
+      ]),
+    ),
+  })
+  .strict();
+export type History = z.infer<typeof history>;
+export type Generation = z.infer<typeof generation>;
+export type Snapshot = z.infer<typeof snapshot>;
+export type Event = z.infer<typeof frame>;
+
+export class PortalError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(code);
+  }
+}
+
+export function requireValid(ok: unknown): asserts ok {
+  if (!ok) throw new PortalError(503, 'CHAT_PROJECTION_UNAVAILABLE');
+}
+
+export function checkSnapshot(
+  view: Snapshot,
+  expected: Pick<
+    Generation,
+    'generation_id' | 'generation_created_at' | 'conversation_id' | 'response_message_id'
+  >,
+) {
+  requireValid(
+    view.generation_id === expected.generation_id &&
+      view.generation_created_at === expected.generation_created_at &&
+      view.conversation_id === expected.conversation_id &&
+      (expected.response_message_id == null ||
+        view.assistant.message_id === expected.response_message_id) &&
+      view.user.message_id !== view.assistant.message_id &&
+      view.user.text.trim() &&
+      (view.status === 'running' ||
+        (view.status === 'completed' ? !!view.assistant.text.trim() : !view.assistant.text)),
+  );
+}
+
+const disabled = z.literal(false).nullish();
+const absent = z.null().optional();
+const empty = z.array(z.never()).max(0).nullish();
+// LC includes optimistic display fields and endpoint defaults. Only a closed
+// allowlist is used for MT. A request for an unavailable operation must fail.
+const submission = z.object({
+  endpoint: z.literal(endpoint),
+  model,
+  text: text.refine((s) => !!s.trim()),
+  clientRequestId: z
+    .string()
+    .regex(/^[A-Za-z0-9:_-]{1,128}$/)
+    .refine((s) => !s.startsWith('steer-recovery:')),
+  conversationId: id.or(z.literal('new')).nullish(),
+  parentMessageId: id.nullish(),
+  expectedPredecessorCreatedAt: millis.nullish(),
+  isTemporary: disabled,
+  isEdited: disabled,
+  isContinued: disabled,
+  isRegenerate: disabled,
+  compact: disabled,
+  editedContent: absent,
+  responseMessageId: absent,
+  overrideParentMessageId: absent,
+  overrideConvoId: absent,
+  overrideUserMessageId: absent,
+  addedConvo: absent,
+  agent_id: absent,
+  chatProjectId: absent,
+  recoverySteerId: absent,
+  scheduleId: absent,
+  spec: absent,
+  reasoningOverride: absent,
+  files: empty,
+  manualSkills: empty,
+  codeWorkspaces: empty,
+  quotes: empty,
+  ephemeralAgent: z
+    .object({
+      autoMcp: disabled,
+      mcp: empty,
+      execute_code: disabled,
+      file_search: disabled,
+      web_search: disabled,
+      skills: disabled,
+      memory: disabled,
+      run_in_background: disabled,
+      ask_user_question: disabled,
+      describe_intent: disabled,
+      artifacts: z.literal('').nullish(),
+    })
+    .strict()
+    .nullish(),
+});
+
+export function command(body: unknown) {
+  const result = submission.safeParse(body);
+  if (!result.success) throw new PortalError(400, 'UNSUPPORTED_CHAT_REQUEST');
+  const value = result.data;
+  const conversation = value.conversationId === 'new' ? null : value.conversationId;
+  const parent = value.parentMessageId === Constants.NO_PARENT ? null : value.parentMessageId;
+  if (!!parent !== !!conversation) throw new PortalError(400, 'INVALID_CHAT_PARENT');
+  return {
+    client_request_id: value.clientRequestId,
+    expected_predecessor_created_at: value.expectedPredecessorCreatedAt ?? undefined,
+    conversation_id: conversation ?? undefined,
+    is_temporary: conversation ? undefined : false,
+    turn: {
+      operation: 'send',
+      text: value.text,
+      ...(parent ? { parent: { message_id: parent, revision: 1 } } : {}),
+    },
+    targets: [{ kind: 'model', model: value.model, mcp: { mode: 'off' } }],
+  };
+}

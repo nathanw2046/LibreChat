@@ -1,0 +1,183 @@
+import { z } from 'zod';
+import type { Request, Response } from 'express';
+import type { ZodType } from 'zod';
+import type { EmployeeSessions } from '../employeeSession';
+import { PortalError, requireValid, frame } from './contract';
+import { EMPLOYEE_TURN_TIMEOUT } from '../employeeSession';
+import { enterpriseAccess } from '../access';
+
+const prefix = '/api/v1/integrations/librechat/chat/';
+const maxFrame = 4 * 1024 * 1024;
+const conflict = z.object({
+  error: z.discriminatedUnion('code', [
+    z.object({
+      code: z.literal('409'),
+      message: z.enum([
+        'GENERATION_REPLACED',
+        'GENERATION_PREDECESSOR_MISMATCH',
+        'GENERATION_SETTLED',
+      ]),
+    }),
+    z.object({ code: z.literal('410'), message: z.literal('CHAT_DELETED') }),
+  ]),
+});
+type Operation =
+  | 'start'
+  | 'status'
+  | 'active'
+  | 'abort'
+  | 'events'
+  | 'history'
+  | 'delete'
+  | 'projected';
+type Connection = Awaited<ReturnType<EmployeeSessions['open']>>;
+export type Check = () => Promise<void>;
+
+async function* chunks(response: globalThis.Response) {
+  const reader = response.body?.getReader();
+  requireValid(reader);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      yield decoder.decode(chunk.value, { stream: true });
+    }
+    yield decoder.decode();
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+async function json(response: globalThis.Response) {
+  let body = '';
+  for await (const chunk of chunks(response)) {
+    body += chunk;
+    requireValid(body.length <= maxFrame);
+  }
+  return JSON.parse(body) as unknown;
+}
+
+/** Only accept MT's one-line JSON envelope, never pass through raw SSE fields. */
+async function* events(response: globalThis.Response) {
+  let pending = '';
+  for await (const chunk of chunks(response)) {
+    pending += chunk;
+    let end;
+    while ((end = pending.indexOf('\n\n')) >= 0) {
+      const packet = pending.slice(0, end);
+      pending = pending.slice(end + 2);
+      requireValid(end <= maxFrame);
+      if (packet.startsWith(':') && !packet.includes('\n')) continue;
+      const match = /^event: message\ndata: ([^\r\n]+)$/.exec(packet);
+      requireValid(match);
+      yield frame.parse(JSON.parse(match[1]));
+    }
+    requireValid(pending.length <= maxFrame);
+  }
+  requireValid(!pending);
+}
+
+async function failure(response: globalThis.Response): Promise<never> {
+  if (response.status === 409 || response.status === 410) {
+    // MT's application handler wraps HTTPException.detail in error.message.
+    // Only literal protocol signals with the corresponding HTTP status are usable.
+    const parsed = conflict.safeParse(await json(response));
+    if (parsed.success && parsed.data.error.code === String(response.status))
+      throw new PortalError(response.status, parsed.data.error.message);
+  } else {
+    await response.body?.cancel().catch(() => undefined);
+  }
+  const status = [400, 401, 403, 404, 409, 410, 422, 429, 503, 504].includes(response.status)
+    ? response.status
+    : 503;
+  throw new PortalError(status, 'CHAT_REQUEST_FAILED');
+}
+
+export function transport(
+  req: Request,
+  res: Response,
+  sessions: EmployeeSessions | undefined,
+  send: typeof fetch,
+) {
+  const disconnect = new AbortController();
+  const close = () => disconnect.abort();
+  if (res.destroyed || req.aborted) close();
+  res.once('close', close);
+  req.once('aborted', close);
+  const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(EMPLOYEE_TURN_TIMEOUT)]);
+  async function withReceipt<T>(
+    operation: Operation,
+    payload: object,
+    consume: (response: globalThis.Response, check: Check) => Promise<T>,
+  ): Promise<T> {
+    signal.throwIfAborted();
+    const context = await enterpriseAccess.employeeAppContext();
+    requireValid(sessions && context);
+    const url = new URL(prefix + operation, context.origin);
+    const body = JSON.stringify(payload);
+    const connection: Connection = await sessions.open(
+      req,
+      url.pathname,
+      context.token,
+      body,
+      signal,
+    );
+    const check = async () => {
+      if (!(await connection.mayDeliver())) throw new PortalError(403, 'CHAT_ACCESS_DENIED');
+      signal.throwIfAborted();
+    };
+    try {
+      signal.throwIfAborted();
+      const response = await send(url, {
+        method: 'POST',
+        redirect: 'error',
+        body,
+        signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + context.token,
+          'X-MT-Employee-Receipt': connection.receipt,
+        },
+      });
+      if (!response.ok) return await failure(response);
+      const type = response.headers.get('content-type')?.split(';')[0];
+      requireValid(type === (operation === 'events' ? 'text/event-stream' : 'application/json'));
+      return await consume(response, check);
+    } finally {
+      connection.close();
+    }
+  }
+  return {
+    request<T, R>(
+      operation: Exclude<Operation, 'events'>,
+      payload: object,
+      schema: ZodType<T>,
+      consume: (value: T, check: Check) => Promise<R>,
+    ) {
+      return withReceipt(operation, payload, async (response, check) => {
+        const data = schema.parse(await json(response));
+        await check();
+        return consume(data, check);
+      });
+    },
+    stream(
+      payload: object,
+      consume: (
+        frames: ReturnType<typeof events>,
+        check: Check,
+        signal: AbortSignal,
+      ) => Promise<void>,
+    ) {
+      return withReceipt('events', payload, (response, check) =>
+        consume(events(response), check, signal),
+      );
+    },
+    close() {
+      res.off('close', close);
+      req.off('aborted', close);
+      close();
+    },
+  };
+}

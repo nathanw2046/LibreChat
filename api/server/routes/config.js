@@ -382,6 +382,7 @@ router.get('/', async function (req, res) {
       ...preLoginPayload,
       ...publicSharePayload,
       ...postLoginPayload,
+      mtWebChatHarness: process.env.MT_WEB_CHAT_HARNESS === '1',
       ...getConversationTitleCapabilities(appConfig?.interfaceConfig),
       conversationListLimits,
       sharedLinksSnapshotFilesEnabled:

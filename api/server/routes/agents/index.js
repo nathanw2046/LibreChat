@@ -84,6 +84,7 @@ const skills = require('./skills');
 const openai = require('./openai');
 const { v1 } = require('./v1');
 const chat = require('./chat');
+const webChat = require('~/server/services/EnterpriseWebChat');
 
 const { LIMIT_MESSAGE_IP, LIMIT_MESSAGE_USER } = process.env ?? {};
 
@@ -138,6 +139,9 @@ async function sendJoblessStatus(req, res, conversationId) {
 }
 
 const router = express.Router();
+if (webChat) {
+  router.post(['/v1/responses', '/v1/chat/completions', '/v1/events'], webChat.unavailable);
+}
 
 /**
  * Open Responses API routes (API key authentication handled in route file)
@@ -185,6 +189,13 @@ router.use(
 );
 router.use(checkBan);
 router.use(uaParser);
+if (webChat) {
+  router.get('/chat/active', webChat.active);
+  router.get('/chat/status/:conversationId', webChat.status);
+  router.get('/chat/stream/:streamId', webChat.stream);
+  router.post('/chat/abort', webChat.abort);
+  router.use('/chat', webChat.controls);
+}
 router.get('/responses/:id/review', requireTermsAcceptance, reviewBackgroundResponse);
 router.post(
   '/responses/:id/review',
