@@ -29,7 +29,7 @@ describe('employee application bridge', () => {
     await employeeAppHandler('messages')(
       {
         params: { id },
-        body: { text: 'hello', request_id: id, viewer_id: 'other' },
+        body: { text: 'hello', request_id: id, viewer_id: 'other', employee_session_protocol: 1 },
         method: 'POST',
       } as unknown as Request,
       res,
@@ -127,7 +127,6 @@ describe('employee workspace proxy', () => {
     expect(JSON.parse(String(sentOpts?.body))).toEqual({
       text: '对比两张现场图',
       request_id: employee,
-      attachment: att1,
       attachments: [att1, att2],
     });
 
@@ -148,6 +147,55 @@ describe('employee workspace proxy', () => {
     expect(res422.json).toHaveBeenCalledWith({
       error: expect.stringContaining('附件或请求不受此模型支持'),
     });
+  });
+
+  it('serializes a large original only once, retaining the resolved history and no client fields', async () => {
+    const attachment = {
+      id: employee,
+      name: 'scan.pdf',
+      kind: 'text',
+      content: 'extracted',
+      mime_type: 'application/pdf',
+      raw_base64: Buffer.alloc(6 * 1024 * 1024, 7).toString('base64'),
+    };
+    const history = [{ id: thread, name: 'old.txt', kind: 'text', content: 'old' }];
+    const res = response();
+    res.locals = {
+      employeeAttachments: {
+        attachment,
+        attachments: [{ ...attachment }],
+        history_attachments: history,
+        arbitrary: 'server-only',
+      },
+    };
+    await employeeAppHandler('messages')(
+      {
+        params: { id: employee },
+        method: 'POST',
+        body: { text: 'read', attachment: 'forged', attachments: ['forged'] },
+      } as unknown as Request,
+      res,
+    );
+    const body = String(jest.mocked(globalThis.fetch).mock.calls[0][1]?.body);
+    expect(Buffer.byteLength(body)).toBeLessThan(12 * 1024 * 1024);
+    expect(JSON.parse(body)).toEqual({
+      text: 'read',
+      attachments: [attachment],
+      history_attachments: history,
+    });
+  });
+
+  it('fails closed when the resolved single attachment conflicts with the list', async () => {
+    const res = response();
+    res.locals = {
+      employeeAttachments: { attachment: { id: employee }, attachments: [{ id: thread }] },
+    };
+    await employeeAppHandler('messages')(
+      { params: { id: employee }, method: 'POST', body: {} } as unknown as Request,
+      res,
+    );
+    expect(res.sendStatus).toHaveBeenCalledWith(503);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it('forwards validated conversation and pagination cursors while dropping extraneous params', async () => {
@@ -348,6 +396,7 @@ describe('employee write-tool approval proxy (LC #34)', () => {
     ['spoofed user_id', { decision: 'approve', user_id: 'admin' }],
     ['spoofed account_id', { decision: 'approve', account_id: 'other' }],
     ['spoofed owner_id', { decision: 'reject', owner_id: 'other' }],
+    ['spoofed protocol', { decision: 'approve', employee_session_protocol: 1 }],
     ['unknown field', { decision: 'approve', extra: true }],
     ['note too long', { decision: 'approve', note: 'x'.repeat(501) }],
     ['invalid note type', { decision: 'approve', note: 123 }],

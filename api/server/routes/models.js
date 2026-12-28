@@ -3,6 +3,9 @@ const { modelController, modelAccessController } = require('~/server/controllers
 const { configMiddleware, requireJwtAuth } = require('~/server/middleware/');
 
 const { employeeAppHandler } = require('@librechat/api');
+const employeeSessions = process.env.MT_PUBLISHER_SOCKET
+  ? require('~/server/services/EmployeeSessions')
+  : undefined;
 const { resolveEmployeeAttachments } = require('~/server/services/Files/employeeAttachments');
 const router = express.Router();
 for (const resource of ['conversations', 'memory']) {
@@ -34,12 +37,12 @@ router.post(
   requireJwtAuth,
   configMiddleware,
   resolveEmployeeAttachments,
-  employeeAppHandler('messages'),
+  employeeAppHandler('messages', employeeSessions),
 );
 router.post(
   '/lc-apps/employees/:id/approvals/:ticketId',
   requireJwtAuth,
-  employeeAppHandler('approvals'),
+  employeeAppHandler('approvals', employeeSessions),
 );
 router.get('/access', requireJwtAuth, modelAccessController);
 router.get('/', requireJwtAuth, modelController);

@@ -392,6 +392,13 @@ async function startPublisherSocket(socketPath, reload, options = {}) {
   ]);
   let active = 0;
   const server = http.createServer(async (req, res) => {
+    if (
+      req.method === 'POST' &&
+      (req.url === '/employee-session' || req.url === '/employee-files') &&
+      options.employeeSession
+    ) {
+      return options.employeeSession(req, res);
+    }
     const handler = handlers.get(req.url);
     const reply = (code, value) => {
       res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' });

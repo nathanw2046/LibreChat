@@ -192,6 +192,8 @@ export {
   mcpGatewayInternalEndpoint,
 } from './enterprise/gateway';
 export { employeeAppHandler } from './enterprise/employeeApp';
+export { createEmployeeSessions } from './enterprise/employeeSession';
+export { employeeFileVersion } from './enterprise/employeeFiles';
 export { schemaHash } from './enterprise/automatic';
 
 export { isKnowledgeHistory } from './enterprise/knowledge';
