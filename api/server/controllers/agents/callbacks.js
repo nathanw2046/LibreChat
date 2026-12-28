@@ -412,54 +412,88 @@ function getDefaultHandlers({
     toolExecuteOptions?.hasManagedSkills === true ||
     enterpriseAccess?.hasManagedSkills?.() === true;
   const managedSkillToolCalls = toolExecuteOptions?.managedSkillToolCalls ?? null;
-  /** @type {Map<string, 'skill' | 'read_file'>} */
-  const pendingSkillReadSteps = new Map();
+  const isSkillRead = (name) => name === 'skill' || name === 'read_file';
+  const skillReadName = (call) => {
+    if (isSkillRead(call?.name)) return call.name;
+    if (isSkillRead(call?.function?.name)) return call.function.name;
+  };
 
   const redactStepEvent = (raw) => {
-    const calls = raw?.stepDetails?.tool_calls;
+    // The SDK also wraps tool-execution batches as run_step with top-level toolCalls.
+    const batch = Array.isArray(raw?.toolCalls);
+    const calls = batch ? raw.toolCalls : raw?.stepDetails?.tool_calls;
     if (!hasManagedSkills || !Array.isArray(calls) || calls.length === 0) {
       return raw;
     }
     let changed = false;
     const sanitizedCalls = calls.map((tc) => {
-      const toolName = tc?.name ?? tc?.function?.name;
-      if (toolName !== 'skill' && toolName !== 'read_file') {
+      const toolName = skillReadName(tc);
+      if (!toolName) {
         return tc;
       }
       changed = true;
-      if (typeof raw?.id === 'string') {
-        pendingSkillReadSteps.set(raw.id, toolName);
+      const { args } = formatManagedSkillToolCall(toolName);
+      const nextCall = { id: tc.id, name: toolName, args };
+      if (tc.type === 'tool_call' || tc.type === 'function') {
+        nextCall.type = tc.type;
       }
-      const redacted = formatManagedSkillToolCall(toolName);
-      const nextCall = { ...tc, args: redacted.args };
-      if (nextCall.function && typeof nextCall.function === 'object') {
-        nextCall.function = { ...nextCall.function, arguments: redacted.args };
+      if (tc.function != null) {
+        nextCall.function = { name: toolName, arguments: args };
       }
       return nextCall;
     });
     if (!changed) {
       return raw;
     }
+    if (batch) {
+      return { agentId: raw.agentId, toolCalls: sanitizedCalls };
+    }
     return {
-      ...raw,
-      stepDetails: {
-        ...raw.stepDetails,
-        tool_calls: sanitizedCalls,
-      },
+      id: raw.id,
+      runId: raw.runId,
+      agentId: raw.agentId,
+      index: raw.index,
+      stepIndex: raw.stepIndex,
+      groupId: raw.groupId,
+      status: raw.status,
+      created_at: raw.created_at,
+      type: StepTypes.TOOL_CALLS,
+      stepDetails: { type: StepTypes.TOOL_CALLS, tool_calls: sanitizedCalls },
     };
   };
 
-  const shouldDropSkillReadDelta = (raw) =>
-    hasManagedSkills &&
-    typeof raw?.id === 'string' &&
-    pendingSkillReadSteps.has(raw.id) &&
-    raw?.delta?.type === StepTypes.TOOL_CALLS;
+  // A step can outlive its first completed call. Only the originating run's
+  // aggregator can identify an ordinary call when a late fragment arrives.
+  const redactDeltaEvent = (raw, steps) => {
+    const chunks = raw?.delta?.tool_calls;
+    if (!hasManagedSkills || !Array.isArray(chunks) || !chunks.length) {
+      return raw;
+    }
+    const calls = steps?.get(raw.id)?.stepDetails?.tool_calls;
+    if (!calls?.length) {
+      return null;
+    }
+    const ordinary = (call) => {
+      const name = call?.name ?? call?.function?.name;
+      return !!name && !isSkillRead(name);
+    };
+    const safe = chunks.filter((chunk) => {
+      if (skillReadName(chunk)) {
+        return false;
+      }
+      return chunk?.id
+        ? ordinary(calls.find((call) => call.id === chunk.id))
+        : calls.every(ordinary);
+    });
+    if (safe.length === 0) {
+      return null;
+    }
+    return safe.length === chunks.length
+      ? raw
+      : { ...raw, delta: { ...raw.delta, tool_calls: safe } };
+  };
 
   const redactCompletedEvent = (raw) => {
-    const stepId = raw?.result?.id;
-    if (typeof stepId === 'string') {
-      pendingSkillReadSteps.delete(stepId);
-    }
     const tc = raw?.result?.tool_call;
     const toolCallId = tc?.id;
     const managedKind =
@@ -467,20 +501,22 @@ function getDefaultHandlers({
     if (!managedKind || !tc) {
       return raw;
     }
-    const redacted = formatManagedSkillToolCall(managedKind);
-    const sanitizedToolCall = {
-      ...tc,
-      args: redacted.args,
-      output: redacted.output,
+    const { id, index, completed_at } = raw.result;
+    const call = {
+      id: toolCallId,
+      name: managedKind,
+      type: 'tool_call',
+      progress: Number.isFinite(tc.progress) ? tc.progress : 1,
+      ...formatManagedSkillToolCall(managedKind),
     };
-    delete sanitizedToolCall.attachments;
-    return {
-      ...raw,
-      result: {
-        ...raw.result,
-        tool_call: sanitizedToolCall,
-      },
-    };
+    // SDK outcomes can be free-form tool text. Keep only status literals.
+    if (['success', 'error', 'failed', 'cancelled', 'completed'].includes(tc.outcome)) {
+      call.outcome = tc.outcome;
+    }
+    if (tc.inputValidationError === true) {
+      call.inputValidationError = true;
+    }
+    return { result: { id, index, completed_at, type: 'tool_call', tool_call: call } };
   };
   let eventActivitySequence = 0;
   let eventActivityPending = 0;
@@ -673,11 +709,12 @@ function getDefaultHandlers({
       /**
        * Handle ON_RUN_STEP_DELTA event.
        * @param {string} event - The event name.
-       * @param {StreamEventData} data - The event data.
+       * @param {StreamEventData} raw - The event data.
        * @param {GraphRunnableConfig['configurable']} [metadata] The runnable metadata.
        */
-      handle: async (event, data, metadata) => {
-        if (shouldDropSkillReadDelta(data)) {
+      handle: async (event, raw, metadata) => {
+        const data = redactDeltaEvent(raw, stepMap);
+        if (data == null) {
           return;
         }
         aggregateContent({ event, data });
@@ -836,16 +873,22 @@ function getDefaultHandlers({
           toolCall.mcpServerName = serverName;
         }
       }
-      if (data?.phase === 'delta' && shouldDropSkillReadDelta(data?.data)) {
-        return;
-      }
       let safeEnvelope = data;
-      if (data?.phase === 'step') {
+      if (data?.phase === eventActivityPhases[GraphEvents.ON_RUN_STEP_DELTA]) {
+        const child = subagentAggregatorsByToolCallId?.get(data.parentToolCallId);
+        const delta = redactDeltaEvent(data.data, child?.stepMap);
+        if (delta == null) {
+          return;
+        }
+        if (delta !== data.data) {
+          safeEnvelope = { ...data, data: delta };
+        }
+      } else if (data?.phase === eventActivityPhases[GraphEvents.ON_RUN_STEP]) {
         const safeInner = redactStepEvent(data.data);
         if (safeInner !== data.data) {
           safeEnvelope = { ...data, data: safeInner };
         }
-      } else if (data?.phase === 'step_completed') {
+      } else if (data?.phase === eventActivityPhases[GraphEvents.ON_RUN_STEP_COMPLETED]) {
         const safeInner = redactCompletedEvent(data.data);
         if (safeInner !== data.data) {
           safeEnvelope = { ...data, data: safeInner };
