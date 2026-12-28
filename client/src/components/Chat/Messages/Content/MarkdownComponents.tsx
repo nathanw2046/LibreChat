@@ -9,6 +9,7 @@ import {
   toAbsoluteFilePath,
 } from '~/utils';
 import Mermaid, { MermaidErrorBoundary } from '~/components/Messages/Content/Mermaid';
+import { EmployeePortal, employeeCitationHref } from './employeeCitations';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import { useCodeBlockContext, useMediaContext } from '~/Providers';
 import CodeBlock from '~/components/Messages/Content/CodeBlock';
@@ -125,6 +126,7 @@ type TAnchorProps = {
 };
 
 export const a: React.ElementType = memo(function MarkdownAnchor({ href, children }: TAnchorProps) {
+  const portal = React.useContext(EmployeePortal);
   const { useUser, useToast } = useMessagePartsHost();
   const user = useUser();
   const showToast = useToast();
@@ -151,8 +153,10 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   const props: { target?: string; onClick?: React.MouseEventHandler } = { target: '_blank' };
 
   if (!file_id || !filename) {
+    const target = employeeCitationHref(href, portal);
+    if (target === undefined) return <span>{children}</span>;
     return (
-      <a href={href} {...props}>
+      <a href={target} {...props} rel={portal === undefined ? undefined : 'noopener noreferrer'}>
         {children}
       </a>
     );
