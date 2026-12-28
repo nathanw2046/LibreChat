@@ -1,0 +1,179 @@
+import { Folder, FolderPlus, LockKeyhole, RefreshCw } from 'lucide-react';
+import {
+  Alert,
+  Button,
+  Dropdown,
+  EmptyState,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@librechat/client';
+import type { Labels, Ready, WorkspaceView } from './types';
+import { Files, HistoryPanel } from './Browser';
+import useLocalize from '~/hooks/useLocalize';
+import ReviewPanel from './Review';
+
+type Props = {
+  view: WorkspaceView;
+  /** Identity of the expected authorized projection, independent of the last response. */
+  expected: string;
+  labels: Labels;
+};
+
+function Create({ onCreate, labels }: Pick<Ready, 'onCreate'> & { labels: Labels }) {
+  if (!onCreate) {
+    return null;
+  }
+  return (
+    <Button type="button" variant="outline" size="compact" onClick={onCreate}>
+      <FolderPlus className="size-4" aria-hidden />
+      {labels.create}
+    </Button>
+  );
+}
+
+function ProjectPanel({ view, labels }: { view: Ready; labels: Labels }) {
+  const localize = useLocalize();
+  const { project, panel, archived, quota } = view;
+  const editable = !archived && project.mode !== 'ownerOnly';
+  return (
+    <section
+      aria-label={labels.workspace}
+      className="bg-surface-primary text-text-primary min-w-0 space-y-3 p-3 text-sm [overflow-wrap:anywhere]"
+    >
+      <header className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Dropdown
+            ariaLabel={labels.switchProject}
+            className="min-w-0 flex-1"
+            triggerClassName="w-full"
+            variant="field"
+            portal={false}
+            sameWidth
+            value={project.id}
+            onChange={view.onSwitch}
+            options={[project, ...view.alternatives].map((item) => ({
+              value: item.id,
+              label: [item.name, labels[item.mode], item.mode === 'dedicated' ? item.employee : '']
+                .filter(Boolean)
+                .join(' · '),
+            }))}
+          />
+          <Create onCreate={view.onCreate} labels={labels} />
+        </div>
+        <h2 className="text-lg font-semibold">
+          <bdi>{project.name}</bdi>
+        </h2>
+        <div className="text-text-secondary flex flex-wrap gap-x-3 gap-y-1 text-xs">
+          <span>
+            {labels[project.mode]} {project.mode === 'dedicated' && <bdi>{project.employee}</bdi>}
+          </span>
+          <span>
+            {labels.version} <bdi>{view.head}</bdi>
+          </span>
+          <span>{quota.usage}</span>
+        </div>
+        {archived && (
+          <Alert role="status" variant="neutral">
+            {labels.archived}
+          </Alert>
+        )}
+        {quota.exceeded && <Alert variant="warning">{labels.quota}</Alert>}
+        {editable && (
+          <div className="flex flex-wrap gap-2">
+            {view.onChat && (
+              <Button type="button" size="compact" onClick={view.onChat}>
+                {localize('com_ui_new_chat')}
+              </Button>
+            )}
+            {view.onUpload && (
+              <Button type="button" variant="outline" size="compact" onClick={view.onUpload}>
+                {localize('com_ui_upload')}
+              </Button>
+            )}
+          </div>
+        )}
+      </header>
+      <Tabs
+        value={panel.tab}
+        onValueChange={(tab) => {
+          if (tab === 'files' || tab === 'history' || tab === 'review') {
+            view.onTab(tab);
+          }
+        }}
+      >
+        <TabsList aria-label={labels.workspace} className="flex w-full flex-wrap">
+          {(['files', 'review', 'history'] as const).map((tab) => (
+            <TabsTrigger key={tab} value={tab} className="min-w-0 flex-1 whitespace-normal">
+              <span
+                className={
+                  tab === panel.tab ? 'font-semibold underline underline-offset-4' : undefined
+                }
+              >
+                {labels[tab]}
+              </span>
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value="files" className="min-w-0">
+          {panel.tab === 'files' && <Files directory={panel} labels={labels} />}
+        </TabsContent>
+        <TabsContent value="history" className="min-w-0">
+          {panel.tab === 'history' && (
+            <HistoryPanel history={panel} labels={labels} editable={editable} />
+          )}
+        </TabsContent>
+        <TabsContent value="review" className="min-w-0">
+          {panel.tab === 'review' && (
+            <ReviewPanel review={panel} labels={labels} head={view.head} editable={editable} />
+          )}
+        </TabsContent>
+      </Tabs>
+    </section>
+  );
+}
+
+/** Controlled view. A replacement never waits for an effect to remove stale content. */
+export default function Workspace({ view, expected, labels }: Props) {
+  const localize = useLocalize();
+  switch (view.state) {
+    case 'disabled':
+      return null;
+    case 'loading':
+      return <p role="status">{localize('com_ui_loading')}</p>;
+    case 'empty':
+      return (
+        <EmptyState
+          icon={Folder}
+          title={labels.empty}
+          action={<Create onCreate={view.onCreate} labels={labels} />}
+        />
+      );
+    case 'error':
+      return (
+        <Alert variant="error">
+          <p>{labels.error}</p>
+          <Button
+            type="button"
+            size="compact"
+            variant="outline"
+            className="mt-2"
+            onClick={view.onRetry}
+          >
+            <RefreshCw className="size-4" aria-hidden />
+            {localize('com_ui_retry')}
+          </Button>
+        </Alert>
+      );
+    case 'ready':
+      if (expected && view.revision === expected) {
+        return <ProjectPanel key={expected} view={view} labels={labels} />;
+      }
+  }
+  return (
+    <Alert variant="warning" icon={<LockKeyhole className="size-4" />}>
+      {labels.revoked}
+    </Alert>
+  );
+}
