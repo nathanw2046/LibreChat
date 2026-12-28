@@ -70,6 +70,33 @@ function fixture(draft = main + ' [E01]', text = block, resume = false) {
 afterEach(() => jest.restoreAllMocks());
 
 describe('current authorized MCP invocation', () => {
+  it('only skips internal stream pacing for a protected knowledge turn', () => {
+    const access = createEnterpriseAccess();
+    const shared = Object.freeze({ model: 'test', streaming: true });
+    const primary = { model_parameters: shared };
+    const worker = { tools: [knowledgeTool], model_parameters: shared };
+    const configured = { model_parameters: { ...shared, _lc_stream_delay: 18 } };
+    const explicit = configured.model_parameters;
+    expect(access.prepareKnowledge([primary], [], portal)).toBeUndefined();
+    expect(primary.model_parameters).toBe(shared);
+    const turn = access.prepareKnowledge([primary, worker, configured], [], portal);
+    expect(turn).toBeInstanceOf(KnowledgeTurn);
+    expect(primary.model_parameters).toEqual({ ...shared, _lc_stream_delay: 0 });
+    expect(worker.model_parameters).toEqual(primary.model_parameters);
+    expect(worker.model_parameters).not.toBe(primary.model_parameters);
+    expect(shared).not.toHaveProperty('_lc_stream_delay');
+    expect(configured.model_parameters).toBe(explicit);
+  });
+
+  it('distinguishes a guarded resume from an ordinary resumed chat', () => {
+    const access = createEnterpriseAccess();
+    const agent = { model_parameters: { model: 'test' } };
+    expect(access.prepareKnowledge([agent], [], portal, true, false)).toBeUndefined();
+    expect(agent.model_parameters).not.toHaveProperty('_lc_stream_delay');
+    expect(access.prepareKnowledge([agent], [], portal, true, true)).toBeInstanceOf(KnowledgeTurn);
+    expect(agent.model_parameters).toEqual({ model: 'test', _lc_stream_delay: 0 });
+  });
+
   const internal = 'http://internal.example:8123/api/v1/integrations/librechat/knowledge/mcp';
   const settings = { url: 'https://mt.example/access', mcpServers: { mt_knowledge: 'reader' } };
   test('binds only the configured knowledge endpoint and replaces it on reload', () => {

@@ -374,6 +374,12 @@ export function createEnterpriseAccess(
   ) => {
     if (!guardedResume && !agents.some(hasKnowledgeTool)) return;
     for (const agent of agents) {
+      // Knowledge drafts stay private until verification. Pacing their internal
+      // chunks queues tool calls behind reasoning that the UI never displays.
+      const parameters = agent?.model_parameters;
+      if (parameters && parameters._lc_stream_delay == null) {
+        agent.model_parameters = { ...parameters, _lc_stream_delay: 0 };
+      }
       if (agent?.toolDefinitions?.some((t) => t.name === knowledgeTool)) {
         agent.toolDefinitions = agent.toolDefinitions.map((t) =>
           t.name === knowledgeTool ? { ...t, description: knowledgeGuide } : t,
