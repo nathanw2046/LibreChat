@@ -44,6 +44,7 @@ export interface KnowledgeIdentity {
   url?: string;
 }
 export interface KnowledgeAgent {
+  model_parameters?: Record<string, unknown> | null;
   toolDefinitions?: { name: string; description?: string }[];
   tools?: (string | { name?: string })[];
   toolRegistry?: { has(name: string): boolean };
