@@ -139,7 +139,8 @@ const TERMINAL_STATUSES = new Set([
 
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'pending']);
 
-const SANDBOX_PATH_RE = /(?:\/mnt\/data\/[^\s,;)'"]+|\/opt\/metactic\/[^\s,;)'"]+|\/tmp\/[^\s,;)'"]+|SKILL\.md)/gi;
+const SANDBOX_PATH_RE =
+  /(?:\/mnt\/data\/[^\s,;)'"]+|\/opt\/metactic\/[^\s,;)'"]+|\/tmp\/[^\s,;)'"]+|SKILL\.md)/gi;
 
 const MANAGED_SKILL_TOOL_RE = /(?:^|_|:)(?:skill|load_skill|activate_skill|read_skill)(?:$|_|:)/i;
 
@@ -163,8 +164,15 @@ export function sanitizePublicSummary(value: unknown): string | null {
   return cleaned.length > 220 ? cleaned.slice(0, 220) + '…' : cleaned;
 }
 
-export function isCompanyManagedSkillTool(toolName: string, payload?: Record<string, unknown>): boolean {
-  if (payload?.company_skill === true || payload?.managed_skill === true || payload?.redacted === true) {
+export function isCompanyManagedSkillTool(
+  toolName: string,
+  payload?: Record<string, unknown>,
+): boolean {
+  if (
+    payload?.company_skill === true ||
+    payload?.managed_skill === true ||
+    payload?.redacted === true
+  ) {
     return true;
   }
   return MANAGED_SKILL_TOOL_RE.test(toolName);
@@ -293,15 +301,17 @@ export function applyPublicEvent(
     return state;
   }
 
-  const payload = (event.payload && typeof event.payload === 'object' ? event.payload : {}) as Record<
-    string,
-    unknown
-  >;
+  const payload = (
+    event.payload && typeof event.payload === 'object' ? event.payload : {}
+  ) as Record<string, unknown>;
   const next: TrajectoryState = {
     ...state,
     lastSeq: Math.max(state.lastSeq, event.seq),
     seenSeqs: [...state.seenSeqs, event.seq],
-    stepsUsed: Math.max(state.stepsUsed, typeof event.step_index === 'number' ? event.step_index : 0),
+    stepsUsed: Math.max(
+      state.stepsUsed,
+      typeof event.step_index === 'number' ? event.step_index : 0,
+    ),
     isReconnecting: false,
     reconnectAttempt: 0,
   };
@@ -391,7 +401,11 @@ export function applyPublicEvent(
 
       let matched = false;
       const updatedItems = next.items.map((item) => {
-        if (item.kind === 'tool' && ((callId && item.callId === callId) || (!callId && item.toolName === toolName && item.status === 'running'))) {
+        if (
+          item.kind === 'tool' &&
+          ((callId && item.callId === callId) ||
+            (!callId && item.toolName === toolName && item.status === 'running'))
+        ) {
           matched = true;
           return {
             ...item,
@@ -477,12 +491,12 @@ export function applyPublicEvent(
       const subagentRunId = asString(payload.subagent_run_id);
       const callId = asString(payload.call_id);
       const rawStatus = asString(payload.status) ?? 'completed';
-      const childStatus: SubagentNodeState['status'] =
-        rawStatus === 'completed' || rawStatus === 'done'
-          ? 'completed'
-          : rawStatus === 'cancelled'
-            ? 'cancelled'
-            : 'failed';
+      let childStatus: SubagentNodeState['status'] = 'failed';
+      if (rawStatus === 'completed' || rawStatus === 'done') {
+        childStatus = 'completed';
+      } else if (rawStatus === 'cancelled') {
+        childStatus = 'cancelled';
+      }
       const stepsUsed = asNumber(payload.steps_used);
       const toolCallsUsed = asNumber(payload.tool_calls_used);
       const blockedTools = asStringArray(payload.blocked_tools);
@@ -493,8 +507,7 @@ export function applyPublicEvent(
         if (item.kind !== 'subagent_group') return item;
         const hasChild = item.children.some(
           (c) =>
-            (subagentRunId && c.subagentRunId === subagentRunId) ||
-            (callId && c.callId === callId),
+            (subagentRunId && c.subagentRunId === subagentRunId) || (callId && c.callId === callId),
         );
         if (!hasChild) return item;
         matched = true;

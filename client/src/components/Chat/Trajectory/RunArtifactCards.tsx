@@ -1,10 +1,23 @@
 import { useEffect, useState } from 'react';
-import { Download, Eye, FileSpreadsheet, FileText, Image as ImageIcon, Loader2, X } from 'lucide-react';
 import { Button } from '@librechat/client';
 import { harnessRunService, request } from 'librechat-data-provider';
+import {
+  Download,
+  Eye,
+  FileSpreadsheet,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  X,
+} from 'lucide-react';
 import type { HarnessArtifactRef } from 'librechat-data-provider';
 
 const SAFE_PREVIEW_IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
+
+const COPY = {
+  sectionLabel: '任务产出文件',
+  closePreview: '关闭预览',
+} as const;
 
 function artifactId(item: HarnessArtifactRef): string | null {
   const id = item.file_id || item.id;
@@ -54,7 +67,9 @@ export default function RunArtifactCards({
     setBusyId(fileId);
     setDownloadError(null);
     try {
-      const res = await request.authenticatedFetch(harnessRunService.artifactUrl(runId, fileId, false));
+      const res = await request.authenticatedFetch(
+        harnessRunService.artifactUrl(runId, fileId, false),
+      );
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
@@ -80,7 +95,9 @@ export default function RunArtifactCards({
     setBusyId(fileId);
     setDownloadError(null);
     try {
-      const res = await request.authenticatedFetch(harnessRunService.artifactUrl(runId, fileId, true));
+      const res = await request.authenticatedFetch(
+        harnessRunService.artifactUrl(runId, fileId, true),
+      );
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
@@ -99,7 +116,7 @@ export default function RunArtifactCards({
 
   return (
     <section
-      aria-label="任务产出文件"
+      aria-label={COPY.sectionLabel}
       data-testid="harness-artifact-cards"
       className="mt-2 space-y-2"
     >
@@ -112,14 +129,14 @@ export default function RunArtifactCards({
           return (
             <div
               key={fileId}
-              className="border-border-light bg-surface-primary flex min-w-0 max-w-full items-center gap-2 rounded-xl border px-3 py-2 text-xs sm:max-w-xs"
+              className="border-border-light bg-surface-primary flex max-w-full min-w-0 items-center gap-2 rounded-xl border px-3 py-2 text-xs sm:max-w-xs"
             >
               <ArtifactIcon name={item.name} />
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium" title={item.name}>
                   {item.name}
                 </div>
-                {sizeText && <div className="text-text-secondary text-[11px]">{sizeText}</div>}
+                {sizeText && <div className="text-text-secondary text-2xs">{sizeText}</div>}
               </div>
               {isImage && (
                 <Button
@@ -130,7 +147,11 @@ export default function RunArtifactCards({
                   disabled={isBusy}
                   onClick={() => void handlePreview(item)}
                 >
-                  {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />}
+                  {isBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
                 </Button>
               )}
               <Button
@@ -163,14 +184,14 @@ export default function RunArtifactCards({
           role="dialog"
           aria-modal="true"
           aria-label={`预览 ${preview.name}`}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          className="bg-surface-canvas/90 fixed inset-0 z-50 flex items-center justify-center p-4"
           onClick={() => {
             URL.revokeObjectURL(preview.url);
             setPreview(null);
           }}
         >
           <div
-            className="bg-surface-primary border-border-light relative max-h-[88vh] max-w-[92vw] overflow-hidden rounded-xl border p-3 shadow-xl"
+            className="bg-surface-primary border-border-light relative max-h-screen max-w-4xl overflow-hidden rounded-xl border p-3 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-2 flex items-center justify-between gap-4">
@@ -179,7 +200,7 @@ export default function RunArtifactCards({
                 type="button"
                 size="icon"
                 variant="nav"
-                aria-label="关闭预览"
+                aria-label={COPY.closePreview}
                 onClick={() => {
                   URL.revokeObjectURL(preview.url);
                   setPreview(null);

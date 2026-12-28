@@ -2,10 +2,41 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, Circle, Loader2, XCircle } from 'lucide-react';
 import type { HarnessTodoItem } from 'librechat-data-provider';
 
+const COPY = {
+  ariaLabel: '任务执行步骤',
+} as const;
+
 type RunTodoCardProps = {
   todos: HarnessTodoItem[];
   isTerminal?: boolean;
 };
+
+function renderTodoIcon(status: string) {
+  if (status === 'completed') {
+    return (
+      <CheckCircle2 className="text-text-primary mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+    );
+  }
+  if (status === 'in_progress') {
+    return (
+      <Loader2 className="text-link mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+    );
+  }
+  if (status === 'cancelled') {
+    return (
+      <XCircle className="text-text-secondary mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+    );
+  }
+  return (
+    <Circle className="text-text-secondary/70 mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+  );
+}
+
+function todoTitleClass(status: string): string {
+  if (status === 'completed') return 'text-text-secondary line-through';
+  if (status === 'in_progress') return 'text-text-primary font-medium';
+  return 'text-text-secondary';
+}
 
 export default function RunTodoCard({ todos, isTerminal = false }: RunTodoCardProps) {
   const [expanded, setExpanded] = useState(!isTerminal);
@@ -24,10 +55,12 @@ export default function RunTodoCard({ todos, isTerminal = false }: RunTodoCardPr
   if (total === 0) return null;
 
   const pct = Math.round((completed / total) * 100);
+  const progressTitle = `任务进度 ${completed}/${total}`;
+  const activeHint = inProgress ? `· 正在执行：${inProgress.title}` : '';
 
   return (
     <section
-      aria-label="任务执行步骤"
+      aria-label={COPY.ariaLabel}
       data-testid="harness-todo-card"
       className="border-border-light bg-surface-primary text-text-primary rounded-xl border text-xs"
     >
@@ -42,13 +75,9 @@ export default function RunTodoCard({ todos, isTerminal = false }: RunTodoCardPr
         ) : (
           <ChevronRight className="text-text-secondary h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         )}
-        <span className="font-medium">
-          任务进度 {completed}/{total}
-        </span>
-        {!expanded && inProgress && (
-          <span className="text-text-secondary min-w-0 flex-1 truncate">
-            · 正在执行：{inProgress.title}
-          </span>
+        <span className="font-medium">{progressTitle}</span>
+        {!expanded && activeHint && (
+          <span className="text-text-secondary min-w-0 flex-1 truncate">{activeHint}</span>
         )}
         {(expanded || !inProgress) && <span className="flex-1" />}
         <span className="bg-surface-secondary h-1.5 w-16 shrink-0 overflow-hidden rounded-full">
@@ -61,47 +90,12 @@ export default function RunTodoCard({ todos, isTerminal = false }: RunTodoCardPr
 
       {expanded && (
         <ol className="border-border-light divide-border-light/60 divide-y border-t px-3 py-1">
-          {todos.map((item) => {
-            const isRunning = item.status === 'in_progress';
-            const isDone = item.status === 'completed';
-            const isCancelled = item.status === 'cancelled';
-            return (
-              <li key={item.id} className="flex items-start gap-2 py-1.5">
-                {isDone ? (
-                  <CheckCircle2
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
-                    aria-hidden="true"
-                  />
-                ) : isRunning ? (
-                  <Loader2
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400"
-                    aria-hidden="true"
-                  />
-                ) : isCancelled ? (
-                  <XCircle
-                    className="text-text-secondary mt-0.5 h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Circle
-                    className="text-text-secondary/70 mt-0.5 h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                )}
-                <span
-                  className={
-                    isDone
-                      ? 'text-text-secondary line-through'
-                      : isRunning
-                        ? 'text-text-primary font-medium'
-                        : 'text-text-secondary'
-                  }
-                >
-                  {item.title}
-                </span>
-              </li>
-            );
-          })}
+          {todos.map((item) => (
+            <li key={item.id} className="flex items-start gap-2 py-1.5">
+              {renderTodoIcon(item.status)}
+              <span className={todoTitleClass(item.status)}>{item.title}</span>
+            </li>
+          ))}
         </ol>
       )}
     </section>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { harnessRunService, request } from 'librechat-data-provider';
 import type { HarnessPublicEvent } from 'librechat-data-provider';
+import type { TrajectoryState } from './trajectoryReducer';
 import {
   addQueuedSteer,
   applyPublicEvent,
@@ -9,7 +10,6 @@ import {
   isTerminalRunStatus,
   setReconnectState,
 } from './trajectoryReducer';
-import type { TrajectoryState } from './trajectoryReducer';
 
 type UseHarnessRunStreamOptions = {
   runId: string | null | undefined;
@@ -27,10 +27,7 @@ type ParsedSseFrame = {
   data: string;
 };
 
-function parseSseBuffer(
-  buffer: string,
-  onFrame: (frame: ParsedSseFrame) => void,
-): string {
+function parseSseBuffer(buffer: string, onFrame: (frame: ParsedSseFrame) => void): string {
   const normalized = buffer.replace(/\r\n/g, '\n');
   let remainder = normalized;
   let splitIdx = remainder.indexOf('\n\n');

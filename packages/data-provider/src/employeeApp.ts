@@ -213,8 +213,5 @@ export const harnessRunService = {
   eventsUrl: (runId: string, afterSeq = 0): string =>
     harnessRun(runId) + '/events?after_seq=' + Math.max(0, Math.floor(afterSeq)),
   artifactUrl: (runId: string, fileId: string, inline = false): string =>
-    harnessRun(runId) +
-    '/artifacts/' +
-    encodeURIComponent(fileId) +
-    (inline ? '?inline=true' : ''),
+    harnessRun(runId) + '/artifacts/' + encodeURIComponent(fileId) + (inline ? '?inline=true' : ''),
 };

@@ -30,6 +30,12 @@ import type {
   TEmployeePendingApproval,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import {
+  HarnessTrajectoryBlock,
+  RunArtifactCards,
+  SteerComposerBar,
+  useHarnessRunStream,
+} from './Trajectory';
 import useEmployeeApp, { employeeDirectoryPath, lastEmployeeKey } from '~/hooks/useEmployeeApp';
 import useComposerBindings from '~/hooks/Input/useComposerBindings';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
@@ -39,12 +45,6 @@ import EmployeeMemoryDialog from './EmployeeMemoryDialog';
 import OpenSidebar from './Menus/OpenSidebar';
 import ChatHeaderBar from './ChatHeaderBar';
 import { WatchCard } from './WorkInbox';
-import {
-  HarnessTrajectoryBlock,
-  RunArtifactCards,
-  SteerComposerBar,
-  useHarnessRunStream,
-} from './Trajectory';
 import { useLocalize } from '~/hooks';
 import WorkPlans from './WorkPlans';
 import store from '~/store';
@@ -762,6 +762,12 @@ function EmployeeMessages({
       requestAnimationFrame(() => field.current?.focus());
     }
   }
+  let composerPlaceholder = t('com_ui_message_input');
+  if (activeRunId) {
+    composerPlaceholder = '输入补充要求，AI 将在下一步安全采纳…';
+  } else if (history.isSuccess) {
+    composerPlaceholder = t('com_endpoint_message_new', { 0: history.data.employee.name });
+  }
   const title = history.isSuccess ? label(history.data.employee) : t('com_mt_employee_app');
   const empty = history.isSuccess && !source && !last && !busy && !confirming;
   const loadedColumn = empty ? 'landing' : 'messages';
@@ -915,6 +921,20 @@ function EmployeeMessages({
                           </>
                         );
                       } else if (turn.status === 'waiting_approval' || pendingApproval) {
+                        let waitingBody: ReactNode = null;
+                        if (turn.answer) {
+                          waitingBody = (
+                            <div className="markdown prose max-w-full min-w-0 break-words">
+                              <MarkdownLite content={turn.answer} codeExecution={false} />
+                            </div>
+                          );
+                        } else if (readOnly || isDismissed) {
+                          waitingBody = (
+                            <p role="status" className="text-text-secondary text-sm">
+                              {isDismissed ? APPROVAL_COPY.dismissedNotice : APPROVAL_COPY.title}
+                            </p>
+                          );
+                        }
                         statusNode = (
                           <>
                             {turn.run_id && (
@@ -924,15 +944,7 @@ function EmployeeMessages({
                                 initialArtifacts={turn.output_artifacts}
                               />
                             )}
-                            {turn.answer ? (
-                              <div className="markdown prose max-w-full min-w-0 break-words">
-                                <MarkdownLite content={turn.answer} codeExecution={false} />
-                              </div>
-                            ) : readOnly || isDismissed ? (
-                              <p role="status" className="text-text-secondary text-sm">
-                                {isDismissed ? APPROVAL_COPY.dismissedNotice : APPROVAL_COPY.title}
-                              </p>
-                            ) : null}
+                            {waitingBody}
                           </>
                         );
                       } else if (isLiveTurn && turn.run_id) {
@@ -1089,11 +1101,7 @@ function EmployeeMessages({
               value: draft,
               disabled: readOnly || busy || !history.isSuccess,
               maxLength: 8000,
-              placeholder: activeRunId
-                ? '输入补充要求，AI 将在下一步安全采纳…'
-                : history.isSuccess
-                  ? t('com_endpoint_message_new', { 0: history.data.employee.name })
-                  : t('com_ui_message_input'),
+              placeholder: composerPlaceholder,
               onChange: (e) => {
                 setDraft(e.target.value);
                 token.current = null;

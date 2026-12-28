@@ -1,12 +1,18 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronRight, Loader2, Sparkles, WifiOff } from 'lucide-react';
 import type { HarnessArtifactRef } from 'librechat-data-provider';
-import { isTerminalRunStatus } from './trajectoryReducer';
 import type { TrajectoryState } from './trajectoryReducer';
 import { useHarnessRunStream } from './useHarnessRunStream';
-import RunTodoCard from './RunTodoCard';
+import { isTerminalRunStatus } from './trajectoryReducer';
 import TrajectoryTimeline from './TrajectoryTimeline';
 import RunArtifactCards from './RunArtifactCards';
+import RunTodoCard from './RunTodoCard';
+
+const COPY = {
+  syncing: '正在同步执行轨迹…',
+  emptyDone: '本轮对话未产生额外工具调用轨迹。',
+  emptyLive: '已启动任务，正在规划下一步…',
+} as const;
 
 type HarnessTrajectoryBlockProps = {
   runId: string;
@@ -23,7 +29,9 @@ type HarnessTrajectoryBlockProps = {
 };
 
 function statusLabel(state: TrajectoryState, isLive: boolean): string {
-  if (state.isReconnecting) return `连接已中断，正在恢复实时进度（第 ${state.reconnectAttempt} 次）…`;
+  if (state.isReconnecting) {
+    return `连接已中断，正在恢复实时进度（第 ${state.reconnectAttempt} 次）…`;
+  }
   if (state.cancelRequested && !isTerminalRunStatus(state.status)) return '正在停止任务…';
   if (state.status === 'waiting_approval') return '等待写操作本人确认';
   if (state.status === 'cancelled') return '任务已停止';
@@ -36,6 +44,16 @@ function statusLabel(state: TrajectoryState, isLive: boolean): string {
   }
   const activeStep = state.stepsUsed > 0 ? ` · 第 ${state.stepsUsed} 步` : '';
   return `正在执行任务${activeStep}`;
+}
+
+function renderStatusIcon(isReconnecting: boolean, isTerminal: boolean) {
+  if (isReconnecting) {
+    return <WifiOff className="text-text-secondary h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+  }
+  if (!isTerminal) {
+    return <Loader2 className="text-link h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />;
+  }
+  return <Sparkles className="text-text-secondary h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
 }
 
 export default function HarnessTrajectoryBlock({
@@ -57,15 +75,15 @@ export default function HarnessTrajectoryBlock({
 
   const state = externalState ?? internalStream.state;
   const loading = externalState ? Boolean(externalLoading) : internalStream.loading;
-  const error = externalState ? externalError ?? null : internalStream.error;
+  const error = externalState ? (externalError ?? null) : internalStream.error;
 
   const isTerminal = isTerminalRunStatus(state.status) || !isLive;
-  const artifacts =
-    state.artifacts.length > 0
-      ? state.artifacts
-      : Array.isArray(initialArtifacts)
-        ? initialArtifacts
-        : [];
+  let artifacts: HarnessArtifactRef[] = [];
+  if (state.artifacts.length > 0) {
+    artifacts = state.artifacts;
+  } else if (Array.isArray(initialArtifacts)) {
+    artifacts = initialArtifacts;
+  }
 
   return (
     <div data-testid="harness-trajectory-block" className="my-2 w-full max-w-3xl space-y-2">
@@ -83,22 +101,8 @@ export default function HarnessTrajectoryBlock({
           ) : (
             <ChevronRight className="text-text-secondary h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           )}
-          {state.isReconnecting ? (
-            <WifiOff
-              className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-              aria-hidden="true"
-            />
-          ) : !isTerminal ? (
-            <Loader2
-              className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600 dark:text-blue-400"
-              aria-hidden="true"
-            />
-          ) : (
-            <Sparkles className="text-text-secondary h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          )}
-          <span className="min-w-0 flex-1 truncate font-medium">
-            {statusLabel(state, isLive)}
-          </span>
+          {renderStatusIcon(state.isReconnecting, isTerminal)}
+          <span className="min-w-0 flex-1 truncate font-medium">{statusLabel(state, isLive)}</span>
         </button>
 
         {expanded && (
@@ -106,7 +110,7 @@ export default function HarnessTrajectoryBlock({
             {loading && state.items.length === 0 && (
               <p className="text-text-secondary flex items-center gap-1.5 text-xs">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                正在同步执行轨迹…
+                <span>{COPY.syncing}</span>
               </p>
             )}
             {error && (
@@ -117,7 +121,7 @@ export default function HarnessTrajectoryBlock({
             <TrajectoryTimeline items={state.items} />
             {!loading && !error && state.items.length === 0 && (
               <p className="text-text-secondary text-xs">
-                {isTerminal ? '本轮对话未产生额外工具调用轨迹。' : '已启动任务，正在规划下一步…'}
+                {isTerminal ? COPY.emptyDone : COPY.emptyLive}
               </p>
             )}
           </div>

@@ -523,10 +523,7 @@ describe('harness run proxy (LC-035)', () => {
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new globalThis.Response(JSON.stringify({ id: runId, status: 'running' })));
     const res = response();
-    await harnessRunHandler('get')(
-      { params: { runId }, method: 'GET' } as unknown as Request,
-      res,
-    );
+    await harnessRunHandler('get')({ params: { runId }, method: 'GET' } as unknown as Request, res);
     expect(String(call.mock.calls[0][0])).toBe(`https://mt.example/api/v1/harness/runs/${runId}`);
     expect(call.mock.calls[0][1]?.headers).toMatchObject({
       Authorization: 'Bearer harness-user-token',
@@ -581,7 +578,9 @@ describe('harness run proxy (LC-035)', () => {
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
       start(controller) {
-        controller.enqueue(encoder.encode('id: 2\ndata: {"seq":2,"event_type":"todo_updated"}\n\n'));
+        controller.enqueue(
+          encoder.encode('id: 2\ndata: {"seq":2,"event_type":"todo_updated"}\n\n'),
+        );
         controller.close();
       },
     });

@@ -373,7 +373,13 @@ export function harnessRunHandler(
         url.searchParams.set('inline', 'true');
       }
 
-      const timeout = AbortSignal.timeout(action === 'events' ? 300000 : action === 'artifact' ? 60000 : 15000);
+      let timeoutMs = 15000;
+      if (action === 'events') {
+        timeoutMs = 300000;
+      } else if (action === 'artifact') {
+        timeoutMs = 60000;
+      }
+      const timeout = AbortSignal.timeout(timeoutMs);
       const signal = disconnect ? AbortSignal.any([timeout, disconnect.signal]) : timeout;
 
       const upstream = await fetch(url, {
