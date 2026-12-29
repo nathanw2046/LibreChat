@@ -70,6 +70,7 @@ async function fixture(page: Page, secret: string, base = '') {
       contentType: 'text/html',
       body: `<!doctype html><html><head><base href="${base}/"></head><body>
       <textarea aria-label="Prompt"></textarea>
+      <div data-private-projects=""><button id="download" aria-label="Download ${secret}">File</button></div>
       <a id="sensitive-link" href="https://alice:${secret}@example.test/resource?token=${secret}#${secret}">Link</a>
       <a id="relative-link" href="/document?token=${secret}">Relative link</a>
     </body></html>`,
@@ -141,6 +142,13 @@ for (const mode of ['proxy', 'direct'] as const) {
           responseBody: JSON.stringify({
             overrides: { endpoints: { custom: [{ apiKey: secret }] } },
           }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/projects/view',
+          method: 'POST',
+          requestBody: JSON.stringify({ project: secret }),
+          responseBody: JSON.stringify({ name: secret, files: [{ name: secret }] }),
           credential: true,
         },
         {
@@ -376,6 +384,7 @@ for (const mode of ['proxy', 'direct'] as const) {
       document
         .getElementById('relative-link')
         ?.setAttribute('href', `/changed?tempToken=${value}#${value}`);
+      document.getElementById('download')?.setAttribute('aria-label', value);
       window.RumPrivacyHarness.default.addAction('allowed-page-privacy-marker');
     }, secret);
     await expect.poll(() => replays.length, { timeout: 20_000 }).toBeGreaterThan(0);

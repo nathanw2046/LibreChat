@@ -190,6 +190,22 @@ router.use(
 router.use(checkBan);
 router.use(uaParser);
 if (webChat) {
+  const { createFileLimiters } = require('~/server/middleware/limiters/uploadLimiters');
+  const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters();
+  router.post(
+    '/projects/add',
+    requireTermsAcceptance,
+    strictConfigMiddleware,
+    fileUploadIpLimiter,
+    fileUploadUserLimiter,
+    webChat.projects,
+  );
+  router.post(
+    ['/projects/list', '/projects/create', '/projects/view', '/projects/download'],
+    requireTermsAcceptance,
+    strictConfigMiddleware,
+    webChat.projects,
+  );
   router.get('/chat/active', webChat.active);
   router.get('/chat/status/:conversationId', webChat.status);
   router.get('/chat/stream/:streamId', webChat.stream);

@@ -6,7 +6,9 @@ import Header from '../Header';
 const mockEndpoint = { current: 'agents' };
 const mockSmallScreen = { current: false };
 const mockRoute: { current: string | undefined } = { current: 'convo-1' };
-const mockStartupConfig: { current: { interface: Record<string, unknown> } | undefined } = {
+const mockStartupConfig: {
+  current: { interface: Record<string, unknown>; mtWebChatHarness?: boolean } | undefined;
+} = {
   current: { interface: {} },
 };
 const codeConversation = {
@@ -58,6 +60,7 @@ jest.mock('../Menus', () => ({
   NewChat: () => null,
   HeaderMenu: jest.fn(() => null),
 }));
+jest.mock('../Projects', () => () => <div data-testid="personal-projects" />);
 jest.mock('../TemporaryChat', () => ({
   TemporaryChat: () => null,
   TemporaryChatIndicator: () => null,
@@ -96,6 +99,31 @@ describe('Header stacking', () => {
     mockEndpoint.current = 'agents';
     mockSmallScreen.current = false;
     mockConversation.current = codeConversation;
+  });
+
+  test('only offers project access on the current user’s new ordinary enterprise chat', () => {
+    mockRoute.current = 'new';
+    mockConversation.current = { conversationId: 'new' };
+    const { rerender } = render(<Header />);
+    const entry = () => screen.queryByTestId('personal-projects');
+    expect(entry()).toBeNull();
+    mockStartupConfig.current = { interface: {}, mtWebChatHarness: true };
+    rerender(<Header key="enterprise" />);
+    expect(entry()).toBeInTheDocument();
+    rerender(<Header readOnly />);
+    expect(entry()).toBeNull();
+    rerender(<Header parentConversationId="parent" />);
+    expect(entry()).toBeNull();
+    mockConversation.current = { agent_id: 'an-agent' };
+    rerender(<Header />);
+    expect(entry()).toBeNull();
+    mockConversation.current = { assistant_id: 'assistant' };
+    rerender(<Header key="assistant" />);
+    expect(entry()).toBeNull();
+    mockConversation.current = null;
+    mockRoute.current = 'other-conversation';
+    rerender(<Header />);
+    expect(entry()).toBeNull();
   });
 
   test('does not mount the mobile action tree on desktop startup', () => {

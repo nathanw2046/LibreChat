@@ -50,6 +50,7 @@ it('installs URL-safe exporters and a pre-queue replay privacy plugin', () => {
     expect.objectContaining({
       maskAllInputs: true,
       maskTextSelector: '*',
+      blockSelector: '[data-private-projects]',
       recordCanvas: false,
       plugins: [expect.objectContaining({ eventProcessor: expect.any(Function) })],
     }),
