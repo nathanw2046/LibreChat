@@ -76,6 +76,7 @@ const browser = {
         url: `${config.url}/v1/logs`,
         maskAllInputs: true,
         maskTextSelector: '*',
+        blockSelector: '[data-private-projects]',
         recordCanvas: false,
         plugins: [createReplayPrivacyPlugin(getPathname)],
       };

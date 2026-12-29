@@ -70,6 +70,29 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
   let denied: boolean;
   let historyOverride: object | undefined;
   let pending: boolean;
+  let projectLimit = 128;
+  let projectProof: string | undefined;
+  let deliveryState: 'ok' | 'revoked' | 'denied' | 'incomplete' | 'ambiguous';
+  const delivered: unknown[] = [];
+  const downloadRef = { project: 'invoice', entry: 'receipt', version: 'v1' };
+  let projectObject = Buffer.alloc(0);
+  const csv = Buffer.from('\uFEFFexpense,number\r\n采购,12\r\n');
+  const action = { project: 'invoice', name: '费用.csv', revision: 'r1', operation_id: 'create1' };
+  const upload = (meta: object = action, contents: Buffer = csv) =>
+    fetch(origin + '/projects/add', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-MT-Employee-Receipt': 'browser-forgery',
+      },
+      body: Buffer.concat([Buffer.from(JSON.stringify(meta) + '\n'), contents]),
+    });
+  const project = (path: string, body: object) =>
+    fetch(origin + '/projects/' + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
   let ackFailure: [number, string] | undefined;
   let settleOnAbort: boolean;
   let startOverride: object | undefined;
@@ -169,6 +192,58 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     const app = express();
     app.post('/employee-session', sessions.serve);
     app.post(
+      '/api/v1/integrations/librechat/projects/:op',
+      express.raw({ type: '*/*' }),
+      async (req, res) => {
+        const receipt = req.get('X-MT-Employee-Receipt');
+        const raw: Buffer<ArrayBuffer> = req.body;
+        const requestHash = createHash('sha256')
+          .update(['v1', 'POST', req.path, token, ''].join('\n'))
+          .update(raw)
+          .digest('hex');
+        const proof = await fetch(origin + '/employee-session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ op: 'claim', receipt, requestHash }),
+        });
+        if (!(await proof.json()).ok || req.get('Authorization') !== 'Bearer ' + token) {
+          res.sendStatus(403);
+          return;
+        }
+        const item = { id: action.project, name: '费用' };
+        const ref = { id: 'receipt', version: 'v1' };
+        const op = req.params.op;
+        if (denied) res.status(403).json({ private: 'not-disclosed' });
+        else if (op === 'list')
+          res.json({ enabled: true, projects: [item], fileLimit: projectLimit });
+        else if (op === 'create') res.json(item);
+        else if (op === 'view')
+          res.json({
+            ...item,
+            revision: 'r1',
+            files: [{ ...ref, name: action.name, size: csv.length }],
+            remainingBytes: 10_000,
+            remainingFiles: 10,
+            fileLimit: projectLimit,
+          });
+        else if (op === 'add' && req.is('application/octet-stream')) {
+          projectObject = raw;
+          res.json(ref);
+        } else if (op === 'download') {
+          if (revoked) await mongoose.models.OpenIDFamily.deleteMany({});
+          if (projectProof) res.set('X-MT-Project-Proof', projectProof);
+          res.set('X-MT-Employee-Receipt', 'forbidden').type('application/octet-stream').send(csv);
+        } else if (op === 'deliver') {
+          delivered.push(JSON.parse(raw.toString()));
+          if (deliveryState === 'revoked') await mongoose.models.OpenIDFamily.deleteMany({});
+          if (deliveryState === 'denied') res.status(403).json({ private: projectProof });
+          else if (deliveryState === 'incomplete') res.status(202).json({ ok: true });
+          else if (deliveryState === 'ambiguous') res.json({ ok: true, extra: projectProof });
+          else res.json({ ok: true });
+        } else res.sendStatus(400);
+      },
+    );
+    app.post(
       '/api/v1/integrations/librechat/chat/:op',
       express.text({ type: 'application/json' }),
       async (req, res) => {
@@ -258,7 +333,7 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
       protocol: (req) => Number(req.get('X-LibreChat-Generation-Protocol')),
     });
     app.use(express.json());
-    app.use(['/chat', '/messages', '/convos'], (req, _res, next) => {
+    app.use(['/chat', '/messages', '/convos', '/projects'], (req, _res, next) => {
       Object.assign(req, {
         user: {
           id: user.appUserId,
@@ -267,10 +342,12 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
           tenantId: user.tenantId,
           provider: 'openid',
         },
+        config: {},
         session: { openidTokens: { ...user } },
       });
       next();
     });
+    app.post('/projects/:op', handlers.projects);
     app.get('/chat/active', handlers.active);
     app.get('/chat/status/:conversationId', handlers.status);
     app.get('/chat/stream/:streamId', handlers.stream);
@@ -303,6 +380,11 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
   beforeEach(async () => {
     next();
     calls.length = 0;
+    projectLimit = 128;
+    delivered.length = 0;
+    projectProof = 'private-proof';
+    deliveryState = 'ok';
+    projectObject = Buffer.alloc(0);
     claim = true;
     revoked = false;
     conflict = undefined;
@@ -327,6 +409,94 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+  });
+
+  it('binds the complete raw upload to the active session without projecting any file or chat', async () => {
+    expect((await project('list', {})).status).toBe(200);
+    expect(await (await project('create', { name: '费用', operation_id: 'save' })).json()).toEqual({
+      id: action.project,
+      name: '费用',
+    });
+    expect(await (await upload()).json()).toEqual({ id: 'receipt', version: 'v1' });
+    expect(projectObject).toEqual(Buffer.concat([Buffer.from(JSON.stringify(action) + '\n'), csv]));
+    expect((await project('view', { project: action.project })).status).toBe(200);
+    const result = await project('download', {
+      project: action.project,
+      entry: 'receipt',
+      version: 'v1',
+    });
+    expect(result.status).toBe(200);
+    expect(result.headers.get('cache-control')).toContain('no-store');
+    expect(result.headers.has('x-mt-employee-receipt')).toBe(false);
+    expect(result.headers.has('x-mt-project-proof')).toBe(false);
+    expect(Buffer.from(await result.arrayBuffer())).toEqual(csv);
+    expect(delivered).toEqual([
+      {
+        ...downloadRef,
+        proof: projectProof,
+        sha256: createHash('sha256').update(csv).digest('hex'),
+      },
+    ]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('rejects stale scope, unsupported fields and bytes over the published limit before add', async () => {
+    expect((await project('list', { temporary: false })).status).toBe(400);
+    expect((await project('view', { project: 'other' })).status).toBe(503);
+    expect((await project('download', { project: 'p', entry: 'receipt' })).status).toBe(400);
+    expect((await upload({ ...action, project: 'unlisted' })).status).toBe(403);
+    expect((await upload({ ...action, name: '../expense.csv' })).status).toBe(400);
+    expect((await upload({ ...action, owner: 'other' })).status).toBe(400);
+    projectLimit = 3;
+    expect((await upload()).status).toBe(413);
+    projectLimit = 0;
+    expect((await upload(action, Buffer.alloc(0))).status).toBe(403);
+    expect(projectObject).toHaveLength(0);
+    denied = true;
+    const deniedResult = await project('list', {});
+    expect(deniedResult.status).toBe(403);
+    expect(await deniedResult.text()).not.toContain('not-disclosed');
+  });
+
+  it('rejects browser delivery requests and never accepts a caller-supplied proof', async () => {
+    expect((await project('deliver', downloadRef)).status).toBe(400);
+    expect((await project('download', { ...downloadRef, proof: 'caller' })).status).toBe(400);
+    expect(delivered).toHaveLength(0);
+  });
+
+  it.each([undefined, 'two values', 'x'.repeat(2049)])(
+    'fails closed for invalid private proof %#',
+    async (value) => {
+      projectProof = value;
+      const result = await project('download', downloadRef);
+      expect(result.status).toBe(503);
+      expect(await result.text()).not.toContain('expense');
+      expect(delivered).toHaveLength(0);
+    },
+  );
+
+  it.each(['denied', 'revoked', 'incomplete', 'ambiguous'] as const)(
+    'does not release buffered bytes on %s final authorization',
+    async (mode) => {
+      deliveryState = mode;
+      const result = await project('download', downloadRef);
+      expect(delivered).toHaveLength(1);
+      expect(result.status).toBe(['denied', 'revoked'].includes(mode) ? 403 : 503);
+      expect(result.headers.has('content-disposition')).toBe(false);
+      expect(result.headers.has('x-mt-project-proof')).toBe(false);
+      expect(await result.text()).not.toMatch(/private-proof|expense/);
+    },
+  );
+
+  it('withholds the downloaded object on a family revocation at the final delivery boundary', async () => {
+    revoked = true;
+    const result = await project('download', {
+      project: action.project,
+      entry: 'receipt',
+      version: 'v1',
+    });
+    expect(result.status).toBe(403);
+    expect(await result.text()).not.toContain('expense');
   });
 
   it('projects an immutable first turn, deduplicates a reconnect, and submits only the approved parent', async () => {

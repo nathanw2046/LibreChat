@@ -1,0 +1,121 @@
+import { z } from 'zod';
+import { projectAction } from './api-endpoints';
+import request from './request';
+
+const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const name = z
+  .string()
+  .min(1)
+  .max(510)
+  .refine(
+    (value) =>
+      value.trim() === value &&
+      value.normalize() === value &&
+      [...value].length <= 255 &&
+      !/\p{C}/u.test(value),
+  );
+const filename = name.refine((value) => /^[^/\\:]+\.(txt|csv)$/i.test(value));
+const size = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(100 * 1024 * 1024);
+const project = z.object({ id, name }).strict();
+const version = z.object({ id, version: id }).strict();
+const file = version.extend({ name: filename, size }).strict();
+
+export const projectFiles = {
+  request: {
+    list: z.object({}).strict(),
+    create: z.object({ name, operation_id: id }).strict(),
+    view: z.object({ project: id }).strict(),
+    add: z.object({ name: filename, operation_id: id, revision: id, project: id }).strict(),
+    download: z.object({ project: id, entry: id, version: id }).strict(),
+  },
+  response: {
+    list: z
+      .object({
+        enabled: z.literal(true),
+        projects: z.array(project).max(20),
+        fileLimit: size,
+      })
+      .strict()
+      .refine(({ projects }) => new Set(projects.map((p) => p.id)).size === projects.length),
+    create: project,
+    view: project
+      .extend({
+        revision: id,
+        files: z.array(file).max(5000),
+        remainingBytes: z.number().int().nonnegative().safe(),
+        remainingFiles: z.number().int().nonnegative().safe(),
+        fileLimit: size,
+      })
+      .strict()
+      .refine(({ files }) => new Set(files.map((f) => f.id)).size === files.length),
+    add: version,
+  },
+};
+
+export type PersonalProjectView = z.infer<typeof projectFiles.response.view>;
+type Add = z.infer<typeof projectFiles.request.add>;
+type Download = z.infer<typeof projectFiles.request.download>;
+
+const binary = 'application/octet-stream';
+
+export class ProjectRequestError extends Error {
+  constructor(readonly status: number) {
+    super('PROJECT_UNAVAILABLE');
+  }
+}
+
+// Avoid storing request headers, receipt metadata or the uploaded object on an HTTP error.
+async function send(action: keyof typeof projectFiles.request, body: object, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(195000);
+  const result = await request.authenticatedFetch(projectAction(action), {
+    method: 'POST',
+    mode: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    headers: { 'Content-Type': body instanceof Blob ? binary : 'application/json' },
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    body: body instanceof Blob ? body : JSON.stringify(body),
+  });
+  if (!result.ok) {
+    await result.body?.cancel().catch(() => undefined);
+    throw new ProjectRequestError(result.status);
+  }
+  return result;
+}
+
+export const personalProjects = {
+  async list(signal?: AbortSignal) {
+    const result = await send('list', {}, signal);
+    return projectFiles.response.list.parse(await result.json());
+  },
+  async create(name: string, operationId: string, signal: AbortSignal) {
+    const result = await send('create', { name, operation_id: operationId }, signal);
+    return projectFiles.response.create.parse(await result.json());
+  },
+  async view(project: string, signal?: AbortSignal) {
+    const result = await send('view', { project }, signal);
+    const view = projectFiles.response.view.parse(await result.json());
+    if (view.id !== project) throw new ProjectRequestError(503);
+    return view;
+  },
+  async add(meta: Add, original: File, signal: AbortSignal) {
+    // Only the first LF is framing. Preserve the entire original, including a BOM and CRLFs.
+    const header = projectFiles.request.add.safeParse(meta);
+    if (!header.success) throw new ProjectRequestError(400);
+    const body = new Blob([JSON.stringify(header.data), '\n', original], {
+      type: binary,
+    });
+    const result = await send('add', body, signal);
+    return projectFiles.response.add.parse(await result.json());
+  },
+  async download(input: Download, expectedSize: number, signal: AbortSignal): Promise<Blob> {
+    const result = await send('download', input, signal);
+    const bytes = await result.blob();
+    if (bytes.type !== binary || bytes.size !== expectedSize) throw new ProjectRequestError(503);
+    return bytes;
+  },
+};

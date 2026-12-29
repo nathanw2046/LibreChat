@@ -1,4 +1,3 @@
-import ChatHeaderBar from './ChatHeaderBar';
 import { memo, useMemo, useState, useEffect } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useParams } from 'react-router-dom';
@@ -23,9 +22,11 @@ import SubagentThreadLink from './SubagentThreadLink';
 import { PullRequestChip } from './PullRequest';
 import BookmarkMenu from './Menus/BookmarkMenu';
 import { useChatContext } from '~/Providers';
+import ChatHeaderBar from './ChatHeaderBar';
 import AddMultiConvo from './AddMultiConvo';
 import { useHasAccess } from '~/hooks';
 import { Session } from './Session';
+import Projects from './Projects';
 import { cn } from '~/utils';
 import store from '~/store';
 
@@ -142,6 +143,12 @@ function Header({
       </div>
 
       <div className={cn('flex shrink-0 items-center gap-2', hiddenBehindNav)}>
+        {!readOnly &&
+          !parentConversationId &&
+          routeConversationId === Constants.NEW_CONVO &&
+          startupConfig?.mtWebChatHarness === true &&
+          !conversation?.agent_id &&
+          !conversation?.assistant_id && <Projects />}
         {showTemporaryChat && <TemporaryChatIndicator />}
         {!isNewChat && <NewChat className={isSmallScreen ? undefined : 'hidden'} />}
         {sessionRail && parentConversationId == null && (

@@ -86,7 +86,7 @@ export interface EmployeeSessions {
     req: OpenIDRequest,
     pathname: string,
     token: string,
-    body: string,
+    body: string | Buffer,
     signal: AbortSignal,
   ): Promise<{ receipt: string; mayDeliver: () => Promise<boolean>; close: () => void }>;
   serve(req: IncomingMessage, res: ServerResponse): Promise<void>;
@@ -184,7 +184,7 @@ export function createEmployeeSessions({
     req: OpenIDRequest,
     pathname: string,
     token: string,
-    body: string,
+    body: string | Buffer,
     signal: AbortSignal,
   ) {
     if (!req.user) throw new OpenIDFamilyError('OPENID_FAMILY_REAUTH_REQUIRED');

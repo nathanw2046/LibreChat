@@ -1,4 +1,5 @@
 export enum QueryKeys {
+  personalProjects = 'personalProjects',
   employeeApps = 'employeeApps',
   employeeDirectory = 'employeeDirectory',
   employeeMessages = 'employeeMessages',
@@ -154,6 +155,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  projectAction = 'projectAction',
   sendEmployeeMessage = 'sendEmployeeMessage',
   slackApps = 'slackApps',
   slackWorkspaces = 'slackWorkspaces',

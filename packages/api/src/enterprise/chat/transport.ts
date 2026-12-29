@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isArrayBuffer } from 'node:util/types';
 import type { Request, Response } from 'express';
 import type { ZodType } from 'zod';
 import type { EmployeeSessions } from '../employeeSession';
@@ -6,7 +7,8 @@ import { PortalError, requireValid, frame } from './contract';
 import { EMPLOYEE_TURN_TIMEOUT } from '../employeeSession';
 import { enterpriseAccess } from '../access';
 
-const prefix = '/api/v1/integrations/librechat/chat/';
+const prefix = '/api/v1/integrations/librechat/';
+type ProjectPath = `projects/${'list' | 'view' | 'create' | 'add' | 'download' | 'deliver'}`;
 const maxFrame = 4 * 1024 * 1024;
 const conflict = z.object({
   error: z.discriminatedUnion('code', [
@@ -32,6 +34,10 @@ type Operation =
   | 'projected';
 type Connection = Awaited<ReturnType<EmployeeSessions['open']>>;
 export type Check = () => Promise<void>;
+
+function isBinary(value: object): value is Buffer<ArrayBuffer> {
+  return Buffer.isBuffer(value) && isArrayBuffer(value.buffer);
+}
 
 async function* chunks(response: globalThis.Response) {
   const reader = response.body?.getReader();
@@ -108,15 +114,16 @@ export function transport(
   req.once('aborted', close);
   const signal = AbortSignal.any([disconnect.signal, AbortSignal.timeout(EMPLOYEE_TURN_TIMEOUT)]);
   async function withReceipt<T>(
-    operation: Operation,
+    operation: Operation | ProjectPath,
     payload: object,
     consume: (response: globalThis.Response, check: Check) => Promise<T>,
   ): Promise<T> {
     signal.throwIfAborted();
     const context = await enterpriseAccess.employeeAppContext();
     requireValid(sessions && context);
-    const url = new URL(prefix + operation, context.origin);
-    const body = JSON.stringify(payload);
+    const path = operation.startsWith('projects/') ? operation : 'chat/' + operation;
+    const url = new URL(prefix + path, context.origin);
+    const body = isBinary(payload) ? payload : JSON.stringify(payload);
     const connection: Connection = await sessions.open(
       req,
       url.pathname,
@@ -136,14 +143,27 @@ export function transport(
         body,
         signal,
         headers: {
-          'Content-Type': 'application/json',
+          'Content-Type': isBinary(payload) ? 'application/octet-stream' : 'application/json',
+          ...(operation === 'projects/download' ? { 'Accept-Encoding': 'identity' } : {}),
           Authorization: 'Bearer ' + context.token,
           'X-MT-Employee-Receipt': connection.receipt,
         },
       });
+      if (!response.ok && operation.startsWith('projects/')) {
+        await response.body?.cancel().catch(() => undefined);
+        const status = [400, 403, 404, 409, 413, 429, 503, 504].includes(response.status)
+          ? response.status
+          : 503;
+        throw new PortalError(status, 'PROJECT_UNAVAILABLE');
+      }
       if (!response.ok) return await failure(response);
       const type = response.headers.get('content-type')?.split(';')[0];
-      requireValid(type === (operation === 'events' ? 'text/event-stream' : 'application/json'));
+      if (operation.startsWith('projects/')) requireValid(response.status === 200);
+      if (operation === 'projects/download') {
+        requireValid(type === 'application/octet-stream');
+      } else {
+        requireValid(type === (operation === 'events' ? 'text/event-stream' : 'application/json'));
+      }
       return await consume(response, check);
     } finally {
       connection.close();
@@ -151,7 +171,7 @@ export function transport(
   }
   return {
     request<T, R>(
-      operation: Exclude<Operation, 'events'>,
+      operation: Exclude<Operation | ProjectPath, 'events' | 'projects/download'>,
       payload: object,
       schema: ZodType<T>,
       consume: (value: T, check: Check) => Promise<R>,
@@ -162,6 +182,13 @@ export function transport(
         return consume(data, check);
       });
     },
+    download<T>(
+      payload: object,
+      consume: (response: globalThis.Response, check: Check) => Promise<T>,
+    ) {
+      return withReceipt('projects/download', payload, consume);
+    },
+    signal,
     stream(
       payload: object,
       consume: (

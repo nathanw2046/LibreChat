@@ -22,6 +22,7 @@ import { getPreinspectedPrivateText } from '../../protection/private/submission'
 import { OpenIDFamilyError } from '../../auth/openid/familyErrors';
 import { projection, resumeState } from './projection';
 import { EnterpriseAccessError } from '../access';
+import { personalProject } from './projects';
 import { transport } from './transport';
 import { subscribe } from './stream';
 
@@ -36,7 +37,15 @@ type ChatRequest = Request & {
   config?: AppConfig;
   _isAgentTrigger?: boolean;
 };
-type Operation = 'start' | 'status' | 'stream' | 'abort' | 'active' | 'history' | 'conversations';
+type Operation =
+  | 'start'
+  | 'status'
+  | 'stream'
+  | 'abort'
+  | 'active'
+  | 'history'
+  | 'conversations'
+  | 'projects';
 const abort = z.object({
   streamId: id.nullish(),
   conversationId: id.or(z.literal('new')).nullish(),
@@ -85,6 +94,13 @@ export function createWebChat(
       const json = (body: object) => res.json({ ...body, generationProtocolVersion: 2 });
       try {
         if (!req.user?.id || req._isAgentTrigger) throw new PortalError(403, 'CHAT_ACCESS_DENIED');
+        if (operation === 'projects') {
+          const mode = req.config?.interfaceConfig?.retentionMode;
+          if (!req.config || (mode && mode !== 'temporary'))
+            throw new PortalError(403, 'PROJECT_UNAVAILABLE');
+          await personalProject(req, res, api);
+          return;
+        }
         if (
           !['active', 'history', 'conversations'].includes(operation) &&
           host.protocol(req) !== 2
@@ -279,6 +295,7 @@ export function createWebChat(
     unavailable(req, res, next);
   };
   return {
+    projects: handle('projects'),
     history: handle('history'),
     conversations: handle('conversations'),
     start: handle('start'),
