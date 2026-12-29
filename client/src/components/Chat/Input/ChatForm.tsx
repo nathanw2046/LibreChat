@@ -70,16 +70,19 @@ import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import usePastedTextEdit from '~/hooks/Files/usePastedTextEdit';
+import { personalProjectChoice } from '~/store/personalProject';
 import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
 import { useTargetContext } from '~/Providers/TargetContext';
 import useAttachTarget from '~/hooks/Input/useAttachTarget';
 import { handedComposerFilesFamily } from '~/store/handoff';
+import { chatAttachments } from '~/store/chatAttachments';
 import { chatDirectionAtom } from '~/store/chatDirection';
 import ProjectLandingChip from '../ProjectLandingChip';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useDictation from '~/hooks/Input/useDictation';
 import { useGetStartupConfig } from '~/data-provider';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import ChatAttachments from './ChatAttachments';
 import TextareaHeader from './TextareaHeader';
 import { composerTextareaId } from '~/common';
 import AutoPlayAudio from './AutoPlayAudio';
@@ -219,7 +222,19 @@ const ChatForm = memo(function ChatForm({
     () => getModelSpec({ specName: conversation?.spec, startupConfig }),
     [conversation?.spec, startupConfig],
   );
-  const filesLoading = useMemo(() => hasIncompleteFiles(files), [files]);
+  const harness =
+    routed &&
+    startupConfig?.mtWebChatHarness === true &&
+    String(conversation?.endpoint) === 'MT Models';
+  const privateComposer =
+    harness || !!conversation?.mtAttachmentChat || !!conversation?.mtProjectChat;
+  const attachmentBatch = useAtomValue(chatAttachments);
+  const personalChoice = useAtomValue(personalProjectChoice);
+  const attachments = harness ? attachmentBatch?.items : undefined;
+  const filesLoading = useMemo(
+    () => hasIncompleteFiles(files) || !!attachments?.some((item) => !item.id),
+    [files, attachments],
+  );
   /** Agents and assistants carry their own tool configuration, so the composer's
    *  ephemeral tool controls only apply elsewhere, and a spec can suppress them
    *  outright. Same gate the old `showEphemeralBadges` prop applied. */
@@ -294,6 +309,7 @@ const ChatForm = memo(function ChatForm({
   const textValue = useWatch({ control: methods.control, name: 'text' });
 
   const { consumeDraft, preserveText, settleText } = useAutoSave({
+    privateComposer,
     index,
     files,
     setFiles,
@@ -464,6 +480,7 @@ const ChatForm = memo(function ChatForm({
     handleCompositionStart,
     handleCompositionEnd,
   } = useTextarea({
+    privateComposer,
     textAreaRef,
     submitButtonRef,
     setIsScrollable,
@@ -482,7 +499,7 @@ const ChatForm = memo(function ChatForm({
    *  hands the composer text straight to the paused run, which answers with
    *  values and cannot consume files, so an empty draft must stay unsubmittable
    *  there rather than enabling a button whose submit is silently dropped. */
-  const submittableFileCount = composerReserved ? 0 : files.size;
+  const submittableFileCount = composerReserved ? 0 : files.size + (attachments?.length ?? 0);
   const hasInlinePaste = useMemo(() => {
     if (composerReserved || filesLoading) return false;
     for (const file of files.values()) if (isInlineablePastedText(file)) return true;
@@ -506,6 +523,24 @@ const ChatForm = memo(function ChatForm({
 
   const composerItems = useComposerItems(conversationId, quotesEnabled);
   const attachTarget = useAttachTarget(conversation, disableInputs);
+  const attachmentLimit = Math.min(50, attachTarget.endpointFileConfig?.fileLimit ?? 10);
+  const canPickAttachments =
+    harness &&
+    !isTemporary &&
+    !isSubmitting &&
+    !addedConvo &&
+    !personalChoice &&
+    !conversation?.mtProjectChat &&
+    !conversation?.agent_id &&
+    !conversation?.assistant_id &&
+    !conversation?.chatProjectId &&
+    !conversation?.isTemporary &&
+    !disableInputs &&
+    !composerReserved &&
+    !files.size &&
+    !attachTarget.endpointFileConfig?.disabled &&
+    attachmentLimit > 0;
+  const canAttachNative = !privateComposer && attachTarget.canAttach;
   const hasPromptsAccess = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
     permission: Permissions.USE,
@@ -517,16 +552,9 @@ const ChatForm = memo(function ChatForm({
       prompts: hasPromptsAccess && slashCommandEnabled,
       /* A mention picks the conversation's model: main chat's, or one that is changed in place. */
       mentions: atCommandEnabled && (routed || retargets),
-      attach: attachTarget.canAttach,
+      attach: canAttachNative,
     }),
-    [
-      routed,
-      retargets,
-      hasPromptsAccess,
-      atCommandEnabled,
-      slashCommandEnabled,
-      attachTarget.canAttach,
-    ],
+    [routed, retargets, hasPromptsAccess, atCommandEnabled, slashCommandEnabled, canAttachNative],
   );
   const { submitText: submitAnswerText } = answerMode;
   const dictationAnswerModeActive = answerMode.composerAnswers;
@@ -818,6 +846,9 @@ const ChatForm = memo(function ChatForm({
         />
       }
     >
+      {canPickAttachments && (
+        <ChatAttachments conversation={conversationId} limit={attachmentLimit} />
+      )}
       <TextareaHeader addedConvo={addedConvo} setAddedConvo={setAddedConvo} />
       <Tray
         items={composerItems}
@@ -926,7 +957,7 @@ const ChatForm = memo(function ChatForm({
           files={files}
           setFiles={setFiles}
           setFilesLoading={setFilesLoading}
-          canAttach={attachTarget.canAttach}
+          canAttach={canAttachNative}
           anchorRef={composerBoxRef}
           showTools={showTools}
           isSubmitting={isSubmitting}

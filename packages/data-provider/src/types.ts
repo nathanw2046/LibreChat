@@ -149,6 +149,7 @@ export type TEphemeralAgent = {
 export type TPayload = Partial<TMessage> &
   Partial<TEndpointOption> & {
     mtProject?: PersonalSelection;
+    mtAttachmentIds?: string[];
     isContinued: boolean;
     isRegenerate?: boolean;
     /** Manual context compaction: summarize the branch up to `parentMessageId`
@@ -208,6 +209,7 @@ export type TEditedContent =
 export type TSubmission = {
   /** Request-only exact input references. Never copy to messages or conversation metadata. */
   mtProject?: PersonalSelection;
+  mtAttachmentIds?: string[];
   userMessage: TMessage;
   isEdited?: boolean;
   isContinued?: boolean;

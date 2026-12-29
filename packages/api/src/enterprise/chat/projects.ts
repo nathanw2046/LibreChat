@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { finished } from 'node:stream/promises';
-import { projectFiles } from 'librechat-data-provider';
+import {
+  projectFiles,
+  attachmentHeader,
+  attachmentResponse,
+  attachmentSizeLimit,
+} from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { ZodType } from 'zod';
 import type { transport } from './transport';
@@ -10,7 +15,7 @@ import { PortalError, requireValid } from './contract';
 type Api = ReturnType<typeof transport>;
 const { request, response } = projectFiles;
 const headerLimit = 4096;
-const maximum = 100 * 1024 * 1024;
+const maximum = attachmentSizeLimit;
 const binary = 'application/octet-stream';
 const delivery = z.object({ ok: z.literal(true) }).strict();
 
@@ -42,15 +47,26 @@ function length(value: string | null | undefined) {
   return -1;
 }
 
-async function upload(req: Request, api: Api) {
+async function upload(req: Request, api: Api, scope: 'project' | 'chat') {
+  const malformed = (): never => {
+    throw new PortalError(
+      400,
+      scope === 'chat' ? 'INVALID_CHAT_UPLOAD' : 'INVALID_PROJECT_REQUEST',
+    );
+  };
   const size = length(req.get('Content-Length'));
   if (!req.is(binary) || req.get('Content-Encoding') || req.get('Transfer-Encoding') || size <= 1)
-    invalid();
-  const tooLarge = () => new PortalError(413, 'PROJECT_SIZE_LIMIT');
+    malformed();
+  const tooLarge = () =>
+    new PortalError(413, scope === 'chat' ? 'CHAT_SIZE_LIMIT' : 'PROJECT_SIZE_LIMIT');
   if (size > maximum + headerLimit + 1) throw tooLarge();
-  const policy = await api.request('projects/list', {}, response.list, async (result) => result);
-  if (policy.fileLimit === 0) throw new PortalError(403, 'PROJECT_UNAVAILABLE');
-  if (size > policy.fileLimit + headerLimit + 1) throw tooLarge();
+  const policy =
+    scope === 'project'
+      ? await api.request('projects/list', {}, response.list, async (result) => result)
+      : null;
+  const limit = policy?.fileLimit ?? maximum;
+  if (limit === 0) throw new PortalError(403, 'PROJECT_UNAVAILABLE');
+  if (size > limit + headerLimit + 1) throw tooLarge();
 
   const body = Buffer.alloc(size);
   let offset = 0;
@@ -59,20 +75,25 @@ async function upload(req: Request, api: Api) {
   api.signal.addEventListener('abort', abort, { once: true });
   try {
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-      if (!Buffer.isBuffer(chunk) || chunk.length + offset > size) invalid();
+      if (!Buffer.isBuffer(chunk) || chunk.length + offset > size) malformed();
       offset += chunk.copy(body, offset);
     }
   } finally {
     api.signal.removeEventListener('abort', abort);
   }
   const newline = body.indexOf(10);
-  if (offset !== size || newline < 1 || newline > headerLimit) invalid();
-  if (size - newline - 1 > policy.fileLimit) throw tooLarge();
+  if (offset !== size || newline < 1 || newline > headerLimit) malformed();
+  if (size - newline - 1 > limit) throw tooLarge();
+  if (scope === 'chat' && size === newline + 1) malformed();
   let raw: unknown;
   try {
     raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body.subarray(0, newline)));
   } catch {
-    invalid();
+    malformed();
+  }
+  if (!policy) {
+    if (!attachmentHeader.safeParse(raw).success) malformed();
+    return body;
   }
   const meta = validate(request.add, raw);
   if (!policy.projects.some((p) => p.id === meta.project)) {
@@ -80,6 +101,15 @@ async function upload(req: Request, api: Api) {
   }
   // Send the very same buffer that the one-use session receipt authenticates.
   return body;
+}
+
+export async function chatUpload(req: Request, res: Response, api: Api) {
+  if (req.method !== 'POST' || req.path !== '/chat/upload' || Object.keys(req.query).length)
+    throw new PortalError(400, 'INVALID_CHAT_UPLOAD');
+  return transfer(async () => {
+    const body = await upload(req, api, 'chat');
+    await api.request('upload', body, attachmentResponse, async (result) => res.json(result));
+  });
 }
 
 async function download(res: Response, api: Api, input: object) {
@@ -130,7 +160,7 @@ export async function personalProject(req: Request, res: Response, api: Api) {
   if (req.method !== 'POST' || Object.keys(req.query).length) invalid();
   if (req.path === '/projects/add') {
     return transfer(async () => {
-      const body = await upload(req, api);
+      const body = await upload(req, api, 'project');
       await api.request('projects/add', body, response.add, async (data) => res.json(data));
     });
   }

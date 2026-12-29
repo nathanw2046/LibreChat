@@ -107,7 +107,12 @@ export function resumeState(view: Snapshot) {
 
 export function projection(store: ProjectionStore, user: string) {
   const ctx = { userId: user, isTemporary: false };
-  async function anchor(conversationId: string, initialModel?: string, projectChat?: true) {
+  async function anchor(
+    conversationId: string,
+    initialModel?: string,
+    projectChat?: true,
+    attachmentChat?: true,
+  ) {
     const existing = await store.searchConversation(conversationId, '-messages');
     if (!existing && initialModel) {
       // Only a start proven to own an unacknowledged first MT outbox entry.
@@ -118,8 +123,9 @@ export function projection(store: ProjectionStore, user: string) {
           endpoint,
           model: initialModel,
           ...(projectChat && { title: 'Project chat' }),
+          ...(attachmentChat && { title: 'Attachment chat' }),
         },
-        { appendMessageIds: [], mtProjectChat: projectChat },
+        { appendMessageIds: [], mtProjectChat: projectChat, mtAttachmentChat: attachmentChat },
       );
       requireValid(
         saved &&
@@ -140,12 +146,29 @@ export function projection(store: ProjectionStore, user: string) {
     ) {
       throw new PortalError(404, 'CHAT_NOT_FOUND');
     }
+    if (attachmentChat && !existing.mtAttachmentChat) {
+      requireValid(!existing.mtProjectChat);
+      const marked = await store.saveConvo(
+        ctx,
+        { conversationId, title: 'Attachment chat' },
+        { appendMessageIds: [], noUpsert: true, preserveUpdatedAt: true, mtAttachmentChat: true },
+      );
+      requireValid(
+        marked &&
+          'conversationId' in marked &&
+          marked.conversationId === conversationId &&
+          marked.user === user &&
+          marked.mtAttachmentChat &&
+          !marked.mtProjectChat,
+      );
+      return marked;
+    }
     return existing;
   }
 
   function verify(
     row: PublicMessage,
-    projectChat: true | undefined,
+    controlled: true | undefined,
     saved: Awaited<ReturnType<ProjectionStore['getMessages']>>[number] | null | undefined,
   ) {
     requireValid(
@@ -156,7 +179,7 @@ export function projection(store: ProjectionStore, user: string) {
         saved.parentMessageId === row.parentMessageId &&
         saved.isCreatedByUser === row.isCreatedByUser &&
         saved.text === row.text &&
-        (!projectChat || (!saved.content?.length && !saved.files?.length)) &&
+        (!controlled || (!saved.content?.length && !saved.files?.length)) &&
         !saved.isTemporary &&
         saved.expiredAt == null &&
         ('model' in row
@@ -176,14 +199,20 @@ export function projection(store: ProjectionStore, user: string) {
     check: Check,
     initialModel?: string,
   ) {
-    const { conversation_id: conversationId, project_chat: projectChat } = view;
-    // MT remains the only source of project dialogue. Even the initial user
+    const {
+      conversation_id: conversationId,
+      project_chat: projectChat,
+      attachment_chat: attachmentChat,
+    } = view;
+    const controlled = projectChat || attachmentChat;
+    const placeholder = projectChat ? '[Project chat]' : '[Attachment chat]';
+    // MT remains the only source of controlled dialogue. Even the initial user
     // turn and failed starts must never reach Mongo, indexing or title generation.
-    const rows: PublicMessage[] = projectChat
+    const rows: PublicMessage[] = controlled
       ? messages.map((row) =>
           'unfinished' in row
-            ? { ...row, text: row.unfinished ? '' : '[Project chat]', content: [] }
-            : { ...row, text: '[Project chat]' },
+            ? { ...row, text: row.unfinished ? '' : placeholder, content: [] }
+            : { ...row, text: placeholder },
         )
       : messages;
     const found = await store.getMessages(
@@ -195,13 +224,27 @@ export function projection(store: ProjectionStore, user: string) {
     requireValid(byId.size === found.length);
     // Reject a conflicting existing row before allocating a conversation or
     // filling any holes in the projection.
-    for (const row of rows) {
+    for (const [index, row] of rows.entries()) {
       const prior = byId.get(row.messageId);
-      if (prior) verify(row, projectChat, prior);
+      if (!prior) continue;
+      // A text-only prefix may predate the first attachment. Verify that data
+      // exactly, but never recreate it from the protected history response.
+      if (
+        attachmentChat &&
+        prior.text !== row.text &&
+        row.messageId !== view.user.message_id &&
+        row.messageId !== view.assistant.message_id
+      ) {
+        verify(messages[index], undefined, prior);
+      } else {
+        verify(row, controlled, prior);
+      }
     }
     await check();
-    const existing = await anchor(conversationId, initialModel, projectChat);
-    requireValid(existing.mtProjectChat === projectChat);
+    const existing = await anchor(conversationId, initialModel, projectChat, attachmentChat);
+    requireValid(
+      existing.mtProjectChat === projectChat && existing.mtAttachmentChat === attachmentChat,
+    );
     const ids: string[] = [];
     for (const row of rows) {
       const saved = byId.get(row.messageId);
@@ -209,7 +252,7 @@ export function projection(store: ProjectionStore, user: string) {
         ids.push(String(saved._id));
       } else {
         await check();
-        ids.push(verify(row, projectChat, await store.saveMessage(ctx, row, { insertOnly: true })));
+        ids.push(verify(row, controlled, await store.saveMessage(ctx, row, { insertOnly: true })));
       }
     }
     await check();
@@ -223,6 +266,7 @@ export function projection(store: ProjectionStore, user: string) {
         'conversationId' in saved &&
         saved.user === user &&
         saved.mtProjectChat === projectChat &&
+        saved.mtAttachmentChat === attachmentChat &&
         saved.conversationId === conversationId,
     );
     await check();
@@ -238,7 +282,9 @@ export function projection(store: ProjectionStore, user: string) {
       view.status === 'running' ? [question] : [question, answer],
       check,
     );
-    const title = view.project_chat ? 'Project chat' : (existing.title ?? 'New Chat');
+    let title = existing.title ?? 'New Chat';
+    if (view.project_chat) title = 'Project chat';
+    if (view.attachment_chat) title = 'Attachment chat';
     return {
       final: true,
       conversation: {
@@ -247,6 +293,7 @@ export function projection(store: ProjectionStore, user: string) {
         endpoint,
         model: view.model,
         ...(view.project_chat && { mtProjectChat: true }),
+        ...(view.attachment_chat && { mtAttachmentChat: true }),
       },
       requestMessage: question,
       responseMessage: answer,
@@ -275,12 +322,20 @@ export function projection(store: ProjectionStore, user: string) {
       await reconcile(value.snapshot, rows, check);
       return rows;
     },
-    async verifyParent(conversationId: string, messageId: string, selecting: boolean) {
+    async verifyParent(
+      conversationId: string,
+      messageId: string,
+      selecting: boolean,
+      attaching: boolean,
+    ) {
       const [conversation, parent] = await Promise.all([
         anchor(conversationId),
         store.getMessage({ user, messageId }),
       ]);
-      if (selecting && conversation.mtProjectChat !== true)
+      if (
+        (selecting && conversation.mtProjectChat !== true) ||
+        (attaching && conversation.mtProjectChat)
+      )
         throw new PortalError(409, 'UNSUPPORTED_CHAT_REQUEST');
       if (
         !parent ||

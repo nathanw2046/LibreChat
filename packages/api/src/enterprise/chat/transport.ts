@@ -25,6 +25,7 @@ const conflict = z.object({
 });
 type Operation =
   | 'start'
+  | 'upload'
   | 'status'
   | 'active'
   | 'abort'
@@ -98,6 +99,9 @@ async function failure(response: globalThis.Response): Promise<never> {
   const status = [400, 401, 403, 404, 409, 410, 413, 422, 429, 503, 504].includes(response.status)
     ? response.status
     : 503;
+  if (status === 413) throw new PortalError(status, 'CHAT_SIZE_LIMIT');
+  if (status === 422) throw new PortalError(status, 'CHAT_INPUT_UNAVAILABLE');
+  if (status === 429) throw new PortalError(status, 'CHAT_REQUEST_LIMIT');
   throw new PortalError(status, 'CHAT_REQUEST_FAILED');
 }
 
@@ -158,7 +162,8 @@ export function transport(
       }
       if (!response.ok) return await failure(response);
       const type = response.headers.get('content-type')?.split(';')[0];
-      if (operation.startsWith('projects/')) requireValid(response.status === 200);
+      if (operation.startsWith('projects/') || operation === 'upload')
+        requireValid(response.status === 200);
       if (operation === 'projects/download') {
         requireValid(type === 'application/octet-stream');
       } else {

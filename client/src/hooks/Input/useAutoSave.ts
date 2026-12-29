@@ -45,6 +45,7 @@ export const useAutoSave = ({
   index = 0,
   isSubmitting,
   conversationId: _conversationId,
+  privateComposer = false,
   draftId,
   textAreaRef,
   setFiles,
@@ -52,6 +53,7 @@ export const useAutoSave = ({
 }: {
   index?: number;
   isSubmitting?: boolean;
+  privateComposer?: boolean;
   conversationId?: string | null;
   /** Explicit draft-key override: wins over the conversation id AND the
    *  PENDING_CONVO redirect. Set while an `ask_user_question` pause turns the
@@ -66,7 +68,9 @@ export const useAutoSave = ({
 }) => {
   // setting for auto-save
   const { setValue } = useChatFormContext();
-  const { saveDrafts } = useChatSettings();
+  // A file can be added after typing. Never persist a question before its
+  // controlled scope is known, or restore native file drafts into that scope.
+  const saveDrafts = useChatSettings().saveDrafts && !privateComposer;
   const setEphemeralAgent = useSetRecoilState(
     ephemeralAgentByConvoId(_conversationId ?? Constants.NEW_CONVO),
   );
@@ -98,6 +102,7 @@ export const useAutoSave = ({
    * on `saveDrafts`: with draft saving off nothing is persisted at all, which is exactly when a
    * reattached file would otherwise look like nobody's and be deleted by a retry elsewhere. */
   useEffect(() => {
+    if (privateComposer) return;
     /** Every identity, not just the map key: a restored upload is keyed by its temporary id while
      * the value carries the server one, and a retained deletion in another tab names whichever of
      * those it recorded. Publishing one alias would leave the chip unprotected under the other. */
@@ -112,7 +117,7 @@ export const useAutoSave = ({
       }
     });
     publishTabAttachmentIds(index, Array.from(identities));
-  }, [index, files]);
+  }, [index, files, privateComposer]);
 
   const restoreFiles = useCallback(
     (id: string): PendingTextAttachmentDraft[] => {
@@ -289,14 +294,14 @@ export const useAutoSave = ({
   const composerHostRef = useRef({});
   const composerRoute = window.location.pathname + window.location.search;
   useEffect(() => {
-    if (!activeStorageId) return;
+    if (privateComposer || !activeStorageId) return;
     return registerComposerDraft(
       index,
       _conversationId ?? Constants.NEW_CONVO,
       activeStorageId,
       composerHostRef.current,
     );
-  }, [index, _conversationId, activeStorageId, composerRoute]);
+  }, [index, _conversationId, activeStorageId, composerRoute, privateComposer]);
 
   /** Snapshot before a URL prompt replaces text; user input resumes normal persistence. */
   const preserveText = useCallback(() => {

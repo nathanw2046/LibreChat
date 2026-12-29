@@ -69,6 +69,21 @@ describe('startGeneration', () => {
     expect(host.steers.restoreQueued).toHaveBeenCalledWith(submission);
   });
 
+  it('does not log a rejected request or its private upload references', async () => {
+    const { host, run } = setup();
+    const error = Object.assign(httpError(413, { code: 'CHAT_SIZE_LIMIT' }), {
+      config: { data: 'private-reference' },
+    });
+    (host.start as jest.Mock).mockRejectedValue(error);
+    expect(await startGeneration(run, host, submission)).toBeNull();
+    expect(host.logger.error).toHaveBeenCalledWith('ResumableSSE', 'Error starting generation:', {
+      status: 413,
+    });
+    expect(JSON.stringify((host.logger.error as jest.Mock).mock.calls)).not.toContain(
+      'private-reference',
+    );
+  });
+
   it('writes the error card and idles the pane on a rejected start', async () => {
     const { host, run } = setup();
     const body = { message: 'forbidden' };

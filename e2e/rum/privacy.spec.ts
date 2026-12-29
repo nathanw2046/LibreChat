@@ -152,6 +152,13 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          path: '/api/agents/chat/upload',
+          method: 'POST',
+          requestBody: JSON.stringify({ name: secret, operation_id: secret }),
+          responseBody: JSON.stringify({ file_id: secret }),
+          credential: true,
+        },
+        {
           path: '/api/agents/chat/MT%20Models',
           method: 'POST',
           requestBody: JSON.stringify({

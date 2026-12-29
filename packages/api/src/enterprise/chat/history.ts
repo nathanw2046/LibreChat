@@ -38,7 +38,8 @@ export async function projectFirst(
           !input.turn.parent &&
           view.response_message_id &&
           !!snapshot.project_chat === !!input.project &&
-          snapshot.user.text === input.turn.text &&
+          !!snapshot.attachment_chat === !!input.turn.file_ids &&
+          snapshot.user.text === (input.turn.text || '请分析所附文件。') &&
           snapshot.model === input.targets[0].model &&
           (view.state !== 'settled' || snapshot.status !== 'running'),
       );
@@ -65,7 +66,7 @@ export async function projectFirst(
 
 /** Re-authorize after the last projection write. Never deliver an answer
  * under a replacement generation or a downgraded public snapshot. */
-export async function confirmProject(api: API, expected: Snapshot) {
+export async function confirmControlled(api: API, expected: Snapshot) {
   await api.request(
     'status',
     { conversation_id: expected.conversation_id },
@@ -76,7 +77,8 @@ export async function confirmProject(api: API, expected: Snapshot) {
       checkSnapshot(current, fresh);
       checkSnapshot(current, expected);
       requireValid(
-        current.project_chat === true &&
+        current.project_chat === expected.project_chat &&
+          current.attachment_chat === expected.attachment_chat &&
           fresh.active === (current.status === 'running') &&
           (fresh.active
             ? fresh.state === 'started' || fresh.state === 'resumed'
@@ -113,7 +115,8 @@ export async function serveHistory(req: Request, res: Response, api: API, store:
       checkSnapshot(data.snapshot, { ...data.snapshot, conversation_id: conversationId });
       const all = await store.history(data, check);
       const messages = messageId ? all.filter((m) => m.messageId === messageId) : all;
-      if (data.snapshot.project_chat) await confirmProject(api, data.snapshot);
+      if (data.snapshot.project_chat || data.snapshot.attachment_chat)
+        await confirmControlled(api, data.snapshot);
       res.json(scoped ? messages : { messages, nextCursor: null });
     },
   );
@@ -125,7 +128,12 @@ export async function serveHistory(req: Request, res: Response, api: API, store:
 export async function verifyPredecessor(api: API, store: Store, input: ReturnType<typeof command>) {
   const { conversation_id, turn } = input;
   if (!conversation_id || !turn.parent) return;
-  const parent = await store.verifyParent(conversation_id, turn.parent.message_id, !!input.project);
+  const parent = await store.verifyParent(
+    conversation_id,
+    turn.parent.message_id,
+    !!input.project,
+    !!turn.file_ids,
+  );
   if (!parent) return;
   input.expected_predecessor_created_at = await api.request(
     'history',
@@ -200,7 +208,8 @@ export async function authorizeConversation(req: Request, api: API, store: Store
     /^\/(?:seen|unread|update|pin|archive|archive\/all)\/?$/.test(req.path);
   if (metadata && /^\/update\/?$/.test(req.path)) {
     const parsed = id.safeParse(req.body?.arg?.conversationId);
-    if (!parsed.success || (await store.anchor(parsed.data)).mtProjectChat) {
+    const existing = parsed.success && (await store.anchor(parsed.data));
+    if (!existing || existing.mtProjectChat || existing.mtAttachmentChat) {
       throw new PortalError(409, 'UNSUPPORTED_CHAT_REQUEST');
     }
   }

@@ -151,7 +151,11 @@ const createPasteEvent = (files: File[] = []) => ({
   preventDefault: jest.fn(),
 });
 
-const renderTextareaHook = (initialAnswerModeActive = false, initialText = '') => {
+const renderTextareaHook = (
+  initialAnswerModeActive = false,
+  initialText = '',
+  privateComposer = false,
+) => {
   const textArea = document.createElement('textarea');
   textArea.value = initialText;
   const submitButton = document.createElement('button');
@@ -163,6 +167,7 @@ const renderTextareaHook = (initialAnswerModeActive = false, initialText = '') =
       submitButtonRef: { current: submitButton },
       setIsScrollable,
       answerModeActive,
+      privateComposer,
       enterToSend: true,
     }),
   );
@@ -260,6 +265,24 @@ describe('useTextarea long-paste fallback', () => {
     expect(event.preventDefault).not.toHaveBeenCalled();
     expect(mockResolvePastedTextFile).not.toHaveBeenCalled();
     expect(mockRouteFiles).not.toHaveBeenCalled();
+  });
+
+  it('keeps private long paste inline and routes clipboard originals unmodified', () => {
+    const { result } = renderTextareaHook(false, '', true);
+    const paste = createPasteEvent();
+    act(() =>
+      result.current.handlePaste(paste as unknown as React.ClipboardEvent<HTMLTextAreaElement>),
+    );
+    expect(paste.preventDefault).not.toHaveBeenCalled();
+    expect(mockResolvePastedTextFile).not.toHaveBeenCalled();
+    const file = new File(['input'], 'private.png');
+    const image = createPasteEvent([file]);
+    act(() =>
+      result.current.handlePaste(image as unknown as React.ClipboardEvent<HTMLTextAreaElement>),
+    );
+    expect(image.preventDefault).toHaveBeenCalled();
+    expect(mockRouteFiles.mock.calls[0][0][0]).toBe(file);
+    expect(JSON.stringify(localStorage)).not.toContain('private.png');
   });
 
   it('restores the paste when attachment validation rejects the file', async () => {

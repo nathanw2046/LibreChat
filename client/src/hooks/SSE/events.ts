@@ -110,6 +110,20 @@ export default function useResumableEvents({
           text = localize('com_ui_steer_recovery_held');
         } else if (reopenTermsOnRefusal(queryClient, errorData)) {
           text = localize('com_error_terms_not_accepted');
+        } else if (
+          errorData &&
+          typeof errorData === 'object' &&
+          'code' in errorData &&
+          (failedSubmission.mtAttachmentIds || failedSubmission.conversation?.mtAttachmentChat)
+        ) {
+          if (errorData.code === 'CHAT_SIZE_LIMIT')
+            text =
+              localize('com_error_attachment_limit') +
+              ' ' +
+              localize('com_ui_queue_start_new_chat');
+          if (errorData.code === 'CHAT_INPUT_UNAVAILABLE')
+            text = localize('com_error_files_unsupported');
+          if (errorData.code === 'CHAT_REQUEST_LIMIT') text = localize('com_error_limit_reached');
         }
         errorHandler({
           data: getStreamStartFailureData(errorData, text),

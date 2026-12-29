@@ -148,6 +148,49 @@ describe('useTurns', () => {
     agent_id: undefined,
     model: 'chat',
   };
+  it.each([true, false])(
+    'binds upload ids to exactly one new or existing turn, first=%s',
+    (first) => {
+      const ids = ['private-1', 'private-2'];
+      const clearChatAttachments = jest.fn();
+      const services = createTurnServices({
+        getEndpointsConfig: () => ({ 'MT Models': { type: EModelEndpoint.custom, order: 1 } }),
+        readChatAttachments: () => ids,
+        clearChatAttachments,
+      });
+      const chat = first
+        ? setup({ conversation: fresh, messages: [], latestMessage: null, services })
+        : setup({ conversation: { ...fresh, conversationId }, services });
+      chat.turns.ask({ text: '' });
+      expect(chat.submission()?.mtAttachmentIds).toEqual(ids);
+      expect(
+        JSON.stringify([chat.submission()?.userMessage, chat.conversation(), chat.written]),
+      ).not.toContain(ids[0]);
+      expect(clearChatAttachments).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each(['incomplete', 'mixed', 'bound', 'temporary'])(
+    'refuses %s attachment scope without losing staged files',
+    (mode) => {
+      const clearChatAttachments = jest.fn();
+      const services = createTurnServices({
+        getEndpointsConfig: () => ({ 'MT Models': { type: EModelEndpoint.custom, order: 1 } }),
+        readPersonalSelection: () => (mode === 'mixed' ? personal : undefined),
+        readChatAttachments: () => (mode === 'incomplete' ? null : ['private']),
+        clearChatAttachments,
+        isTemporary: mode === 'temporary',
+      });
+      const chat = setup({
+        conversation: { ...fresh, mtProjectChat: mode === 'bound' ? true : undefined },
+        messages: [],
+        latestMessage: null,
+        services,
+      });
+      expect(chat.turns.ask({ text: 'question' })).toBe(false);
+      expect(chat.submission()).toBeNull();
+      expect(clearChatAttachments).not.toHaveBeenCalled();
+    },
+  );
   it('binds selected references only to the fresh submission, never the URL, history or conversation', () => {
     const clearPersonalSelection = jest.fn();
     const services = createTurnServices({

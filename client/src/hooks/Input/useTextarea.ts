@@ -52,6 +52,7 @@ export default function useTextarea({
   allowSubmitWhileGenerating = false,
   onDuringRunModifier,
   answerModeActive = false,
+  privateComposer = false,
   enterToSend,
 }: {
   textAreaRef: React.RefObject<HTMLTextAreaElement>;
@@ -66,6 +67,7 @@ export default function useTextarea({
   onDuringRunModifier?: (kind: 'other' | 'interrupt' | 'preempt') => void;
   /** Keeps pasted text inline while the composer is answering a paused question. */
   answerModeActive?: boolean;
+  privateComposer?: boolean;
   /** Host-owned: whether Enter sends. The hint advertises the same value. */
   enterToSend: boolean;
 }) {
@@ -429,6 +431,15 @@ export default function useTextarea({
         return;
       }
 
+      if (privateComposer) {
+        // No persisted long-paste drafts or generated text files. Clipboard
+        // originals follow the same private upload route as the picker.
+        if (clipboardData.files.length) {
+          e.preventDefault();
+          void routeFiles(Array.from(clipboardData.files));
+        }
+        return;
+      }
       if (clipboardData.files.length > 0) {
         const timestampedFiles: File[] = [];
         for (const file of clipboardData.files) {
@@ -660,6 +671,8 @@ export default function useTextarea({
       getUploadOptions,
       pasteLongTextAsFile,
       routeClipboardFiles,
+      privateComposer,
+      routeFiles,
       isUploadConfigPending,
       answerModeActive,
       isSubmitting,

@@ -1237,6 +1237,7 @@ export const tConversationSchema = z.object({
   /** Server-owned title authority; ordinary chat saves cannot set or clear it. */
   titleSetByUser: z.boolean().optional(),
   mtProjectChat: z.literal(true).optional(),
+  mtAttachmentChat: z.literal(true).optional(),
   titleRevision: z.number().int().nonnegative().optional(),
   user: z.string().optional(),
   messages: z.array(z.string()).optional(),
@@ -1349,6 +1350,7 @@ export const tPresetSchema = tConversationSchema
     title: true,
     titleSetByUser: true,
     mtProjectChat: true,
+    mtAttachmentChat: true,
     titleRevision: true,
     /* Runtime unseen-reply state must not ride into presets: applying one would stamp
        stale timestamps back onto conversations. */
@@ -1369,13 +1371,15 @@ export const tPresetSchema = tConversationSchema
     }),
   );
 
-export const tConvoUpdateSchema = tConversationSchema.omit({ mtProjectChat: true }).merge(
-  z.object({
-    endpoint: extendedModelEndpointSchema.nullable(),
-    createdAt: z.string().optional(),
-    updatedAt: z.string().optional(),
-  }),
-);
+export const tConvoUpdateSchema = tConversationSchema
+  .omit({ mtProjectChat: true, mtAttachmentChat: true })
+  .merge(
+    z.object({
+      endpoint: extendedModelEndpointSchema.nullable(),
+      createdAt: z.string().optional(),
+      updatedAt: z.string().optional(),
+    }),
+  );
 
 export const tQueryParamsSchema = tConversationSchema
   .pick({

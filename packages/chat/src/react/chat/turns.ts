@@ -144,6 +144,7 @@ export function useTurns(
      * authoritative, even when empty. A text-only App action must not become submittable just
      * because the user has staged a file for a different, unsent composer message.
      */
+    const attachments = services.readChatAttachments?.();
     const availableFileCount = overrideFiles == null ? (files?.size ?? 0) : overrideFiles.length;
     /** A compaction sends no text: it replays the branch, like a regenerate, with the response
      *  placeholder parented onto the leaf. */
@@ -152,7 +153,8 @@ export function useTurns(
       askInFlightRef.current ||
       !!isSubmitting ||
       store.get(revealedQueuedTurnFamily(immutableConversation?.conversationId ?? '')) != null ||
-      (!regenerateShaped && !isSubmittableMessage(text, availableFileCount))
+      (!regenerateShaped &&
+        !isSubmittableMessage(text, availableFileCount + (attachments?.length ?? 0)))
     ) {
       return false;
     }
@@ -216,19 +218,22 @@ export function useTurns(
     }
 
     if (parentMessageId == null && hasPendingAssistantParent(latestMessage)) {
-      logger.warn(
-        '[useTurns] Refusing to append to a preliminary assistant message',
-        latestMessage,
-      );
+      logger.warn('[useTurns] Refusing to append to a preliminary assistant message');
       return false;
     }
 
     const personal = services.readPersonalSelection?.();
     if (
       personal === null ||
-      (personal &&
+      attachments === null ||
+      ((personal || attachments) &&
         (String(endpoint) !== 'MT Models' ||
-          (isExistingConversation && conversation?.mtProjectChat !== true) ||
+          (personal && isExistingConversation && conversation?.mtProjectChat !== true) ||
+          (attachments &&
+            (personal ||
+              conversation?.mtProjectChat ||
+              overrideFiles != null ||
+              conversationId !== (conversation?.conversationId ?? null))) ||
           services.isTemporary ||
           regenerateShaped ||
           isContinued ||
@@ -395,6 +400,10 @@ export function useTurns(
     if (personal) {
       submission.mtProject = personal;
       services.clearPersonalSelection?.();
+    }
+    if (attachments) {
+      submission.mtAttachmentIds = attachments;
+      services.clearChatAttachments?.();
     }
     setSubmission(submission);
     logger.dir('message_stream', {

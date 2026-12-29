@@ -176,6 +176,18 @@ describe('Conversation Operations', () => {
       expect(savedConvo?.title).toBe('Test Conversation');
     });
 
+    it('permits only a trusted one-way attachment promotion', async () => {
+      const forged = await saveConvo(mockCtx, { ...mockConversationData, mtAttachmentChat: true });
+      expect(forged?.mtAttachmentChat).toBeUndefined();
+      const trusted = await saveConvo(mockCtx, mockConversationData, { mtAttachmentChat: true });
+      expect(trusted?.mtAttachmentChat).toBe(true);
+      const removed = await saveConvo(
+        mockCtx,
+        { ...mockConversationData, mtAttachmentChat: false },
+        { unsetFields: { mtAttachmentChat: 1 } },
+      );
+      expect(removed?.mtAttachmentChat).toBe(true);
+    });
     it('accepts the anonymous MT marker only on a trusted initial insert', async () => {
       const forged = await saveConvo(mockCtx, { ...mockConversationData, mtProjectChat: true });
       expect(forged?.conversationId).toBe(mockConversationData.conversationId);

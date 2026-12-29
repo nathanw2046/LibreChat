@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
+import { useAtomValue, useStore } from 'jotai';
 import { filesFamily } from '@librechat/chat/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, fileConfig as defaultFileConfig } from 'librechat-data-provider';
@@ -37,6 +37,8 @@ import {
 } from '~/utils';
 import { useGetFiles, useGetFileConfig, useDeleteFilesMutation } from '~/data-provider';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { personalProjectChoice } from '~/store/personalProject';
+import { chatAttachments } from '~/store/chatAttachments';
 import useNewConvo from '~/hooks/useNewConvo';
 import store from '~/store';
 
@@ -124,6 +126,7 @@ export default function useNewChat({
   const { newConversation } = useNewConvo(index);
   const conversationId = useRecoilValue(store.conversationIdByIndex(index));
   const files = useAtomValue(filesFamily(index));
+  const staged = useStore();
   const { saveDrafts } = useChatSettings();
   const { data: fileList } = useGetFiles<TFile[]>();
   const { data: fileConfig, isSuccess: hasFileConfig } = useGetFileConfig();
@@ -325,6 +328,11 @@ export default function useNewChat({
   ]);
 
   const startNewChat = useCallback(() => {
+    // A second New Chat on /c/new does not necessarily unmount the composer.
+    if (index === 0) {
+      staged.get(chatAttachments)?.clear();
+      staged.set(personalProjectChoice, null);
+    }
     clearMessagesCache(queryClient, conversationId);
     queryClient.invalidateQueries([QueryKeys.messages]);
     /** The unsaved-chat draft key outlives the reset and `useAutoSave` restores from it on the way
@@ -495,6 +503,7 @@ export default function useNewChat({
     queryClient,
     conversationId,
     newConversation,
+    staged,
     onNewChat,
     index,
     saveDrafts,

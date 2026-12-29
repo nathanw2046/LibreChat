@@ -7,7 +7,7 @@ import { fetchConversationMessages } from '~/data-provider/Messages/queries';
 import useDraft from '~/components/ProjectWorkspace/useDraft';
 import useLocalize from '~/hooks/useLocalize';
 
-/** Project history cannot use the ordinary warm-cache navigation shortcut.
+/** Controlled history cannot use the ordinary warm-cache navigation shortcut.
  * Gate the entire view, including secondary readers and the composer. */
 export default function ProjectHistory({
   conversationId,
@@ -43,6 +43,9 @@ export default function ProjectHistory({
     return (
       <div role="alert" className="flex h-screen flex-col items-center justify-center gap-3">
         <p>{t('com_ui_conversation_load_error')}</p>
+        <p className="text-text-secondary text-sm">
+          {t('com_ui_delete_conversation_tooltip')} · {t('com_ui_queue_start_new_chat')}
+        </p>
         <Button onClick={() => void history.refetch()}>{t('com_ui_retry')}</Button>
       </div>
     );

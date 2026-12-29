@@ -4,6 +4,7 @@ import { renderHook, act } from '@testing-library/react';
 import type { MouseEvent } from 'react';
 import type { ExtendedFile } from '~/common';
 import type { FilesDraft } from '~/utils';
+import { chatAttachments } from '~/store/chatAttachments';
 
 const mockNewConversation = jest.fn();
 const mockClearMessagesCache = jest.fn();
@@ -354,6 +355,27 @@ describe('useNewChat', () => {
     renderHook(() => useNewChat());
     await act(async () => {});
     expect(mockDeleteFiles).not.toHaveBeenCalled();
+  });
+
+  it('discards private in-memory attachments on another new chat even when the route stays the same', () => {
+    const clear = jest.fn();
+    const { result } = renderHook(() => useNewChat());
+    const owner = getDefaultStore();
+    owner.set(chatAttachments, {
+      viewer: 'alice',
+      conversation: 'new',
+      items: [],
+      add: jest.fn(),
+      retry: jest.fn(),
+      remove: jest.fn(),
+      clear,
+    });
+    try {
+      act(() => result.current.startNewChat());
+      expect(clear).toHaveBeenCalledTimes(1);
+    } finally {
+      owner.set(chatAttachments, null);
+    }
   });
 
   it('clears the outgoing conversation before resetting', () => {
