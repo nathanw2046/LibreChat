@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { Folder, FolderPlus, LockKeyhole, RefreshCw } from 'lucide-react';
 import {
   Alert,
@@ -10,9 +11,12 @@ import {
   TabsTrigger,
 } from '@librechat/client';
 import type { Labels, Ready, WorkspaceView } from './types';
+import type { Batch } from './batch';
 import { Files, HistoryPanel } from './Browser';
 import useLocalize from '~/hooks/useLocalize';
 import ReviewPanel from './Review';
+import { useBatch } from './batch';
+import useDraft from './useDraft';
 
 type Props = {
   view: WorkspaceView;
@@ -33,10 +37,14 @@ function Create({ onCreate, labels }: Pick<Ready, 'onCreate'> & { labels: Labels
   );
 }
 
-function ProjectPanel({ view, labels }: { view: Ready; labels: Labels }) {
+function ProjectPanel({ view, labels, batch }: { view: Ready; labels: Labels; batch?: Batch }) {
+  const [switching, setSwitching] = useDraft(false);
   const localize = useLocalize();
   const { project, panel, archived, quota } = view;
   const editable = !archived && project.mode !== 'ownerOnly';
+  if (switching) {
+    return <p role="status">{localize('com_ui_loading')}</p>;
+  }
   return (
     <section
       aria-label={labels.workspace}
@@ -52,7 +60,12 @@ function ProjectPanel({ view, labels }: { view: Ready; labels: Labels }) {
             portal={false}
             sameWidth
             value={project.id}
-            onChange={view.onSwitch}
+            onChange={(id) => {
+              if (id !== project.id) {
+                setSwitching(true);
+                view.onSwitch(id);
+              }
+            }}
             options={[project, ...view.alternatives].map((item) => ({
               value: item.id,
               label: [item.name, labels[item.mode], item.mode === 'dedicated' ? item.employee : '']
@@ -74,6 +87,11 @@ function ProjectPanel({ view, labels }: { view: Ready; labels: Labels }) {
           </span>
           <span>{quota.usage}</span>
         </div>
+        {view.onArchive && project.mode !== 'ownerOnly' && (
+          <Button type="button" size="compact" variant="outline" onClick={view.onArchive}>
+            {archived ? labels.unarchive : labels.archive}
+          </Button>
+        )}
         {archived && (
           <Alert role="status" variant="neutral">
             {labels.archived}
@@ -117,16 +135,16 @@ function ProjectPanel({ view, labels }: { view: Ready; labels: Labels }) {
           ))}
         </TabsList>
         <TabsContent value="files" className="min-w-0">
-          {panel.tab === 'files' && <Files directory={panel} labels={labels} />}
+          {panel.tab === 'files' && <Files directory={panel} labels={labels} editable={editable} />}
         </TabsContent>
         <TabsContent value="history" className="min-w-0">
           {panel.tab === 'history' && (
-            <HistoryPanel history={panel} labels={labels} editable={editable} />
+            <HistoryPanel history={panel} labels={labels} editable={editable} head={view.head} />
           )}
         </TabsContent>
         <TabsContent value="review" className="min-w-0">
           {panel.tab === 'review' && (
-            <ReviewPanel review={panel} labels={labels} head={view.head} editable={editable} />
+            <ReviewPanel review={panel} labels={labels} head={view.head} batch={batch} />
           )}
         </TabsContent>
       </Tabs>
@@ -135,7 +153,7 @@ function ProjectPanel({ view, labels }: { view: Ready; labels: Labels }) {
 }
 
 /** Controlled view. A replacement never waits for an effect to remove stale content. */
-export default function Workspace({ view, expected, labels }: Props) {
+function Content({ view, labels, batch }: Omit<Props, 'expected'> & { batch?: Batch }) {
   const localize = useLocalize();
   switch (view.state) {
     case 'disabled':
@@ -166,14 +184,79 @@ export default function Workspace({ view, expected, labels }: Props) {
           </Button>
         </Alert>
       );
-    case 'ready':
-      if (expected && view.revision === expected) {
-        return <ProjectPanel key={expected} view={view} labels={labels} />;
-      }
+    case 'ready': {
+      const key = JSON.stringify([
+        view.revision,
+        view.project.id,
+        view.project.mode,
+        view.archived,
+        view.head,
+      ]);
+      return <ProjectPanel key={key} view={view} labels={labels} batch={batch} />;
+    }
   }
   return (
     <Alert variant="warning" icon={<LockKeyhole className="size-4" />}>
       {labels.revoked}
     </Alert>
+  );
+}
+
+export default function Workspace(props: Props) {
+  const { view, expected } = props;
+  const root = useRef<HTMLDivElement>(null);
+  const inside = useRef(false);
+  const checkpoint = useRef('');
+  const project = useRef('');
+  const current =
+    'revision' in view && (!expected || view.revision !== expected) ? undefined : view;
+  const batch = useBatch(current);
+  const id = current?.state === 'ready' ? current.project.id : '';
+  const panel = current?.state === 'ready' ? current.panel : undefined;
+
+  // If a control was removed, return to the originating checkpoint or a safe
+  // landmark. A refresh while focus is elsewhere must not steal it.
+  useLayoutEffect(() => {
+    const node = root.current;
+    if (node && inside.current && document.activeElement === document.body) {
+      const source = Array.from(node.querySelectorAll<HTMLElement>('[data-checkpoint]')).find(
+        (button) => button.dataset.checkpoint === checkpoint.current,
+      );
+      const target =
+        (project.current !== id && node.querySelector<HTMLElement>('[role="combobox"]')) ||
+        source ||
+        node.querySelector<HTMLElement>('[aria-current="location"]') ||
+        node.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"]') ||
+        node;
+      target.focus();
+    }
+    project.current = id;
+    checkpoint.current =
+      panel?.tab === 'review' &&
+      panel.state === 'pending' &&
+      panel.kind === 'restore' &&
+      batch?.status === 'pending'
+        ? panel.source
+        : '';
+  });
+
+  if (view.state === 'disabled') {
+    return null;
+  }
+  return (
+    <div
+      ref={root}
+      tabIndex={-1}
+      onFocusCapture={() => {
+        inside.current = true;
+      }}
+      onBlurCapture={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+          inside.current = false;
+        }
+      }}
+    >
+      <Content labels={props.labels} view={current ?? { state: 'revoked' }} batch={batch} />
+    </div>
   );
 }
