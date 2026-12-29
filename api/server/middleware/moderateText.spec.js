@@ -24,6 +24,16 @@ describe('moderateText', () => {
     jest.clearAllMocks();
   });
 
+  it('never sends project content to external moderation and cannot bypass a required check', async () => {
+    const next = jest.fn();
+    const req = { _mtProjectChat: true, body: { text: 'private' } };
+    const res = {};
+    await moderateText(req, res, next);
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(require('./denyRequest')).toHaveBeenCalledWith(req, res, 'CHAT_ACCESS_DENIED');
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('does not submit oversized answer batches to moderation', async () => {
     const answers = { environment: 'x'.repeat(16_001), credentials: 'safe' };
     const next = jest.fn();

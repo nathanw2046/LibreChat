@@ -1,8 +1,10 @@
 import Projects from '..';
+import { getDefaultStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { personalProjects, ProjectRequestError } from 'librechat-data-provider';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { personalProjectChoice } from '~/store/personalProject';
 import { changeLanguageSafely } from '~/locales/i18n';
 
 let mockActor: string | null;
@@ -28,11 +30,11 @@ const view = {
 };
 const button = (name: string | RegExp) => screen.findByRole('button', { name });
 
-function setup() {
+function setup(canSelect = false, conversation?: string) {
   const client = new QueryClient({ logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() } });
   const root = () => (
     <QueryClientProvider client={client}>
-      <Projects />
+      <Projects canSelect={canSelect} conversation={conversation} />
     </QueryClientProvider>
   );
   const { rerender } = render(root());
@@ -211,4 +213,85 @@ it('retains a local draft across a real focus recheck only for an unchanged auth
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(screen.queryByText(csv.name)).toBeNull();
   expect(add).not.toHaveBeenCalled();
+});
+
+it('limits follow-up selection to the existing MT binding and never lists other projects', async () => {
+  const conversation = '12345678-1234-1234-1234-123456789abc';
+  const bound = jest.spyOn(personalProjects, 'bound').mockResolvedValue(view);
+  const user = userEvent.setup();
+  setup(true, conversation);
+  await user.click(await screen.findByTestId('project-open'));
+  expect(await screen.findByText(/64 KiB/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'New project' })).toBeNull();
+  expect(screen.queryByLabelText('Select a file')).toBeNull();
+  expect(personalProjects.list).not.toHaveBeenCalled();
+  expect(personalProjects.view).not.toHaveBeenCalled();
+  expect(bound).toHaveBeenCalledWith(conversation, expect.anything());
+  await user.click(await screen.findByRole('checkbox'));
+  await user.click(await button('Use selected files for this question'));
+  expect(getDefaultStore().get(personalProjectChoice)).toEqual({
+    conversation,
+    viewer: 'alice',
+    request: { id: 'P1', files: [{ id: 'item', version: 'V3' }] },
+  });
+});
+
+it('stages only an explicit exact version for this owner and clears it on account change', async () => {
+  const refresh = setup(true);
+  const user = await create();
+  const confirm = await button('Use selected files for this question');
+  const store = getDefaultStore();
+  expect(confirm).toBeDisabled();
+  expect(store.get(personalProjectChoice)).toBeNull();
+  await user.click(await screen.findByRole('checkbox'));
+  expect(store.get(personalProjectChoice)).toBeNull();
+  await user.click(confirm);
+  expect(store.get(personalProjectChoice)).toEqual({
+    viewer: 'alice',
+    request: { id: 'P1', files: [{ id: 'item', version: 'V3' }] },
+  });
+  expect(await button('Clear project selection')).toBeVisible();
+  mockActor = 'bob';
+  refresh();
+  expect(store.get(personalProjectChoice)).toBeNull();
+  expect(screen.queryByText(csv.name)).toBeNull();
+});
+
+it.each([
+  [10, 65536],
+  [11, 1],
+  [1, 65537],
+])('requires the complete %i-file selection to fit, first item %i bytes', async (count, size) => {
+  jest.mocked(personalProjects.view).mockResolvedValue({
+    ...view,
+    files: Array.from({ length: count }, (_, i) => ({
+      ...original,
+      name: 'data-' + i + '.txt',
+      id: 'file_' + i,
+      size: i ? 0 : size,
+    })),
+  });
+  setup(true);
+  const user = await create();
+  for (const file of await screen.findAllByRole('checkbox')) await user.click(file);
+  const confirm = await button('Use selected files for this question');
+  if (count <= 10 && size <= 65536) {
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+    expect(getDefaultStore().get(personalProjectChoice)?.request.files).toHaveLength(count);
+    await user.click(await button('Clear project selection'));
+  } else {
+    expect(confirm).toBeDisabled();
+    expect(screen.getByText(/10 files totaling 64 KiB.*No files have been attached/)).toBeVisible();
+    await user.click(confirm);
+  }
+  expect(getDefaultStore().get(personalProjectChoice)).toBeNull();
+});
+
+it('keeps selection out of a portal opened only to manage personal files', async () => {
+  setup();
+  await create();
+  await screen.findByText(csv.name);
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Use selected files for this question' })).toBeNull();
 });

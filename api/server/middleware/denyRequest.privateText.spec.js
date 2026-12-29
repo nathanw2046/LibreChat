@@ -1,3 +1,4 @@
+const { ViolationTypes } = require('librechat-data-provider');
 const { v4: uuidv4 } = require('uuid');
 const mockSaveMessage = jest.fn();
 const mockSendEvent = jest.fn();
@@ -24,6 +25,25 @@ beforeEach(() => {
     ...message,
     ...(metadata?.privateText && { privacyRevision: metadata.privateText.revision }),
   }));
+});
+
+it.each([
+  [ViolationTypes.MESSAGE_LIMIT, 429],
+  [ViolationTypes.BAN, 403],
+  ['MODERATION', 403],
+])('withholds both sides of a denied MT project turn (%s)', async (type, code) => {
+  const req = {
+    _mtProjectChat: true,
+    body: { conversationId: uuidv4(), parentMessageId: uuidv4(), text: original },
+    user: { id: 'person' },
+  };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  await denyRequest(req, res, { type, detail: original });
+  expect(res.status).toHaveBeenCalledWith(code);
+  expect(res.json).toHaveBeenCalledWith({ code: 'CHAT_ACCESS_DENIED' });
+  expect(mockSaveMessage).not.toHaveBeenCalled();
+  expect(mockSendEvent).not.toHaveBeenCalled();
+  expect(mockSendError).not.toHaveBeenCalled();
 });
 
 it('encrypts denied PII for an existing conversation and sends only the filtered view', async () => {

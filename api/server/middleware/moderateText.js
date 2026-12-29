@@ -16,6 +16,11 @@ async function moderateText(req, res, next) {
   if (!isEnabled(process.env.OPENAI_MODERATION)) {
     return next();
   }
+  // LC's external moderation target has no project export grant. Fail closed
+  // instead of forwarding controlled dialogue or bypassing required moderation.
+  if (req._mtProjectChat === true) {
+    return denyRequest(req, res, 'CHAT_ACCESS_DENIED');
+  }
   try {
     const { text } = req.body;
 

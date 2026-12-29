@@ -1,3 +1,4 @@
+import { getDefaultStore } from 'jotai';
 import { renderHook } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { QueryKeys, RetentionMode, EModelEndpoint } from 'librechat-data-provider';
@@ -5,6 +6,7 @@ import type { CodeApprovalModeInputs, CodeWorkspaceInputs } from '@librechat/cha
 import type { TConversation } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { personalProjectChoice } from '~/store/personalProject';
 import useTurnServices from '../services';
 
 type ApprovalInputs = Omit<CodeApprovalModeInputs, 'codeEnvironmentMode'>;
@@ -83,6 +85,38 @@ describe('useTurnServices readCodeInputs', () => {
     mockReadWorkspaceInputs.mockReturnValue(firstWorkspace);
     mockReadApprovalInputs.mockReturnValue(firstApproval);
     mockGetLatestConversation.mockReturnValue(null);
+  });
+
+  it('hands the request to the primary enterprise composer once and refuses a changed identity', () => {
+    const user = {
+      id: 'alice',
+      username: 'a',
+      email: 'a@example.test',
+      name: 'a',
+      avatar: '',
+      role: 'USER',
+      provider: 'openid',
+      createdAt: '',
+      updatedAt: '',
+    };
+    settings = { ...settings, auth: { user } };
+    const store = getDefaultStore();
+    const request = { id: 'private', files: [{ id: 'entry', version: 'v1' }] };
+    const primary = renderHook(() => useTurnServices({ index: 0, conversation: null }), {
+      wrapper,
+    });
+    const extra = renderHook(() => useTurnServices({ index: 1, conversation: null }), { wrapper });
+    store.set(personalProjectChoice, { viewer: user.id, request });
+    expect(primary.result.current.readPersonalSelection?.()).toBeNull();
+    queryClient.setQueryData([QueryKeys.startupConfig, true, 'default'], {
+      mtWebChatHarness: true,
+    });
+    expect(extra.result.current.readPersonalSelection?.()).toBeUndefined();
+    expect(primary.result.current.readPersonalSelection?.()).toEqual(request);
+    store.set(personalProjectChoice, { viewer: 'bob', request });
+    expect(primary.result.current.readPersonalSelection?.()).toBeNull();
+    primary.result.current.clearPersonalSelection?.();
+    expect(store.get(personalProjectChoice)).toBeNull();
   });
 
   it.each([false, true, undefined])(

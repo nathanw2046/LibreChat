@@ -140,6 +140,73 @@ function setup({
 }
 
 describe('useTurns', () => {
+  const personal = { id: 'private-project', files: [{ id: 'input-a', version: 'v2' }] };
+  const fresh = {
+    ...agentsConversation,
+    conversationId: 'new',
+    endpoint: 'MT Models' as EModelEndpoint,
+    agent_id: undefined,
+    model: 'chat',
+  };
+  it('binds selected references only to the fresh submission, never the URL, history or conversation', () => {
+    const clearPersonalSelection = jest.fn();
+    const services = createTurnServices({
+      getEndpointsConfig: () => ({ 'MT Models': { type: EModelEndpoint.custom, order: 1 } }),
+      readPersonalSelection: () => personal,
+      clearPersonalSelection,
+    });
+    const chat = setup({ conversation: fresh, messages: [], latestMessage: null, services });
+    chat.turns.ask({ text: 'read' });
+    expect(chat.submission()?.mtProject).toEqual(personal);
+    expect(chat.services.openNewChat).toHaveBeenCalledWith('/c/new');
+    expect(
+      JSON.stringify([chat.submission()?.userMessage, chat.conversation(), chat.written]),
+    ).not.toContain(personal.id);
+    expect(clearPersonalSelection).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { conversation: { ...fresh, conversationId: 'another' }, temporary: false },
+    { conversation: { ...fresh, endpoint: EModelEndpoint.openAI }, temporary: false },
+    { conversation: { ...fresh, agent_id: 'employee' }, temporary: false },
+    { conversation: fresh, temporary: true },
+  ])(
+    'refuses to move a selected input to an incompatible scope %#',
+    ({ conversation, temporary }) => {
+      const clearPersonalSelection = jest.fn();
+      const services = createTurnServices({
+        getEndpointsConfig: () => ({ 'MT Models': { type: EModelEndpoint.custom, order: 1 } }),
+        readPersonalSelection: () => personal,
+        clearPersonalSelection,
+        isTemporary: !!temporary,
+      });
+      const chat = setup({ conversation, messages: [], latestMessage: null, services });
+      expect(chat.turns.ask({ text: 'read' })).toBe(false);
+      expect(chat.submission()).toBeNull();
+      expect(clearPersonalSelection).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    'sends only newly selected material on a bound follow-up (%s)',
+    (selected) => {
+      const services = createTurnServices({
+        getEndpointsConfig: () => ({ 'MT Models': { type: EModelEndpoint.custom, order: 1 } }),
+        readPersonalSelection: () => (selected ? personal : undefined),
+        clearPersonalSelection: jest.fn(),
+      });
+      const chat = setup({
+        conversation: { ...fresh, conversationId, mtProjectChat: true },
+        services,
+      });
+      chat.turns.ask({ text: 'next' });
+      expect(chat.submission()?.userMessage.parentMessageId).toBe('response-1');
+      expect(chat.submission()?.mtProject).toEqual(selected ? personal : undefined);
+      expect(chat.submission()?.conversation?.mtProjectChat).toBe(true);
+      expect(JSON.stringify(chat.written)).not.toContain(personal.id);
+    },
+  );
+
   it('publishes the turn and marks the pane submitting', () => {
     const chat = setup();
 

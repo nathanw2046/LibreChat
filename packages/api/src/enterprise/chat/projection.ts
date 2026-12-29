@@ -107,14 +107,19 @@ export function resumeState(view: Snapshot) {
 
 export function projection(store: ProjectionStore, user: string) {
   const ctx = { userId: user, isTemporary: false };
-  async function anchor(conversationId: string, initialModel?: string) {
+  async function anchor(conversationId: string, initialModel?: string, projectChat?: true) {
     const existing = await store.searchConversation(conversationId, '-messages');
     if (!existing && initialModel) {
       // Only a start proven to own an unacknowledged first MT outbox entry.
       const saved = await store.saveConvo(
         ctx,
-        { conversationId, endpoint, model: initialModel },
-        { appendMessageIds: [] },
+        {
+          conversationId,
+          endpoint,
+          model: initialModel,
+          ...(projectChat && { title: 'Project chat' }),
+        },
+        { appendMessageIds: [], mtProjectChat: projectChat },
       );
       requireValid(
         saved &&
@@ -140,6 +145,7 @@ export function projection(store: ProjectionStore, user: string) {
 
   function verify(
     row: PublicMessage,
+    projectChat: true | undefined,
     saved: Awaited<ReturnType<ProjectionStore['getMessages']>>[number] | null | undefined,
   ) {
     requireValid(
@@ -150,6 +156,7 @@ export function projection(store: ProjectionStore, user: string) {
         saved.parentMessageId === row.parentMessageId &&
         saved.isCreatedByUser === row.isCreatedByUser &&
         saved.text === row.text &&
+        (!projectChat || (!saved.content?.length && !saved.files?.length)) &&
         !saved.isTemporary &&
         saved.expiredAt == null &&
         ('model' in row
@@ -164,14 +171,24 @@ export function projection(store: ProjectionStore, user: string) {
   }
 
   async function reconcile(
-    conversationId: string,
-    rows: PublicMessage[],
+    view: Snapshot,
+    messages: PublicMessage[],
     check: Check,
     initialModel?: string,
   ) {
+    const { conversation_id: conversationId, project_chat: projectChat } = view;
+    // MT remains the only source of project dialogue. Even the initial user
+    // turn and failed starts must never reach Mongo, indexing or title generation.
+    const rows: PublicMessage[] = projectChat
+      ? messages.map((row) =>
+          'unfinished' in row
+            ? { ...row, text: row.unfinished ? '' : '[Project chat]', content: [] }
+            : { ...row, text: '[Project chat]' },
+        )
+      : messages;
     const found = await store.getMessages(
       { messageId: { $in: rows.map((row) => row.messageId) } },
-      '_id user messageId conversationId parentMessageId text isCreatedByUser model endpoint unfinished error isTemporary expiredAt',
+      '_id user messageId conversationId parentMessageId text content files isCreatedByUser model endpoint unfinished error isTemporary expiredAt',
       { sort: false },
     );
     const byId = new Map(found.map((m) => [m.messageId, m]));
@@ -180,10 +197,11 @@ export function projection(store: ProjectionStore, user: string) {
     // filling any holes in the projection.
     for (const row of rows) {
       const prior = byId.get(row.messageId);
-      if (prior) verify(row, prior);
+      if (prior) verify(row, projectChat, prior);
     }
     await check();
-    const existing = await anchor(conversationId, initialModel);
+    const existing = await anchor(conversationId, initialModel, projectChat);
+    requireValid(existing.mtProjectChat === projectChat);
     const ids: string[] = [];
     for (const row of rows) {
       const saved = byId.get(row.messageId);
@@ -191,7 +209,7 @@ export function projection(store: ProjectionStore, user: string) {
         ids.push(String(saved._id));
       } else {
         await check();
-        ids.push(verify(row, await store.saveMessage(ctx, row, { insertOnly: true })));
+        ids.push(verify(row, projectChat, await store.saveMessage(ctx, row, { insertOnly: true })));
       }
     }
     await check();
@@ -204,6 +222,7 @@ export function projection(store: ProjectionStore, user: string) {
       saved &&
         'conversationId' in saved &&
         saved.user === user &&
+        saved.mtProjectChat === projectChat &&
         saved.conversationId === conversationId,
     );
     await check();
@@ -215,14 +234,20 @@ export function projection(store: ProjectionStore, user: string) {
     const question = userMessage(view);
     const answer = answerMessage(view, question.messageId);
     const existing = await reconcile(
-      conversationId,
+      view,
       view.status === 'running' ? [question] : [question, answer],
       check,
     );
-    const title = existing.title ?? 'New Chat';
+    const title = view.project_chat ? 'Project chat' : (existing.title ?? 'New Chat');
     return {
       final: true,
-      conversation: { conversationId, title, endpoint, model: view.model },
+      conversation: {
+        conversationId,
+        title,
+        endpoint,
+        model: view.model,
+        ...(view.project_chat && { mtProjectChat: true }),
+      },
       requestMessage: question,
       responseMessage: answer,
       title,
@@ -240,26 +265,23 @@ export function projection(store: ProjectionStore, user: string) {
           messages.length === (snapshot.status === 'running' ? 1 : 2),
       );
       const rows = historyMessages(value);
-      await reconcile(
-        snapshot.conversation_id,
-        rows,
-        check,
-        value.anchor_pending ? snapshot.model : undefined,
-      );
+      await reconcile(snapshot, rows, check, value.anchor_pending ? snapshot.model : undefined);
     },
     async removeDeleted(conversationId: string) {
       await store.deleteConvos(user, { conversationId, endpoint }, { allowEmpty: true });
     },
     async history(value: History, check: Check) {
       const rows = historyMessages(value);
-      await reconcile(value.snapshot.conversation_id, rows, check);
+      await reconcile(value.snapshot, rows, check);
       return rows;
     },
-    async verifyParent(conversationId: string, messageId: string) {
-      const [, parent] = await Promise.all([
+    async verifyParent(conversationId: string, messageId: string, selecting: boolean) {
+      const [conversation, parent] = await Promise.all([
         anchor(conversationId),
         store.getMessage({ user, messageId }),
       ]);
+      if (selecting && conversation.mtProjectChat !== true)
+        throw new PortalError(409, 'UNSUPPORTED_CHAT_REQUEST');
       if (
         !parent ||
         parent.user !== user ||

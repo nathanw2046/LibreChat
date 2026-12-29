@@ -1,4 +1,5 @@
 const express = require('express');
+const { Constants, isUUID } = require('librechat-data-provider');
 const {
   reportLocatorTraversalFailure,
   isEnabled,
@@ -62,6 +63,7 @@ const {
 const {
   getFiles,
   getMessages,
+  searchConversation,
   saveMessage,
   saveConvo,
   getPersistedPrivateTextId,
@@ -167,6 +169,46 @@ router.use('/v1/conversations', conversations);
 router.use('/v1', openai);
 
 router.use(requireJwtAuth);
+router.use('/chat', async (req, res, next) => {
+  // Determine the scope before any denial can persist or echo a question.
+  // Empty-selection turns still belong to the MT binding, even after a rollback.
+  const body = req.body;
+  if (body?.mtProjectChat !== undefined || body?.project_chat !== undefined) {
+    return res.status(400).json({ code: 'UNSUPPORTED_CHAT_REQUEST' });
+  }
+  let controlled = body?.mtProject !== undefined;
+  if (!controlled && body) {
+    // Match the effective target used by the native controller, including
+    // the optional per-turn save index on an override.
+    const override =
+      typeof body.overrideConvoId === 'string'
+        ? body.overrideConvoId.split(Constants.COMMON_DIVIDER)[0]
+        : undefined;
+    const targets = new Set([
+      body.conversationId,
+      body.arg?.conversationId,
+      body.newConversationId,
+      override,
+    ]);
+    for (const id of targets) {
+      if (!isUUID.safeParse(id).success) continue;
+      try {
+        const existing = await searchConversation(id, 'mtProjectChat');
+        if (existing?.mtProjectChat === true) {
+          controlled = true;
+          break;
+        }
+      } catch {
+        return res.status(503).json({ code: 'CHAT_UNAVAILABLE' });
+      }
+    }
+  }
+  if (controlled && !webChat) {
+    return res.status(400).json({ code: 'UNSUPPORTED_CHAT_REQUEST' });
+  }
+  req._mtProjectChat = controlled;
+  next();
+});
 // Capture the short-lived trigger identity immediately after authentication. Downstream
 // middleware reads this stable decision instead of re-verifying an expired token.
 router.use((req, _res, next) => {

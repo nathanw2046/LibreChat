@@ -4,8 +4,8 @@ import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { launchedConversationFamily } from '@librechat/chat/react';
 import { Constants, QueryKeys, isForcedTemporaryRetention } from 'librechat-data-provider';
+import type { TEndpointsConfig, TStartupConfig } from 'librechat-data-provider';
 import type { ChatTurnsParams, TurnServices } from '@librechat/chat/react';
-import type { TEndpointsConfig } from 'librechat-data-provider';
 import {
   logger,
   requestChatFocus,
@@ -21,6 +21,7 @@ import useCodeApprovalMode from '~/hooks/Agents/useCodeApprovalMode';
 import useSetFilesToDelete from '~/hooks/Files/useSetFilesToDelete';
 import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { personalProjectChoice } from '~/store/personalProject';
 import useCodeWorkspace from '~/hooks/Agents/useCodeWorkspace';
 import { cancelUploads } from '~/hooks/Files/useFileHandling';
 import useUserKey from '~/hooks/Input/useUserKey';
@@ -108,6 +109,24 @@ export default function useTurnServices({
     getEphemeralAgent,
     getUserKey: getExpiry,
     getRouteProjectId: getRouteChatProjectId,
+    readPersonalSelection: () => {
+      const choice = store.get(personalProjectChoice);
+      if (!choice || index !== 0) return;
+      const startup = queryClient.getQueryData<TStartupConfig>([
+        QueryKeys.startupConfig,
+        true,
+        'default',
+      ]);
+      if (
+        choice.viewer !== auth.user?.id ||
+        (choice.conversation ?? 'new') !== (conversation?.conversationId ?? 'new') ||
+        startup?.mtWebChatHarness !== true ||
+        addedConversation
+      )
+        return null;
+      return choice.request;
+    },
+    clearPersonalSelection: () => store.set(personalProjectChoice, null),
     canSubmit: (submitted) => {
       const { config, addedConversation } = readiness.current;
       return (

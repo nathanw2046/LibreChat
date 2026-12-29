@@ -338,6 +338,10 @@ export default function ChatRoute() {
     if (endpointsQuery.isError) void endpointsQuery.refetch();
   };
 
+  const protectedChat =
+    conversationId !== Constants.NEW_CONVO &&
+    ((conversation?.conversationId === conversationId && conversation.mtProjectChat === true) ||
+      initialConvoQuery.data?.mtProjectChat === true);
   return (
     <ToolCallsMapProvider conversationId={conversation?.conversationId ?? ''}>
       {routeState.pending && (
@@ -355,6 +359,7 @@ export default function ChatRoute() {
       <div hidden={routeState.pending} className={routeState.pending ? 'hidden' : 'contents'}>
         <ChatView
           index={index}
+          projectHistoryKey={protectedChat ? JSON.stringify([user?.id, conversationId]) : undefined}
           project={verifiedChatProjectId ? projectQuery.data : undefined}
           routePending={routeState.pending || conversation == null}
           historyReady={

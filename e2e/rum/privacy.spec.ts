@@ -152,6 +152,25 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          path: '/api/agents/chat/MT%20Models',
+          method: 'POST',
+          requestBody: JSON.stringify({
+            text: 'read',
+            mtProject: { id: secret, files: [{ id: secret, version: secret }] },
+          }),
+          responseBody: JSON.stringify({ generation: secret }),
+          credential: true,
+        },
+        ...['/api/agents/chat/stream/123', '/api/agents/chat/status/123', '/api/messages/123'].map(
+          (path) => ({
+            path,
+            method: 'POST',
+            requestBody: '{}',
+            responseBody: JSON.stringify({ text: secret }),
+            credential: true,
+          }),
+        ),
+        {
           path: '/api/agents/chat',
           method: 'POST',
           requestBody: JSON.stringify({ text: 'normal-chat-request' }),

@@ -176,6 +176,23 @@ describe('Conversation Operations', () => {
       expect(savedConvo?.title).toBe('Test Conversation');
     });
 
+    it('accepts the anonymous MT marker only on a trusted initial insert', async () => {
+      const forged = await saveConvo(mockCtx, { ...mockConversationData, mtProjectChat: true });
+      expect(forged?.conversationId).toBe(mockConversationData.conversationId);
+      expect(forged?.mtProjectChat).toBeUndefined();
+      const existing = await saveConvo(mockCtx, mockConversationData, { mtProjectChat: true });
+      expect(existing?.mtProjectChat).toBeUndefined();
+      const project = { ...mockConversationData, conversationId: uuidv4() };
+      const created = await saveConvo(mockCtx, project, { mtProjectChat: true });
+      expect(created?.mtProjectChat).toBe(true);
+      const changed = await saveConvo(
+        mockCtx,
+        { ...project, mtProjectChat: false },
+        { unsetFields: { mtProjectChat: 1 } },
+      );
+      expect(changed?.mtProjectChat).toBe(true);
+    });
+
     it('rejects actor checkpoint ownership evidence through ordinary saves and imports', async () => {
       const forged = {
         agentEventActor: {

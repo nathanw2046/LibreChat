@@ -31,6 +31,7 @@ const convoSchema: Schema<IConversation> = new Schema(
       meiliIndex: true,
     },
     titleSetByUser: { type: Boolean },
+    mtProjectChat: { type: Boolean, immutable: true },
     titleRevision: { type: Number },
     user: {
       type: String,

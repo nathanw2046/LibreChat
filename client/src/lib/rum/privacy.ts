@@ -21,6 +21,8 @@ const HEADER_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.header\.(.+)$/i;
 const CREDENTIAL_HEADER = /authorization|cookie|apikey|token|signature|^xmtemployeereceipt$/i;
 const BODY_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.body$/i;
 const CREDENTIAL_ROUTES = [
+  /\/api\/agents\/chat\/(?:MT Models|status|stream)(?:\/|$)/i,
+  /\/api\/messages(?:\/|$)/i,
   /\/api\/agents\/projects(?:\/|$)/i,
   /\/oauth\/(?:google|facebook|openid|github|discord|apple|saml)(?:\/callback)?\/?$/i,
   /\/api\/(?:auth|keys|api-keys)(?:\/|$)/i,

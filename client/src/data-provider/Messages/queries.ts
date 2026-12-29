@@ -211,6 +211,9 @@ export async function loadConversationMessages(
     return messagesAtRequestStart ?? [];
   }
 
+  const projectChat =
+    queryClient.getQueryData<t.TConversation>([QueryKeys.conversation, id])?.mtProjectChat ===
+      true || findConvoInAllQueries(queryClient, id)?.mtProjectChat === true;
   const request = beginMessagesReplyFetch(
     queryClient,
     id,
@@ -220,6 +223,11 @@ export async function loadConversationMessages(
   try {
     result = await fetchConversationMessages(id);
   } catch (error) {
+    // An in-flight local update cannot override loss of access to a project.
+    if (projectChat) {
+      completeMessagesReplyFetch(queryClient, id, request, false);
+      throw error;
+    }
     const currentMessages = queryClient.getQueryData<t.TMessage[]>(queryKey);
     if (
       messagesAtRequestStart != null &&

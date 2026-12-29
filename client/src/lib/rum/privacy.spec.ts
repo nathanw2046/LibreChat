@@ -350,7 +350,7 @@ it.each([
 
 it.each([
   '/api/agents/chat',
-  '/api/messages',
+  '/api/messages-list',
   '/api/user',
   '/api/user/preferences',
   '/api/user/settings/favorites',
@@ -376,7 +376,7 @@ it.each([
   '/api/pull-requests/oauth-status',
   '/oauth-status',
   '/app/api/authors?next=/api/auth/refresh',
-  '/app/api/messages#/api/auth/refresh',
+  '/app/api/user#/api/auth/refresh',
 ])('preserves opted-in ordinary request bodies for %s', (pathname) => {
   const source = {
     'http.url': `https://librechat.example${pathname}`,
@@ -421,4 +421,20 @@ it('uses relative request URLs and ignores page, referrer, missing and invalid U
     }),
   ).toBe(false);
   expect(isCredentialRequest({})).toBe(false);
+});
+
+it.each([
+  '/api/agents/chat/MT%20Models',
+  '/api/agents/chat/stream/conversation',
+  '/api/agents/chat/status/conversation',
+  '/api/messages/conversation',
+  '/api/messages',
+])('never captures MT delivery bodies for %s', (path) => {
+  const base = { 'http.url': 'https://app.test/lc' + path };
+  const scoped = JSON.stringify({ text: 'read', mtProject: { id: 'private' } });
+  for (const body of [undefined, 'plain', scoped, [scoped]]) {
+    expect(
+      sanitizeSpanAttributes({ ...base, 'http.request.body': body, 'http.response.body': 'reply' }),
+    ).toEqual(base);
+  }
 });

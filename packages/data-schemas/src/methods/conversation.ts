@@ -313,6 +313,8 @@ export interface ConversationMethods {
     metadata?: {
       context?: string;
       unsetFields?: Record<string, number>;
+      /** MT-authenticated, server-only marker on first insert. */
+      mtProjectChat?: true;
       noUpsert?: boolean;
       createdAtOnInsert?: Date;
       preserveUpdatedAt?: boolean;
@@ -2443,6 +2445,8 @@ export function createConversationMethods(
     metadata?: {
       context?: string;
       unsetFields?: Record<string, number>;
+      /** MT-authenticated, server-only marker on first insert. */
+      mtProjectChat?: true;
       noUpsert?: boolean;
       createdAtOnInsert?: Date;
       preserveUpdatedAt?: boolean;
@@ -2467,6 +2471,7 @@ export function createConversationMethods(
       const appendMessageIds = metadata?.appendMessageIds;
       const update: Record<string, unknown> = { ...convo, user: userId };
       delete update.isTemporary;
+      delete update.mtProjectChat;
       delete update.expiredAt;
       /* Read-state fields are server-owned. A stale marker must never be reintroduced by a
        * metadata save after a real reply cleared it. */
@@ -2506,6 +2511,7 @@ export function createConversationMethods(
       delete unsetFields.lastResponseAt;
       delete unsetFields.initial_agent_id;
       delete unsetFields.titleSetByUser;
+      delete unsetFields.mtProjectChat;
       delete unsetFields.titleRevision;
       delete unsetFields.toolApprovalAllows;
       stripFields(unsetFields, LANE_PRIVATE_FIELDS);
@@ -2692,6 +2698,7 @@ export function createConversationMethods(
           initial_agent_id: initialAgentId,
           ...decisionOnInsert,
           ...retentionOnInsert,
+          ...(metadata?.mtProjectChat ? { mtProjectChat: true } : {}),
           ...(chatProjectIdOnInsert ? { chatProjectId: chatProjectIdOnInsert } : {}),
           ...(createdAtForInsert ? { createdAt: createdAtForInsert } : {}),
         };
@@ -3522,6 +3529,7 @@ export function createConversationMethods(
         delete sanitized.codeApprovalMode;
         delete sanitized.initial_agent_id;
         delete sanitized.toolApprovalAllows;
+        delete sanitized.mtProjectChat;
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
         delete sanitized.codeEnvironmentRevision;
         stripActorCheckpointFields(sanitized);
@@ -3940,7 +3948,7 @@ export function createConversationMethods(
            the sidebar lists archived and unarchived chats in the same session, and the
            active list also carries the unarchived pins beside them. */
         .select(
-          'conversationId endpoint title titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces',
+          'conversationId endpoint title titleSetByUser mtProjectChat titleRevision createdAt updatedAt archivedAt isArchived user model agent_id assistant_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces',
         )
         .sort(sortObj)
         .limit(pageSize + 1)

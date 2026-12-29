@@ -17,7 +17,13 @@ import {
   requireValid,
   status,
 } from './contract';
-import { authorizeConversation, serveHistory, projectFirst, verifyPredecessor } from './history';
+import {
+  authorizeConversation,
+  confirmProject,
+  serveHistory,
+  projectFirst,
+  verifyPredecessor,
+} from './history';
 import { getPreinspectedPrivateText } from '../../protection/private/submission';
 import { OpenIDFamilyError } from '../../auth/openid/familyErrors';
 import { projection, resumeState } from './projection';
@@ -220,6 +226,7 @@ export function createWebChat(
             return;
           }
           const resume = resumeState(current.snapshot);
+          if (current.snapshot.project_chat) await confirmProject(api, current.snapshot);
           json({
             active: true,
             streamId: parsed.data,
@@ -275,7 +282,7 @@ export function createWebChat(
           return;
         }
         await api.stream(bound, (frames, check, signal) =>
-          subscribe(res, current, store, req.query.resume === 'true', frames, check, signal),
+          subscribe(res, current, store, req.query.resume === 'true', frames, check, signal, api),
         );
       } catch (error) {
         fail(res, error);

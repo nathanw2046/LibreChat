@@ -264,6 +264,7 @@ export interface IConversation extends Document {
   conversationId: string;
   title?: string;
   titleSetByUser?: boolean;
+  mtProjectChat?: boolean;
   titleRevision?: number;
   user?: string;
   messages?: Types.ObjectId[];

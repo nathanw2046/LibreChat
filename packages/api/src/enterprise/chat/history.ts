@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Request, Response } from 'express';
-import type { Generation, command } from './contract';
+import type { Generation, Snapshot, command } from './contract';
 import type { projection } from './projection';
 import type { transport } from './transport';
 import {
@@ -11,6 +11,7 @@ import {
   checkSnapshot,
   history,
   requireValid,
+  status,
 } from './contract';
 
 type API = ReturnType<typeof transport>;
@@ -36,6 +37,7 @@ export async function projectFirst(
         !input.conversation_id &&
           !input.turn.parent &&
           view.response_message_id &&
+          !!snapshot.project_chat === !!input.project &&
           snapshot.user.text === input.turn.text &&
           snapshot.model === input.targets[0].model &&
           (view.state !== 'settled' || snapshot.status !== 'running'),
@@ -61,6 +63,39 @@ export async function projectFirst(
   }
 }
 
+/** Re-authorize after the last projection write. Never deliver an answer
+ * under a replacement generation or a downgraded public snapshot. */
+export async function confirmProject(api: API, expected: Snapshot) {
+  await api.request(
+    'status',
+    { conversation_id: expected.conversation_id },
+    status,
+    async (fresh) => {
+      requireValid('snapshot' in fresh);
+      const current = fresh.snapshot;
+      checkSnapshot(current, fresh);
+      checkSnapshot(current, expected);
+      requireValid(
+        current.project_chat === true &&
+          fresh.active === (current.status === 'running') &&
+          (fresh.active
+            ? fresh.state === 'started' || fresh.state === 'resumed'
+            : fresh.state === 'settled') &&
+          current.model === expected.model &&
+          current.user.message_id === expected.user.message_id &&
+          current.user.parent_message_id === expected.user.parent_message_id &&
+          current.user.text === expected.user.text &&
+          current.assistant.message_id === expected.assistant.message_id &&
+          current.public_seq >= expected.public_seq &&
+          (expected.status === 'running'
+            ? current.assistant.text.startsWith(expected.assistant.text)
+            : current.status === expected.status &&
+              current.assistant.text === expected.assistant.text),
+      );
+    },
+  );
+}
+
 export async function serveHistory(req: Request, res: Response, api: API, store: Store) {
   const scoped = req.params.conversationId != null;
   const source = scoped ? req.params : req.query;
@@ -78,6 +113,7 @@ export async function serveHistory(req: Request, res: Response, api: API, store:
       checkSnapshot(data.snapshot, { ...data.snapshot, conversation_id: conversationId });
       const all = await store.history(data, check);
       const messages = messageId ? all.filter((m) => m.messageId === messageId) : all;
+      if (data.snapshot.project_chat) await confirmProject(api, data.snapshot);
       res.json(scoped ? messages : { messages, nextCursor: null });
     },
   );
@@ -89,7 +125,7 @@ export async function serveHistory(req: Request, res: Response, api: API, store:
 export async function verifyPredecessor(api: API, store: Store, input: ReturnType<typeof command>) {
   const { conversation_id, turn } = input;
   if (!conversation_id || !turn.parent) return;
-  const parent = await store.verifyParent(conversation_id, turn.parent.message_id);
+  const parent = await store.verifyParent(conversation_id, turn.parent.message_id, !!input.project);
   if (!parent) return;
   input.expected_predecessor_created_at = await api.request(
     'history',
@@ -162,6 +198,12 @@ export async function authorizeConversation(req: Request, api: API, store: Store
   const metadata =
     req.method === 'POST' &&
     /^\/(?:seen|unread|update|pin|archive|archive\/all)\/?$/.test(req.path);
+  if (metadata && /^\/update\/?$/.test(req.path)) {
+    const parsed = id.safeParse(req.body?.arg?.conversationId);
+    if (!parsed.success || (await store.anchor(parsed.data)).mtProjectChat) {
+      throw new PortalError(409, 'UNSUPPORTED_CHAT_REQUEST');
+    }
+  }
   if (!read && !metadata) throw new PortalError(409, 'UNSUPPORTED_CHAT_REQUEST');
   await api.request('active', {}, active, async () => undefined);
 }
