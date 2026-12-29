@@ -47,6 +47,20 @@ export default function createPayload(submission: t.TSubmission) {
   };
 
   const endpoint = _e as s.EModelEndpoint;
+  // Never route a stale private selection through a different endpoint or scope.
+  if (
+    submission.mtProject &&
+    (String(endpoint) !== 'MT Models' ||
+      isTemporary ||
+      (conversationId && conversationId !== 'new' && conversation?.mtProjectChat !== true) ||
+      addedConvo ||
+      isRegenerate ||
+      isEdited ||
+      isContinued ||
+      compact)
+  ) {
+    throw new Error('UNSUPPORTED_CHAT_REQUEST');
+  }
   let server = generationServer(endpoint);
   if (s.isAssistantsEndpoint(endpoint)) {
     server =
@@ -57,6 +71,7 @@ export default function createPayload(submission: t.TSubmission) {
   const payload: t.TPayload = {
     ...userMessage,
     ...endpointOption,
+    mtProject: submission.mtProject,
     endpoint,
     addedConvo,
     isTemporary,

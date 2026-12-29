@@ -145,10 +145,21 @@ function Header({
       <div className={cn('flex shrink-0 items-center gap-2', hiddenBehindNav)}>
         {!readOnly &&
           !parentConversationId &&
-          routeConversationId === Constants.NEW_CONVO &&
+          (routeConversationId === Constants.NEW_CONVO ||
+            (!isNewChat &&
+              !isSubmitting &&
+              conversation?.conversationId === routeConversationId &&
+              conversation?.mtProjectChat === true)) &&
           startupConfig?.mtWebChatHarness === true &&
           !conversation?.agent_id &&
-          !conversation?.assistant_id && <Projects />}
+          !conversation?.assistant_id && (
+            <Projects
+              conversation={isNewChat ? undefined : routeConversationId}
+              canSelect={
+                String(conversation?.endpoint) === 'MT Models' && !conversation?.chatProjectId
+              }
+            />
+          )}
         {showTemporaryChat && <TemporaryChatIndicator />}
         {!isNewChat && <NewChat className={isSmallScreen ? undefined : 'hidden'} />}
         {sessionRail && parentConversationId == null && (

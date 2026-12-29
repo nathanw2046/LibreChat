@@ -36,6 +36,37 @@ const send = {
 };
 
 describe('single-lane admission', () => {
+  const ref = { id: 'item', version: 'V1' };
+  const mtProject = { id: 'P1', files: [ref] };
+  it('admits only explicit version references on a new MT chat', () => {
+    const input = command({ ...send, mtProject });
+    expect(input.project).toEqual(mtProject);
+    expect(input.turn).not.toHaveProperty('project');
+    expect(input.targets).toEqual([{ kind: 'model', model: send.model, mcp: { mode: 'off' } }]);
+    expect(command(send)).not.toHaveProperty('project');
+  });
+  it.each([
+    { project: mtProject },
+    { mtProject: { ...mtProject, owner: 'b' } },
+    { mtProject: { ...mtProject, files: [] } },
+    { mtProject: { ...mtProject, files: [ref, { ...ref, version: 'V2' }] } },
+    { mtProject: { ...mtProject, files: [{ ...ref, name: 'private' }] } },
+    {
+      mtProject: {
+        ...mtProject,
+        files: Array.from({ length: 11 }, (_, i) => ({ id: 'i' + i, version: 'v' })),
+      },
+    },
+    { mtProject, isTemporary: true },
+    { mtProject, project_chat: true },
+    { mtProjectChat: true },
+    { assistant_id: 'assistant' },
+    { mtProject, endpoint: 'Other' },
+    { mtProject, chatProjectId: 'native-id' },
+  ])('rejects incompatible or widened project scope %#', (change) => {
+    expect(() => command({ ...send, ...change })).toThrow();
+  });
+
   it.each([
     { ephemeralAgent: { mcp: ['managed'] } },
     { ephemeralAgent: { autoMcp: true } },
@@ -68,6 +99,9 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
   let revoked: boolean;
   let conflict: string | undefined;
   let denied: boolean;
+  let denyStatus: number;
+  let replaceStatus: number;
+  let oversize: boolean;
   let historyOverride: object | undefined;
   let pending: boolean;
   let projectLimit = 128;
@@ -273,7 +307,17 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
         }
         const op = req.params.op;
         calls.push({ op, payload: JSON.parse(body) });
-        if (denied) res.status(403).json({ error: { message: 'private' } });
+        const statusCount = calls.filter((c) => c.op === 'status').length;
+        if (op === 'start' && oversize) res.sendStatus(413);
+        else if (op === 'status' && replaceStatus === statusCount) {
+          const replacement = { ...ref(), generation_created_at: view.generation_created_at + 1 };
+          res.json({
+            ...replacement,
+            active: state !== 'settled',
+            snapshot: { ...view, generation_created_at: replacement.generation_created_at },
+          });
+        } else if (denied || (op === 'status' && denyStatus === statusCount))
+          res.status(403).json({ error: { message: 'private' } });
         else if (op === 'history') {
           const messages: object[] = [{ ...view.user, role: 'user' }];
           if (view.status !== 'running')
@@ -323,6 +367,15 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
             res.write('ta: ' + JSON.stringify(row) + '\n\n');
           }
           res.end();
+          if (view.project_chat) {
+            state = 'settled';
+            view = {
+              ...view,
+              public_seq: 1,
+              status: 'completed',
+              assistant: { ...view.assistant, text: 'Reviewed' },
+            };
+          }
         } else res.sendStatus(404);
       },
     );
@@ -394,6 +447,8 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     settleOnAbort = false;
     startOverride = undefined;
     denied = false;
+    denyStatus = replaceStatus = 0;
+    oversize = false;
     jest.spyOn(enterpriseAccess, 'employeeAppContext').mockReturnValue({ origin, token });
     await mongoose.models.OpenIDFamily.deleteMany({});
     await db.createOpenIDFamily({
@@ -498,6 +553,126 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     expect(result.status).toBe(403);
     expect(await result.text()).not.toContain('expense');
   });
+
+  const mtProject = {
+    id: 'private-project',
+    files: [{ id: 'private-entry', version: 'private-version' }],
+  };
+  it('blocks late binding on ordinary chats and rejects a missing marker before making any projection', async () => {
+    expect((await post(path, { ...send, mtProject })).status).toBe(503);
+    const conversationId = view.conversation_id;
+    expect(await mongoose.models.Message.countDocuments({ conversationId })).toBe(0);
+    expect((await post(path, send)).status).toBe(200);
+    await (await get(stream())).text();
+    expect(
+      (
+        await post(path, {
+          ...send,
+          conversationId,
+          parentMessageId: view.assistant.message_id,
+          mtProject,
+        })
+      ).status,
+    ).toBe(409);
+  });
+
+  it('preserves MT size refusals and blocks browser-controlled scope', async () => {
+    oversize = true;
+    expect((await post(path, { ...send, mtProject })).status).toBe(413);
+    expect(
+      (await project('view', { conversation: view.conversation_id, project: 'invoice' })).status,
+    ).toBe(400);
+    expect((await project('view', { conversation: view.conversation_id })).status).toBe(200);
+  });
+
+  it.each(['history', 'resume', 'status', 'created', 'final', 'replaced'])(
+    're-checks project authority after Mongo before %s delivery',
+    async (action) => {
+      view.project_chat = true;
+      expect((await post(path, { ...send, mtProject })).status).toBe(200);
+      denyStatus = action === 'history' ? 1 : 2;
+      if (action === 'final') denyStatus = 3;
+      if (action === 'replaced') {
+        denyStatus = 0;
+        replaceStatus = 2;
+      }
+      let result: Response;
+      if (action === 'history') result = await fetch(origin + '/messages/' + view.conversation_id);
+      else if (action === 'status') result = await get('/status/' + view.conversation_id);
+      else result = await get(stream() + (action === 'resume' ? '&resume=true' : ''));
+      if (action === 'final') {
+        // A prior authorized created packet may already be in flight. The
+        // failure closes the stream without delivering any assistant bytes.
+        const reader = result.body!.getReader();
+        let text = '';
+        await expect(
+          (async () => {
+            while (true) {
+              const row = await reader.read();
+              if (row.done) return;
+              text += new TextDecoder().decode(row.value);
+            }
+          })(),
+        ).rejects.toThrow();
+        expect(text).not.toMatch(/Reviewed|final/);
+        return;
+      }
+      expect(result.status).toBe(action === 'replaced' ? 503 : 403);
+      expect(await result.text()).not.toMatch(/First|Reviewed/);
+    },
+  );
+  it.each([false, true])(
+    'keeps all project content outside Mongo and supports explicit follow-up selection=%s',
+    async (select) => {
+      view.project_chat = true;
+      const first = await post(path, { ...send, mtProject });
+      expect(first.status).toBe(200);
+      const firstReceipt = await first.text();
+      const output = await (await get(stream())).text();
+      expect(output).toContain('Reviewed');
+      const restored = await fetch(origin + '/messages/' + view.conversation_id);
+      expect(restored.status).toBe(200);
+      expect(await restored.text()).toMatch(/Reviewed/);
+      expect(output).toContain('"mtProjectChat":true');
+      const parent = view.assistant.message_id;
+      next('Follow up', parent);
+      view.project_chat = true;
+      const second = await post(path, {
+        ...send,
+        ...(select && { mtProject }),
+        conversationId: view.conversation_id,
+        parentMessageId: parent,
+        clientRequestId: 'turn-next',
+        text: view.user.text,
+      });
+      expect(second.status).toBe(200);
+      const secondReceipt = await second.text();
+      const followUp = await (await get(stream())).text();
+      const filter = { conversationId: view.conversation_id };
+      const messages = await mongoose.models.Message.collection.find(filter).toArray();
+      expect(messages).toHaveLength(4);
+      const conversation = await mongoose.models.Conversation.collection.findOne(filter);
+      expect(conversation).not.toBeNull();
+      expect(calls[0].payload).toMatchObject({ project: mtProject });
+      expect(calls[0].payload).not.toHaveProperty('mtProject');
+      expect(conversation).toMatchObject({ title: 'Project chat', mtProjectChat: true });
+      expect(messages.map((m) => m.text)).toEqual(Array(4).fill('[Project chat]'));
+      expect(JSON.stringify([messages, conversation])).not.toMatch(/First|Follow up|Reviewed/);
+      expect(calls.filter((c) => c.op === 'start' && 'project' in c.payload)).toHaveLength(
+        select ? 2 : 1,
+      );
+      const publicData = JSON.stringify([
+        firstReceipt,
+        output,
+        secondReceipt,
+        followUp,
+        messages,
+        conversation,
+        calls.filter((c) => c.op !== 'start'),
+      ]);
+      expect(publicData).not.toMatch(/private-project|private-entry|private-version|"mtProject"/);
+    },
+  );
 
   it('projects an immutable first turn, deduplicates a reconnect, and submits only the approved parent', async () => {
     const result = await post(path, {
@@ -1001,6 +1176,8 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     expect(deniedRead.status).toBe(403);
     expect(await deniedRead.text()).not.toMatch(/Reviewed|private/);
     denied = false;
+    denyStatus = replaceStatus = 0;
+    oversize = false;
     await mongoose.models.Message.collection.updateOne(filter, { $set: { text: 'private' } });
     expect((await fetch(list)).status).toBe(503);
     expect((await mongoose.models.Message.findOne(filter)).text).toBe('private');
@@ -1060,6 +1237,8 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     denied = true;
     expect((await erase('', { conversationId })).status).toBe(403);
     denied = false;
+    denyStatus = replaceStatus = 0;
+    oversize = false;
     expect(
       await (await erase('', { conversationId, endpoint: 'other', thread_id: 'private' })).json(),
     ).toEqual({ arg: { conversationId } });

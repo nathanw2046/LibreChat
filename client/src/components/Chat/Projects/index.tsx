@@ -1,7 +1,9 @@
 import { useLayoutEffect, useRef } from 'react';
-import { FolderOpen } from 'lucide-react';
+import { useAtom } from 'jotai';
+import { FolderOpen, X } from 'lucide-react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
+  Alert,
   Button,
   OGDialog,
   OGDialogContent,
@@ -13,10 +15,13 @@ import {
   QueryKeys,
   ProjectRequestError,
   personalProjects,
+  personalSelectionLimits,
 } from 'librechat-data-provider';
-import type { PersonalProjectView } from 'librechat-data-provider';
+import type { PersonalProjectView, PersonalSelection } from 'librechat-data-provider';
 import type { OwnerProps } from '~/components/ProjectWorkspace/Owner';
 import useTemporaryChat from '~/hooks/Conversations/useTemporaryChat';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { personalProjectChoice } from '~/store/personalProject';
 import useDraft from '~/components/ProjectWorkspace/useDraft';
 import Owner from '~/components/ProjectWorkspace/Owner';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -68,15 +73,30 @@ function saveAs(file: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-function Panel({ viewer, onRevoked }: { viewer: string; onRevoked: () => void }) {
-  const [scope, setScope] = useDraft<Scope>({ revision: 1 });
+type PanelProps = {
+  viewer: string;
+  conversation?: string;
+  staged?: PersonalSelection;
+  onRevoked: () => void;
+  onSelect?: (request: PersonalSelection) => void;
+};
+
+function Panel({ viewer, conversation, staged, onRevoked, onSelect }: PanelProps) {
+  const t = useLocalize();
+  const [scope, setScope] = useDraft<Scope>({ revision: 1, project: staged?.id });
+  const [picked, pick] = useDraft<PersonalSelection | undefined>(staged);
   const [failures, countFailure] = useDraft(0);
   const active = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => active.current?.abort(), []);
 
   const load = useQuery({
-    queryKey: [QueryKeys.personalProjects, viewer, scope.project, scope.revision],
+    queryKey: [QueryKeys.personalProjects, viewer, conversation, scope.project, scope.revision],
     queryFn: async ({ signal }) => {
+      if (conversation) {
+        const current = await personalProjects.bound(conversation, signal);
+        if (scope.project && scope.project !== current.id) throw new ProjectRequestError(403);
+        return { projects: [{ id: current.id, name: current.name }], current };
+      }
       const { projects } = await personalProjects.list(signal);
       if (!scope.project) return { projects };
       if (!projects.some((row) => row.id === scope.project)) throw new ProjectRequestError(403);
@@ -140,7 +160,7 @@ function Panel({ viewer, onRevoked }: { viewer: string; onRevoked: () => void })
     return {
       state: 'ready' as const,
       project: { id: project, name: view.name, mode: 'personal' as const },
-      conversation: 'new',
+      conversation: conversation ?? 'new',
       revision: view.revision,
       archived: false,
       quota: {
@@ -150,23 +170,26 @@ function Panel({ viewer, onRevoked }: { viewer: string; onRevoked: () => void })
       },
       saveRevision: scope.revision,
       save: scope.saved ? ('saved' as const) : undefined,
-      onAdd(file: File) {
-        const meta = {
-          project,
-          revision: view.revision,
-          name: file.name.normalize(),
-          operation_id: crypto.randomUUID(),
-        };
-        mutate.mutate(async (signal) => {
-          await personalProjects.add(meta, file, signal);
-          return { project, saved: true };
-        });
-      },
+      onAdd: conversation
+        ? undefined
+        : (file: File) => {
+            const meta = {
+              project,
+              revision: view.revision,
+              name: file.name.normalize(),
+              operation_id: crypto.randomUUID(),
+            };
+            mutate.mutate(async (signal) => {
+              await personalProjects.add(meta, file, signal);
+              return { project, saved: true };
+            });
+          },
       files: view.files.map(({ id, name, version, size }) => ({
         id,
         name,
         version,
         size: formatFileSize(size),
+        usable: !!onSelect,
         onDownload() {
           mutate.mutate(async (signal) => {
             const blob = await personalProjects.download(
@@ -183,6 +206,27 @@ function Panel({ viewer, onRevoked }: { viewer: string; onRevoked: () => void })
     };
   }
   const { projects, current } = load.data;
+  const selected = picked && picked.id === current?.id ? picked.files : [];
+  const versions = new Map(selected.map((file) => [file.id, file.version]));
+  const matching = current?.files.filter((file) => versions.get(file.id) === file.version) ?? [];
+  const stale = selected.length !== matching.length;
+  const exceeds =
+    selected.length > personalSelectionLimits.count ||
+    matching.reduce((total, file) => total + file.size, 0) > personalSelectionLimits.bytes;
+  const turn =
+    current && onSelect && current.files.length > 0
+      ? {
+          scope: {
+            project: current.id,
+            conversation: conversation ?? 'new',
+            revision: current.revision,
+          },
+          selected: stale ? [] : selected,
+          onChange(files: readonly PersonalSelection['files'][number][]) {
+            pick({ id: current.id, files: [...files] });
+          },
+        }
+      : undefined;
   // Selecting a file can refocus the window. Recheck authority without
   // destroying a confirmed draft on a transient, unchanged HEAD refresh.
   return (
@@ -193,46 +237,91 @@ function Panel({ viewer, onRevoked }: { viewer: string; onRevoked: () => void })
           labels={labels}
           expected={{
             revision,
-            current:
-              current && scope.project
-                ? { project: scope.project, conversation: 'new', revision: current.revision }
-                : undefined,
+            current: current
+              ? {
+                  project: scope.project ?? current.id,
+                  conversation: conversation ?? 'new',
+                  revision: current.revision,
+                }
+              : undefined,
           }}
           view={{
             state: 'ready',
             projects,
             revision,
             current: current && files(current),
-            onOpen(project) {
-              setScope((before) => ({ project, revision: before.revision + 1 }));
-            },
-            onCreate(name) {
-              const key = crypto.randomUUID();
-              mutate.mutate(async (signal) => {
-                const created = await personalProjects.create(name.normalize(), key, signal);
-                return { project: created.id };
-              });
-            },
+            turn,
+            onOpen: conversation
+              ? undefined
+              : (project) => {
+                  pick(undefined);
+                  setScope((before) => ({ project, revision: before.revision + 1 }));
+                },
+            onCreate: conversation
+              ? undefined
+              : (name) => {
+                  const key = crypto.randomUUID();
+                  mutate.mutate(async (signal) => {
+                    const created = await personalProjects.create(name.normalize(), key, signal);
+                    return { project: created.id };
+                  });
+                },
           }}
         />
+        {turn && current && onSelect && (
+          <div className="bg-surface-primary sticky bottom-0 space-y-2 py-2">
+            {stale && <Alert variant="warning">{labels.unavailable}</Alert>}
+            {exceeds && <Alert variant="warning">{t('com_ui_personal_select_limit')}</Alert>}
+            <Button
+              type="button"
+              size="compact"
+              disabled={!selected.length || exceeds || stale || load.isFetching}
+              onClick={() => onSelect({ id: current.id, files: selected })}
+            >
+              {t('com_ui_personal_use')}
+            </Button>
+          </div>
+        )}
       </div>
     </>
   );
 }
 
-function Launcher({ viewer }: { viewer: string }) {
+function Launcher({
+  viewer,
+  conversation,
+  canSelect,
+}: {
+  viewer: string;
+  conversation?: string;
+  canSelect: boolean;
+}) {
   const t = useLocalize();
   const [open, setOpen] = useDraft(false);
+  const [choice, choose] = useAtom(personalProjectChoice);
+  const staged =
+    canSelect && choice?.viewer === viewer && choice.conversation === conversation
+      ? choice.request
+      : undefined;
+  useLayoutEffect(() => () => choose(null), [choose, canSelect]);
+  function revoke() {
+    choose(null);
+    setOpen(false);
+  }
   const allowed = useQuery({
-    queryKey: [QueryKeys.personalProjects, viewer, 'enabled'],
-    queryFn: async ({ signal }) => (await personalProjects.list(signal)).enabled,
-    onError: () => setOpen(false),
+    queryKey: [QueryKeys.personalProjects, viewer, 'enabled', conversation],
+    queryFn: async ({ signal }) =>
+      conversation
+        ? !!(await personalProjects.bound(conversation, signal))
+        : (await personalProjects.list(signal)).enabled,
+    onError: revoke,
     retry: false,
     cacheTime: 0,
     refetchOnWindowFocus: 'always',
   });
   if (!allowed.isSuccess || !allowed.data) return null;
   const title = t('com_ui_your_projects');
+  const count = staged?.files.length;
   return (
     <>
       <Button
@@ -240,20 +329,47 @@ function Launcher({ viewer }: { viewer: string }) {
         variant="outline"
         size="compact"
         data-testid="project-open"
-        aria-label={title}
+        aria-label={count ? title + ' (' + count + ')' : title}
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
       >
         <FolderOpen className="size-4" aria-hidden />
         <span className="hidden md:inline">{title}</span>
+        {!!count && <span className="tabular-nums">{count}</span>}
       </Button>
+      {staged && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="compact"
+          onClick={() => choose(null)}
+          aria-label={t('com_ui_personal_clear')}
+        >
+          <X aria-hidden className="size-4" />
+        </Button>
+      )}
       <OGDialog open={open} onOpenChange={setOpen}>
         <OGDialogContent className="flex max-h-[85dvh] w-11/12 max-w-xl flex-col">
           <OGDialogHeader>
             <OGDialogTitle>{title}</OGDialogTitle>
           </OGDialogHeader>
           <div data-private-projects="" className="min-h-0 space-y-3 overflow-y-auto">
-            {open && <Panel viewer={viewer} onRevoked={() => setOpen(false)} />}
+            {open && (
+              <Panel
+                viewer={viewer}
+                conversation={conversation}
+                staged={staged}
+                onRevoked={revoke}
+                onSelect={
+                  canSelect
+                    ? (request) => {
+                        choose({ viewer, conversation, request });
+                        setOpen(false);
+                      }
+                    : undefined
+                }
+              />
+            )}
           </div>
         </OGDialogContent>
       </OGDialog>
@@ -261,9 +377,24 @@ function Launcher({ viewer }: { viewer: string }) {
   );
 }
 
-export default function Projects() {
+export default function Projects({
+  canSelect = false,
+  conversation,
+}: {
+  canSelect?: boolean;
+  conversation?: string;
+}) {
+  const { addedConversation } = useChatSettings();
   const { user } = useAuthContext();
   const { show, isTemporary } = useTemporaryChat();
-  if (!user?.id || !show || isTemporary) return null;
-  return <Launcher key={user.id} viewer={user.id} />;
+  const selection = canSelect && !addedConversation;
+  if (!user?.id || isTemporary || (conversation ? !selection : !show)) return null;
+  return (
+    <Launcher
+      key={JSON.stringify([user.id, conversation])}
+      viewer={user.id}
+      conversation={conversation}
+      canSelect={selection}
+    />
+  );
 }

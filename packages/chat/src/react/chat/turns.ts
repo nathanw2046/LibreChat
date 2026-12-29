@@ -223,6 +223,29 @@ export function useTurns(
       return false;
     }
 
+    const personal = services.readPersonalSelection?.();
+    if (
+      personal === null ||
+      (personal &&
+        (String(endpoint) !== 'MT Models' ||
+          (isExistingConversation && conversation?.mtProjectChat !== true) ||
+          services.isTemporary ||
+          regenerateShaped ||
+          isContinued ||
+          isEdited ||
+          isUserEdit ||
+          addedConvo ||
+          availableFileCount ||
+          overrideQueuedMessageOrigin ||
+          overrideRecoverySteerId ||
+          overrideConvoId ||
+          overrideUserMessageId ||
+          conversation?.agent_id ||
+          conversation?.assistant_id ||
+          conversation?.chatProjectId ||
+          services.getRouteProjectId()))
+    )
+      return false;
     setShowStopButton(false);
 
     const convoKey = conversationId ?? Constants.NEW_CONVO;
@@ -369,6 +392,10 @@ export function useTurns(
     askInFlightRef.current = true;
     setSubmissionStart(Date.now());
     store.set(launchedConversationFamily(index), submission.conversation);
+    if (personal) {
+      submission.mtProject = personal;
+      services.clearPersonalSelection?.();
+    }
     setSubmission(submission);
     logger.dir('message_stream', {
       conversationId,

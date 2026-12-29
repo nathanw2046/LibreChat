@@ -25,6 +25,44 @@ const previewedResponse = {
 } as unknown as TMessage;
 
 describe('createPayload', () => {
+  it('keeps private project references only on the submitted command across retries', () => {
+    const mtProject = { id: 'private-id', files: [{ id: 'entry', version: 'v2' }] };
+    const submission = {
+      userMessage: { text: 'read' },
+      conversation: { conversationId: 'new', endpoint: 'MT Models' },
+      endpointOption: { endpoint: 'MT Models' },
+      mtProject,
+      clientRequestId: 'first-turn',
+    } as unknown as TSubmission;
+    const { server, payload } = createPayload(submission);
+    expect(server).not.toContain(mtProject.id);
+    expect(payload.mtProject).toEqual(mtProject);
+    expect(() => createPayload({ ...submission, isTemporary: true })).toThrow(
+      'UNSUPPORTED_CHAT_REQUEST',
+    );
+    expect(() =>
+      createPayload({
+        ...submission,
+        endpointOption: { ...submission.endpointOption, endpoint: EModelEndpoint.agents },
+      }),
+    ).toThrow('UNSUPPORTED_CHAT_REQUEST');
+    const existing = {
+      ...submission,
+      conversation: { ...submission.conversation, conversationId: 'convo-1' },
+    };
+    expect(() => createPayload(existing)).toThrow('UNSUPPORTED_CHAT_REQUEST');
+    const follow = createPayload({
+      ...existing,
+      conversation: { ...existing.conversation, mtProjectChat: true },
+    });
+    expect(follow.payload.mtProject).toEqual(mtProject);
+    expect(follow.payload).not.toHaveProperty('mtProjectChat');
+    expect(createPayload(submission).payload).toEqual(payload);
+    expect(JSON.stringify([submission.userMessage, submission.conversation])).not.toContain(
+      mtProject.id,
+    );
+  });
+
   it.each([
     ['regenerate', { isRegenerate: true }],
     ['continue', { isEdited: true, isContinued: true }],

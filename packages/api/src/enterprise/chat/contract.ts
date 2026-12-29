@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Constants } from 'librechat-data-provider';
+import { Constants, personalSelection } from 'librechat-data-provider';
 
 export const endpoint = 'MT Models';
 export const id = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
@@ -13,6 +13,7 @@ const snapshot = z
   .object({
     ...cursor,
     type: z.literal('snapshot'),
+    project_chat: z.literal(true).optional(),
     conversation_id: id,
     generation_created_at: millis,
     status: z.enum(['running', ...terminal.options]),
@@ -137,7 +138,12 @@ const submission = z.object({
   overrideUserMessageId: absent,
   addedConvo: absent,
   agent_id: absent,
+  assistant_id: absent,
+  project_chat: z.never().optional(),
+  mtProjectChat: z.never().optional(),
   chatProjectId: absent,
+  project: absent,
+  mtProject: personalSelection.optional(),
   recoverySteerId: absent,
   scheduleId: absent,
   spec: absent,
@@ -173,6 +179,7 @@ export function command(body: unknown) {
   if (!!parent !== !!conversation) throw new PortalError(400, 'INVALID_CHAT_PARENT');
   return {
     client_request_id: value.clientRequestId,
+    ...(value.mtProject && { project: value.mtProject }),
     expected_predecessor_created_at: value.expectedPredecessorCreatedAt ?? undefined,
     conversation_id: conversation ?? undefined,
     is_temporary: conversation ? undefined : false,

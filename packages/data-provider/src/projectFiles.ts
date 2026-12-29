@@ -24,11 +24,30 @@ const project = z.object({ id, name }).strict();
 const version = z.object({ id, version: id }).strict();
 const file = version.extend({ name: filename, size }).strict();
 
+// The MT gateway rechecks byte lengths and access under the current owner.
+export const personalSelectionLimits = { count: 10, bytes: 64 * 1024 } as const;
+export const personalSelection = z
+  .object({
+    id,
+    files: z
+      .array(version)
+      .min(1)
+      .max(personalSelectionLimits.count)
+      .refine((refs) => new Set(refs.map((ref) => ref.id)).size === refs.length),
+  })
+  .strict();
+export type PersonalSelection = z.infer<typeof personalSelection>;
+
 export const projectFiles = {
   request: {
     list: z.object({}).strict(),
     create: z.object({ name, operation_id: id }).strict(),
-    view: z.object({ project: id }).strict(),
+    view: z.union([
+      z.object({ project: id }).strict(),
+      z
+        .object({ conversation: z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/) })
+        .strict(),
+    ]),
     add: z.object({ name: filename, operation_id: id, revision: id, project: id }).strict(),
     download: z.object({ project: id, entry: id, version: id }).strict(),
   },
@@ -101,6 +120,11 @@ export const personalProjects = {
     const view = projectFiles.response.view.parse(await result.json());
     if (view.id !== project) throw new ProjectRequestError(503);
     return view;
+  },
+  async bound(conversation: string, signal?: AbortSignal) {
+    const input = projectFiles.request.view.parse({ conversation });
+    const result = await send('view', input, signal);
+    return projectFiles.response.view.parse(await result.json());
   },
   async add(meta: Add, original: File, signal: AbortSignal) {
     // Only the first LF is framing. Preserve the entire original, including a BOM and CRLFs.

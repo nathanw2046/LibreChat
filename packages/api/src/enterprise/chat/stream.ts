@@ -3,10 +3,12 @@ import { ActivityLabelEvents, StepEvents, StepTypes } from 'librechat-data-provi
 import type { Response } from 'express';
 import type { Generation, Event, Snapshot } from './contract';
 import type { projection } from './projection';
+import type { transport } from './transport';
 import type { Check } from './transport';
 import { checkSnapshot, requireValid } from './contract';
 import { userMessage, resumeState } from './projection';
 import { describeCreatedTurn } from '../../agents/turn';
+import { confirmProject } from './history';
 
 export async function subscribe(
   res: Response & { flush?: () => void },
@@ -16,6 +18,7 @@ export async function subscribe(
   frames: AsyncIterable<Event>,
   check: Check,
   signal: AbortSignal,
+  api: ReturnType<typeof transport>,
 ) {
   let current: Snapshot | undefined;
   let sequence = -1;
@@ -48,7 +51,8 @@ export async function subscribe(
       checkSnapshot(event, expected);
       const prior = expected.snapshot;
       requireValid(
-        event.model === prior.model &&
+        event.project_chat === prior.project_chat &&
+          event.model === prior.model &&
           event.user.message_id === prior.user.message_id &&
           event.user.parent_message_id === prior.user.parent_message_id &&
           event.user.text === prior.user.text &&
@@ -61,6 +65,7 @@ export async function subscribe(
       current = event;
       sequence = event.public_seq;
       if (!resume) {
+        if (event.project_chat) await confirmProject(api, event);
         await write({
           created: true,
           streamId: event.conversation_id,
@@ -69,6 +74,7 @@ export async function subscribe(
         });
       }
       if (resume || event.assistant.text) {
+        if (event.project_chat) await confirmProject(api, event);
         await write({ sync: true, resumeState: resumeState(event), pendingEvents: [] });
       }
       continue;
@@ -90,7 +96,9 @@ export async function subscribe(
         assistant: { ...current.assistant, text: event.text },
       };
       checkSnapshot(result, expected);
-      await write(await store.persist(result, check));
+      const packet = await store.persist(result, check);
+      if (result.project_chat) await confirmProject(api, result);
+      await write(packet);
       res.end();
       return;
     }
@@ -109,6 +117,8 @@ export async function subscribe(
       });
       continue;
     }
+    // Hold controlled text until its complete snapshot has passed the final check.
+    if (current.project_chat) continue;
     const responseId = current.assistant.message_id;
     if (!stepStarted) {
       stepStarted = true;

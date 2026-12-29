@@ -5,7 +5,7 @@ const {
   stampPrivateTextMessage,
   savePrivateTextMessage,
 } = require('@librechat/api');
-const { getResponseSender, Constants } = require('librechat-data-provider');
+const { getResponseSender, Constants, ViolationTypes } = require('librechat-data-provider');
 const { sendError } = require('~/server/middleware/error');
 const { saveMessage } = require('~/models');
 
@@ -26,6 +26,10 @@ const { saveMessage } = require('~/models');
  * @throws {Error} Throws an error if there's an issue saving the message or sending the error.
  */
 const denyRequest = async (req, res, errorMessage) => {
+  if (req._mtProjectChat === true || req.resolvedConversation?.mtProjectChat === true) {
+    const limited = errorMessage?.type === ViolationTypes.MESSAGE_LIMIT;
+    return res.status(limited ? 429 : 403).json({ code: 'CHAT_ACCESS_DENIED' });
+  }
   if (rejectUnprotectedDeniedMessage(req, res)) {
     return;
   }

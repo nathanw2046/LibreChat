@@ -90,6 +90,9 @@ export type TurnServices = {
   getUserKey: () => string | undefined;
   /** The project the route scopes a new chat to. */
   getRouteProjectId: () => string | null;
+  /** One-shot personal inputs for an ordinary MT chat. Null refuses a stale choice. */
+  readPersonalSelection?: () => TSubmission['mtProject'] | null;
+  clearPersonalSelection?: () => void;
   /**
    * Storage read, called once per send: the raw values a send's code decision is computed from,
    * as the app holds them. The package derives the decision; see `resolveTurnCode`.

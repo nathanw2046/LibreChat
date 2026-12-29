@@ -23,6 +23,7 @@ import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
 import { preloadMessages, renderMessages } from './Messages/load';
 import ConversationStarters from './Input/ConversationStarters';
+import ProjectHistory from './Projects/History';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
@@ -41,6 +42,7 @@ import store from '~/store';
 type ChatViewProps = {
   index?: number;
   project?: TChatProject;
+  projectHistoryKey?: string;
   /** The route is loading another conversation, or failed to. */
   routePending?: boolean;
   historyReady?: boolean;
@@ -254,14 +256,25 @@ function ChatView(props: ChatViewProps) {
 
   return (
     <ChatSessionProvider index={index} conversationId={conversationId} historyReady={historyReady}>
-      {({ messages, isLoading }) => (
-        <ChatViewPane
-          {...props}
-          conversationId={conversationId}
-          messages={messages}
-          isLoading={isLoading}
-        />
-      )}
+      {({ messages, isLoading }) => {
+        // Keep the session (and its one submission effect) mounted when the
+        // first authorized final binds the project. Only gate the readers.
+        const pane = (
+          <ChatViewPane
+            {...props}
+            conversationId={conversationId}
+            messages={messages}
+            isLoading={isLoading}
+          />
+        );
+        return props.projectHistoryKey && conversationId ? (
+          <ProjectHistory key={props.projectHistoryKey} conversationId={conversationId}>
+            {pane}
+          </ProjectHistory>
+        ) : (
+          pane
+        );
+      }}
     </ChatSessionProvider>
   );
 }

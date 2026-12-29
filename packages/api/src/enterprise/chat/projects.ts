@@ -155,7 +155,7 @@ export async function personalProject(req: Request, res: Response, api: Api) {
     case '/projects/view': {
       const input = validate(request.view, req.body);
       await api.request('projects/view', input, response.view, async (data) => {
-        requireValid(input.project === data.id);
+        requireValid(!('project' in input) || input.project === data.id);
         res.json(data);
       });
       break;

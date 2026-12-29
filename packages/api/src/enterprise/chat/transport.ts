@@ -95,7 +95,7 @@ async function failure(response: globalThis.Response): Promise<never> {
   } else {
     await response.body?.cancel().catch(() => undefined);
   }
-  const status = [400, 401, 403, 404, 409, 410, 422, 429, 503, 504].includes(response.status)
+  const status = [400, 401, 403, 404, 409, 410, 413, 422, 429, 503, 504].includes(response.status)
     ? response.status
     : 503;
   throw new PortalError(status, 'CHAT_REQUEST_FAILED');

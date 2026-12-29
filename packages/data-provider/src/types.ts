@@ -24,6 +24,7 @@ import type {
 import type { BalanceRefillMode, RefillIntervalUnit } from './balance';
 import type { StatefulCodeEnvironment } from './stateful-code';
 import type { CodeApprovalMode } from './code/approval';
+import type { PersonalSelection } from './projectFiles';
 import type { EToolResources } from './types/tools';
 import type { SettingDefinition } from './generate';
 import type { TMinimalFeedback } from './feedback';
@@ -147,6 +148,7 @@ export type TEphemeralAgent = {
 
 export type TPayload = Partial<TMessage> &
   Partial<TEndpointOption> & {
+    mtProject?: PersonalSelection;
     isContinued: boolean;
     isRegenerate?: boolean;
     /** Manual context compaction: summarize the branch up to `parentMessageId`
@@ -204,6 +206,8 @@ export type TEditedContent =
     };
 
 export type TSubmission = {
+  /** Request-only exact input references. Never copy to messages or conversation metadata. */
+  mtProject?: PersonalSelection;
   userMessage: TMessage;
   isEdited?: boolean;
   isContinued?: boolean;

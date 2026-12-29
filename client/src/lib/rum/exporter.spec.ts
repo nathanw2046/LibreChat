@@ -67,7 +67,9 @@ it.each([
   ['/api/auth/refresh', true],
   ['/librechat/api/mcp/oauth/tokens/flow-123', true],
   ['/api/keys', true],
-  ['/api/messages', false],
+  ['/api/messages', true],
+  ['/api/agents/chat/stream/123', true],
+  ['/api/agents/chat', false],
 ])('applies the body policy to every attribute bag for %s', (path, sensitive) => {
   const context = { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), traceFlags: 1 };
   const bodies = {
