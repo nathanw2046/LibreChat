@@ -5,7 +5,11 @@ type Project = { id: string; name: string } & (
   | { mode: 'dedicated'; employee: string }
 );
 
-type Entry = {
+export type Operation = 'move' | 'copy' | 'delete';
+
+export type Entry = {
+  /** For a folder the host must cover its entire subtree, including unloaded entries. */
+  operations?: readonly Operation[];
   id: string;
   name: string;
   onHistory?: () => void;
@@ -14,6 +18,8 @@ type Entry = {
   | {
       kind: 'file';
       origin: 'input' | 'output' | 'reference';
+      usable?: boolean;
+      preview?: string;
       version: string;
       size: string;
       modifiedBy: string;
@@ -23,7 +29,26 @@ type Entry = {
     }
 );
 
+export type Folder = {
+  id: string;
+  name: string;
+  children: readonly Folder[];
+  onOpen: () => void;
+};
+
+export type Selection = {
+  entries: readonly Entry[];
+} & ({ operation: 'delete' } | { operation: 'move' | 'copy'; target: string });
+
 export type Directory = {
+  id?: string;
+  tree?: readonly Folder[];
+  /** Only request a preview. The visible directory is never a plan for a subtree. */
+  management?: {
+    targets: readonly { id: string; path: string }[];
+    onPreview: (selection: Selection) => void;
+  };
+  onUse?: (files: readonly Extract<Entry, { kind: 'file' }>[], mode: 'focus' | 'exclusive') => void;
   tab: 'files';
   ancestors: readonly { id: string; name: string; onOpen: () => void }[];
   name: string;
@@ -31,38 +56,42 @@ export type Directory = {
   onMore?: () => void;
 };
 
-type Scope = { kind: 'project' } | { kind: 'folder' | 'file'; path: string };
+export type Scope = { kind: 'project' } | { kind: 'folder' | 'file'; path: string };
 
 export type History = {
   tab: 'history';
   scope: Scope;
+  onProject?: () => void;
   checkpoints: readonly {
     version: string;
     actor: string;
     time: string;
     summary: string;
     pinned?: boolean;
+    unavailable?: 'expiredVersion' | 'blocked' | 'conflict';
     onPreview?: () => void;
   }[];
   onMore?: () => void;
 };
 
-type Change = {
+export type Change = {
   id: string;
   path: string;
   original?: boolean;
   /** Authorized, bounded plain text, e.g. a hunk or a workbook region comparison. */
   comparison: string;
+  values?: { before: string; after: string };
   limitation?: string;
 } & ({ kind: 'added' | 'modified' | 'deleted' } | { kind: 'moved'; from: string });
 
-export type Decision = 'approve' | 'adjust' | 'reject' | 'restore' | 'cancel';
+export type Decision = 'approve' | 'adjust' | 'reject' | 'restore' | 'cancel' | 'apply';
 
 export type Review = {
   tab: 'review';
 } & (
   | {
       state:
+        | 'failed'
         | 'emptyReview'
         | 'checking'
         | 'adjusting'
@@ -77,6 +106,8 @@ export type Review = {
   | { state: 'published'; version: string }
   | ({
       state: 'pending';
+      /** Require a complete, currently viewable impact list before showing any of it. */
+      complete: boolean;
       /** The host replaces the entire batch, including this identity, on reissue. */
       batch: string;
       baseline: string;
@@ -84,7 +115,11 @@ export type Review = {
       changes: readonly Change[];
       canApply: boolean;
       onDecision: (batch: string, decision: Decision) => void;
-    } & ({ kind: 'proposal' } | { kind: 'restore'; scope: Scope; source: string }))
+    } & (
+      | { kind: 'proposal' }
+      | { kind: 'restore'; scope: Scope; source: string }
+      | { kind: 'management'; operation: Operation }
+    ))
 );
 
 export type Panel = Directory | History | Review;
@@ -101,6 +136,7 @@ export type Ready = {
   panel: Panel;
   onSwitch: (id: string) => void;
   onTab: (tab: Panel['tab']) => void;
+  onArchive?: () => void;
   onChat?: () => void;
   onUpload?: () => void;
   onCreate?: () => void;
@@ -108,8 +144,8 @@ export type Ready = {
 
 export type WorkspaceView =
   | { state: 'disabled' | 'loading' | 'revoked' }
-  | { state: 'error'; onRetry: () => void }
-  | { state: 'empty'; onCreate?: () => void }
+  | { state: 'error'; revision: string; onRetry: () => void }
+  | { state: 'empty'; revision: string; onCreate?: () => void }
   | Ready;
 
 /** PW-only strings are provided by the host until its locale keys are integrated. */
@@ -143,6 +179,32 @@ export type Labels = Record<
   | 'run'
   | 'from'
   | 'to'
-  | 'restoreImpact',
+  | 'restoreImpact'
+  | 'archive'
+  | 'unarchive'
+  | 'tree'
+  | 'searchFiles'
+  | 'searchChanges'
+  | 'loaded'
+  | 'selected'
+  | 'selectVisible'
+  | 'move'
+  | 'copy'
+  | 'delete'
+  | 'destination'
+  | 'management'
+  | 'mixed'
+  | 'focus'
+  | 'exclusive'
+  | 'clearFilters'
+  | 'risk'
+  | 'total'
+  | 'before'
+  | 'after'
+  | 'restoreNote'
+  | 'expiredVersion'
+  | 'current'
+  | 'restricted'
+  | 'expand',
   string
 >;
