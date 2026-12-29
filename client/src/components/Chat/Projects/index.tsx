@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
-import { useAtom } from 'jotai';
 import { FolderOpen, X } from 'lucide-react';
+import { useAtom, useAtomValue } from 'jotai';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   Alert,
@@ -23,6 +23,7 @@ import useTemporaryChat from '~/hooks/Conversations/useTemporaryChat';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { personalProjectChoice } from '~/store/personalProject';
 import useDraft from '~/components/ProjectWorkspace/useDraft';
+import { chatAttachments } from '~/store/chatAttachments';
 import Owner from '~/components/ProjectWorkspace/Owner';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { formatFileSize } from '~/utils/files';
@@ -387,7 +388,8 @@ export default function Projects({
   const { addedConversation } = useChatSettings();
   const { user } = useAuthContext();
   const { show, isTemporary } = useTemporaryChat();
-  const selection = canSelect && !addedConversation;
+  const attachmentCount = useAtomValue(chatAttachments)?.items.length ?? 0;
+  const selection = canSelect && !addedConversation && attachmentCount === 0;
   if (!user?.id || isTemporary || (conversation ? !selection : !show)) return null;
   return (
     <Launcher

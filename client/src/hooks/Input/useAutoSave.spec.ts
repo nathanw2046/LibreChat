@@ -88,6 +88,23 @@ beforeEach(() => {
 });
 
 describe('useAutoSave — conversation switching', () => {
+  it('does not persist private drafts or load native file ids', () => {
+    const textAreaRef = makeTextAreaRef('private-input');
+    const { unmount } = renderHook(() =>
+      useAutoSave({
+        privateComposer: true,
+        textAreaRef,
+        conversationId: 'new',
+        files: new Map(),
+        setFiles: jest.fn(),
+      }),
+    );
+    unmount();
+    expect(mockSetDraft).not.toHaveBeenCalled();
+    expect(mockGetDraft).not.toHaveBeenCalled();
+    expect(JSON.stringify(localStorage)).not.toContain('private-input');
+  });
+
   it('recovers blocked pending drafts when this document sweeps an expired foreign lease', async () => {
     jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
     try {

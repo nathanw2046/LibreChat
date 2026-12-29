@@ -1,4 +1,5 @@
 import React from 'react';
+import { getDefaultStore } from 'jotai';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import {
   megabyte,
@@ -10,6 +11,7 @@ import {
 } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
 import { setFileSearchChoice, clearFileSearchChoices } from '~/utils/choices';
+import { chatAttachments } from '~/store/chatAttachments';
 
 type MockUploadMutationOptions = {
   onSuccess?: (
@@ -134,7 +136,7 @@ jest.mock('~/store', () => ({
 
 jest.mock('@tanstack/react-query', () => ({
   useQueryClient: jest.fn(() => ({
-    getQueryData: jest.fn(),
+    getQueryData: jest.fn(() => ({ mtWebChatHarness: mockConversation?.endpoint === 'MT Models' })),
     refetchQueries: jest.fn(),
   })),
 }));
@@ -276,6 +278,37 @@ describe('useFileHandling', () => {
   });
 
   const loadHook = async () => (await import('../useFileHandling')).default;
+
+  it('routes raw MT originals to the owning composer before transformations, never falling back', async () => {
+    mockConversation = { conversationId: 'new', endpoint: 'MT Models' };
+    const add = jest.fn((input: File[]) => input.length > 0);
+    const file = new File(['image'], 'raw.png', { type: 'image/png' });
+    const useFileHandling = await loadHook();
+    const { result } = renderHook(() => useFileHandling());
+    getDefaultStore().set(chatAttachments, {
+      viewer: 'owner',
+      conversation: 'new',
+      items: [],
+      add,
+      remove: jest.fn(),
+      clear: jest.fn(),
+      retry: jest.fn(),
+    });
+    try {
+      await act(async () => {
+        expect(await result.current.handleFiles([file])).toBe(true);
+      });
+    } finally {
+      getDefaultStore().set(chatAttachments, null);
+    }
+    await act(async () => {
+      expect(await result.current.handleFiles([file])).toBe(false);
+    });
+    expect(add.mock.calls[0][0][0]).toBe(file);
+    expect(mockMutate).not.toHaveBeenCalled();
+    expect(mockResizeImageIfNeeded).not.toHaveBeenCalled();
+    expect(mockProcessFileForUpload).not.toHaveBeenCalled();
+  });
 
   it('requests recovery for the caught HEIC helper import failure without starting an upload', async () => {
     mockHeicModuleError = new TypeError(

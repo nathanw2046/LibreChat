@@ -1,4 +1,5 @@
 import type * as t from './types';
+import { attachmentIds } from './chatAttachments';
 import { EndpointURLs } from './config';
 import * as s from './schemas';
 
@@ -49,10 +50,18 @@ export default function createPayload(submission: t.TSubmission) {
   const endpoint = _e as s.EModelEndpoint;
   // Never route a stale private selection through a different endpoint or scope.
   if (
-    submission.mtProject &&
+    (submission.mtProject || submission.mtAttachmentIds) &&
     (String(endpoint) !== 'MT Models' ||
       isTemporary ||
-      (conversationId && conversationId !== 'new' && conversation?.mtProjectChat !== true) ||
+      (submission.mtProject &&
+        conversationId &&
+        conversationId !== 'new' &&
+        conversation?.mtProjectChat !== true) ||
+      (submission.mtAttachmentIds &&
+        (submission.mtProject ||
+          conversation?.mtProjectChat ||
+          !attachmentIds.safeParse(submission.mtAttachmentIds).success ||
+          userMessage.files?.length)) ||
       addedConvo ||
       isRegenerate ||
       isEdited ||
@@ -72,6 +81,7 @@ export default function createPayload(submission: t.TSubmission) {
     ...userMessage,
     ...endpointOption,
     mtProject: submission.mtProject,
+    mtAttachmentIds: submission.mtAttachmentIds,
     endpoint,
     addedConvo,
     isTemporary,

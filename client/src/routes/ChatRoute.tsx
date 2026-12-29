@@ -340,8 +340,10 @@ export default function ChatRoute() {
 
   const protectedChat =
     conversationId !== Constants.NEW_CONVO &&
-    ((conversation?.conversationId === conversationId && conversation.mtProjectChat === true) ||
-      initialConvoQuery.data?.mtProjectChat === true);
+    ((conversation?.conversationId === conversationId &&
+      (conversation.mtProjectChat === true || conversation.mtAttachmentChat === true)) ||
+      initialConvoQuery.data?.mtProjectChat === true ||
+      initialConvoQuery.data?.mtAttachmentChat === true);
   return (
     <ToolCallsMapProvider conversationId={conversation?.conversationId ?? ''}>
       {routeState.pending && (

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useMemo, useState } from 'react';
 import { v4 } from 'uuid';
+import { useStore } from 'jotai';
 import debounce from 'lodash/debounce';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
@@ -18,6 +19,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   TError,
+  TStartupConfig,
   EModelEndpoint,
   TEndpointsConfig,
   EndpointFileConfig,
@@ -51,6 +53,7 @@ import useAgentUploadTarget from '~/hooks/Agents/useAgentUploadTarget';
 import useLocalize, { TranslationKeys } from '~/hooks/useLocalize';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useDelayedUploadToast } from './useDelayedUploadToast';
+import { chatAttachments } from '~/store/chatAttachments';
 import { useChatContext } from '~/Providers/ChatContext';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import { captureComposerDraft } from '~/utils/drafts';
@@ -242,6 +245,7 @@ const mergeRecentUploads = (
 const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: FileHandlingState) => {
   const localize = useLocalize();
   const queryClient = useQueryClient();
+  const store = useStore();
   const { showToast } = useToastContext();
   const [errors, setErrors] = useState<string[]>([]);
   const { startUploadTimer, clearUploadTimer } = useDelayedUploadToast();
@@ -1106,6 +1110,28 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     _toolResource?: string,
     uploadLifecycle?: UploadLifecycleCallbacks,
   ): Promise<boolean> => {
+    if (
+      !endpointOverride &&
+      (conversation?.mtAttachmentChat ||
+        conversation?.mtProjectChat ||
+        (String(conversation?.endpoint) === 'MT Models' &&
+          queryClient.getQueryData<TStartupConfig>([QueryKeys.startupConfig, true, 'default'])
+            ?.mtWebChatHarness !== false))
+    ) {
+      // Paste and drop reach this path too. Never resize an image or enter the
+      // native file pipeline, even on rejection or when the project owns the turn.
+      const intake = store.get(chatAttachments);
+      const accepted =
+        index === 0 &&
+        !uploadLifecycle?.pastedText &&
+        intake != null &&
+        intake.conversation === (conversation?.conversationId ?? Constants.NEW_CONVO) &&
+        intake.add(Array.from(_files));
+      setFilesLoading(false);
+      if (!accepted)
+        showToast({ message: localize('com_ui_attach_error_disabled'), status: 'error' });
+      return accepted;
+    }
     const lifecycle = captureUploadLifecycle(_toolResource, uploadLifecycle);
     /** `FileList` is live: copy it before yielding, as callers reset the input synchronously */
     const fileList = Array.from(_files);

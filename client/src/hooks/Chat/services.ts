@@ -24,6 +24,7 @@ import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { personalProjectChoice } from '~/store/personalProject';
 import useCodeWorkspace from '~/hooks/Agents/useCodeWorkspace';
 import { cancelUploads } from '~/hooks/Files/useFileHandling';
+import { chatAttachments } from '~/store/chatAttachments';
 import useUserKey from '~/hooks/Input/useUserKey';
 import { isTargetReady } from './ask/guards';
 
@@ -109,6 +110,26 @@ export default function useTurnServices({
     getEphemeralAgent,
     getUserKey: getExpiry,
     getRouteProjectId: getRouteChatProjectId,
+    readChatAttachments: () => {
+      const batch = store.get(chatAttachments);
+      if (index !== 0 || !batch?.items.length) return;
+      const startup = queryClient.getQueryData<TStartupConfig>([
+        QueryKeys.startupConfig,
+        true,
+        'default',
+      ]);
+      if (
+        batch.viewer !== auth.user?.id ||
+        batch.conversation !== (conversation?.conversationId ?? 'new') ||
+        startup?.mtWebChatHarness !== true ||
+        addedConversation ||
+        store.get(personalProjectChoice)
+      )
+        return null;
+      const ids = batch.items.flatMap((item) => (item.id ? [item.id] : []));
+      return ids.length === batch.items.length ? ids : null;
+    },
+    clearChatAttachments: () => store.get(chatAttachments)?.clear(),
     readPersonalSelection: () => {
       const choice = store.get(personalProjectChoice);
       if (!choice || index !== 0) return;

@@ -173,10 +173,16 @@ router.use('/chat', async (req, res, next) => {
   // Determine the scope before any denial can persist or echo a question.
   // Empty-selection turns still belong to the MT binding, even after a rollback.
   const body = req.body;
-  if (body?.mtProjectChat !== undefined || body?.project_chat !== undefined) {
+  if (
+    body?.mtProjectChat !== undefined ||
+    body?.project_chat !== undefined ||
+    body?.attachment_chat !== undefined ||
+    body?.mtAttachmentChat !== undefined ||
+    body?.file_ids !== undefined
+  ) {
     return res.status(400).json({ code: 'UNSUPPORTED_CHAT_REQUEST' });
   }
-  let controlled = body?.mtProject !== undefined;
+  let controlled = body?.mtProject !== undefined || body?.mtAttachmentIds !== undefined;
   if (!controlled && body) {
     // Match the effective target used by the native controller, including
     // the optional per-turn save index on an override.
@@ -193,8 +199,8 @@ router.use('/chat', async (req, res, next) => {
     for (const id of targets) {
       if (!isUUID.safeParse(id).success) continue;
       try {
-        const existing = await searchConversation(id, 'mtProjectChat');
-        if (existing?.mtProjectChat === true) {
+        const existing = await searchConversation(id, 'mtProjectChat mtAttachmentChat');
+        if (existing?.mtProjectChat === true || existing?.mtAttachmentChat === true) {
           controlled = true;
           break;
         }
@@ -235,6 +241,14 @@ if (webChat) {
   const { createFileLimiters } = require('~/server/middleware/limiters/uploadLimiters');
   const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters();
   router.post(
+    '/chat/upload',
+    requireTermsAcceptance,
+    strictConfigMiddleware,
+    fileUploadIpLimiter,
+    fileUploadUserLimiter,
+    webChat.upload,
+  );
+  router.post(
     '/projects/add',
     requireTermsAcceptance,
     strictConfigMiddleware,
@@ -253,6 +267,8 @@ if (webChat) {
   router.get('/chat/stream/:streamId', webChat.stream);
   router.post('/chat/abort', webChat.abort);
   router.use('/chat', webChat.controls);
+} else {
+  router.post('/chat/upload', (_req, res) => res.status(403).json({ code: 'CHAT_UNAVAILABLE' }));
 }
 router.get('/responses/:id/review', requireTermsAcceptance, reviewBackgroundResponse);
 router.post(

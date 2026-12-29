@@ -26,7 +26,11 @@ const { saveMessage } = require('~/models');
  * @throws {Error} Throws an error if there's an issue saving the message or sending the error.
  */
 const denyRequest = async (req, res, errorMessage) => {
-  if (req._mtProjectChat === true || req.resolvedConversation?.mtProjectChat === true) {
+  if (
+    req._mtProjectChat === true ||
+    req.resolvedConversation?.mtProjectChat === true ||
+    req.resolvedConversation?.mtAttachmentChat === true
+  ) {
     const limited = errorMessage?.type === ViolationTypes.MESSAGE_LIMIT;
     return res.status(limited ? 429 : 403).json({ code: 'CHAT_ACCESS_DENIED' });
   }

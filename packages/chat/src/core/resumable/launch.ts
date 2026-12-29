@@ -206,9 +206,13 @@ export async function startGeneration(
     return null;
   }
 
-  host.logger.error('ResumableSSE', 'Error starting generation:', lastError);
-
   const startError = toStartGenerationError(lastError);
+  // HTTP client errors may embed the complete request, including authorization
+  // headers and attachment references. Only surface the numeric status here.
+  host.logger.error('ResumableSSE', 'Error starting generation:', {
+    status:
+      typeof startError?.response?.status === 'number' ? startError.response.status : undefined,
+  });
   const errorData = startError?.response?.data;
   // The server rejected admission before exposing a generation. Restore
   // the exact queue row/position; ambiguous transport/5xx outcomes must

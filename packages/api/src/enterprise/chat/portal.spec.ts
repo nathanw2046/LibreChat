@@ -2,6 +2,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { rateLimit } from 'express-rate-limit';
 import { randomUUID, createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, createMethods } from '@librechat/data-schemas';
@@ -35,9 +36,33 @@ const send = {
   ephemeralAgent: { autoMcp: false },
 };
 
+const fileIds = [randomUUID(), randomUUID()];
 describe('single-lane admission', () => {
   const ref = { id: 'item', version: 'V1' };
   const mtProject = { id: 'P1', files: [ref] };
+  it('preserves file order on an attachment-only turn and omits file_ids for plain text', () => {
+    expect(command({ ...send, text: '', mtAttachmentIds: fileIds }).turn).toEqual({
+      operation: 'send',
+      text: '',
+      file_ids: fileIds,
+    });
+    expect(command(send).turn).not.toHaveProperty('file_ids');
+  });
+  it.each([
+    { mtAttachmentIds: [] },
+    { mtAttachmentIds: [fileIds[0], fileIds[0]] },
+    { mtAttachmentIds: [fileIds[0].toUpperCase()] },
+    { mtAttachmentIds: Array.from({ length: 51 }, () => randomUUID()) },
+    { mtAttachmentIds: fileIds, mtProject },
+    { file_ids: fileIds },
+    { mtAttachmentChat: true },
+    { attachment_chat: true },
+    { mtAttachmentIds: fileIds, files: [{ file_id: 'old' }] },
+    { mtAttachmentIds: fileIds, isTemporary: true },
+  ])('rejects mixed or forged attachment scope %#', (change) => {
+    expect(() => command({ ...send, ...change })).toThrow('UNSUPPORTED_CHAT_REQUEST');
+  });
+
   it('admits only explicit version references on a new MT chat', () => {
     const input = command({ ...send, mtProject });
     expect(input.project).toEqual(mtProject);
@@ -105,6 +130,13 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
   let historyOverride: object | undefined;
   let pending: boolean;
   let projectLimit = 128;
+  let uploadPolicy: object | undefined;
+  let chargedUser: string | undefined;
+  const charge = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 50,
+    keyGenerator: () => chargedUser ?? '',
+  });
   let projectProof: string | undefined;
   let deliveryState: 'ok' | 'revoked' | 'denied' | 'incomplete' | 'ambiguous';
   const delivered: unknown[] = [];
@@ -112,8 +144,8 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
   let projectObject = Buffer.alloc(0);
   const csv = Buffer.from('\uFEFFexpense,number\r\n采购,12\r\n');
   const action = { project: 'invoice', name: '费用.csv', revision: 'r1', operation_id: 'create1' };
-  const upload = (meta: object = action, contents: Buffer = csv) =>
-    fetch(origin + '/projects/add', {
+  const upload = (meta: object = action, contents: Buffer = csv, route = '/projects/add') =>
+    fetch(origin + route, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/octet-stream',
@@ -226,7 +258,7 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     const app = express();
     app.post('/employee-session', sessions.serve);
     app.post(
-      '/api/v1/integrations/librechat/projects/:op',
+      ['/api/v1/integrations/librechat/projects/:op', '/api/v1/integrations/librechat/chat/upload'],
       express.raw({ type: '*/*' }),
       async (req, res) => {
         const receipt = req.get('X-MT-Employee-Receipt');
@@ -242,6 +274,16 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
         });
         if (!(await proof.json()).ok || req.get('Authorization') !== 'Bearer ' + token) {
           res.sendStatus(403);
+          return;
+        }
+        if (req.path.endsWith('/chat/upload')) {
+          if (revoked) await mongoose.models.OpenIDFamily.deleteMany({});
+          if (denied) {
+            res.status(403).json({ private: 'not-disclosed' });
+            return;
+          }
+          projectObject = raw;
+          res.json({ file_id: fileIds[0] });
           return;
         }
         const item = { id: action.project, name: '费用' };
@@ -367,7 +409,7 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
             res.write('ta: ' + JSON.stringify(row) + '\n\n');
           }
           res.end();
-          if (view.project_chat) {
+          if (view.project_chat || view.attachment_chat) {
             state = 'settled';
             view = {
               ...view,
@@ -395,12 +437,16 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
           tenantId: user.tenantId,
           provider: 'openid',
         },
-        config: {},
+        config: { config: { rateLimits: { fileUploads: uploadPolicy } } },
         session: { openidTokens: { ...user } },
       });
       next();
     });
+    app.use(['/chat/upload', '/projects/add'], (req, res, next) =>
+      chargedUser ? charge(req, res, next) : next(),
+    );
     app.post('/projects/:op', handlers.projects);
+    app.post('/chat/upload', handlers.upload);
     app.get('/chat/active', handlers.active);
     app.get('/chat/status/:conversationId', handlers.status);
     app.get('/chat/stream/:streamId', handlers.stream);
@@ -434,6 +480,9 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     next();
     calls.length = 0;
     projectLimit = 128;
+    chargedUser = user.appUserId;
+    await charge.resetKey(chargedUser);
+    uploadPolicy = { userMax: 15, userWindowInMinutes: 1 };
     delivered.length = 0;
     projectProof = 'private-proof';
     deliveryState = 'ok';
@@ -464,6 +513,96 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+  });
+
+  it('preserves the shared gate while counting only chat uploads in the published minute', async () => {
+    const sendFile = () =>
+      upload({ name: 'private.pdf', operation_id: randomUUID() }, csv, '/chat/upload');
+    expect((await upload()).status).toBe(200);
+    const first = await sendFile();
+    expect(first.status).toBe(200);
+    expect(first.headers.get('X-RateLimit-Remaining')).toBe('14');
+    expect((await charge.getKey(user.appUserId))?.totalHits).toBe(2);
+    uploadPolicy = { userMax: 1, userWindowInMinutes: 1 };
+    const limited = await sendFile();
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('X-RateLimit-Limit')).toBe('1');
+    expect(limited.headers.get('X-RateLimit-Remaining')).toBe('0');
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(Number(limited.headers.get('Retry-After'))).toBeLessThanOrEqual(60);
+    expect(await limited.json()).toEqual({
+      code: 'CHAT_REQUEST_LIMIT',
+      generationProtocolVersion: 2,
+    });
+    uploadPolicy = { userMax: 600, userWindowInMinutes: 1 };
+    const rolled = await sendFile();
+    expect(rolled.status).toBe(200);
+    expect(rolled.headers.get('X-RateLimit-Limit')).toBe('600');
+    expect(rolled.headers.get('X-RateLimit-Remaining')).toBe('597');
+    expect((await charge.getKey(user.appUserId))?.totalHits).toBe(4);
+  });
+
+  it('never sends a file without the current published rate and the matching user charge', async () => {
+    const reject = async () => {
+      const result = await upload(
+        { name: 'private.pdf', operation_id: randomUUID() },
+        csv,
+        '/chat/upload',
+      );
+      expect(result.status).toBe(503);
+      expect(await result.json()).toEqual({
+        code: 'CHAT_UNAVAILABLE',
+        generationProtocolVersion: 2,
+      });
+      expect(projectObject).toHaveLength(0);
+    };
+    for (const policy of [
+      undefined,
+      { userMax: 1 },
+      { userMax: 15, userWindowInMinutes: 2 },
+      ...[undefined, 0, 3.5, 601, '15'].map((userMax) => ({ userMax, userWindowInMinutes: 1 })),
+    ]) {
+      uploadPolicy = policy;
+      await reject();
+    }
+    uploadPolicy = { userMax: 15, userWindowInMinutes: 1 };
+    chargedUser = 'unrelated';
+    await reject();
+    chargedUser = undefined;
+    await reject();
+  });
+
+  it('binds exact original bytes and pathname, keeps opaque retries stable and never creates a file record', async () => {
+    const header = { name: '扫描页.PDF', operation_id: randomUUID() };
+    const bytes = Buffer.from([0x25, 0x0a, 0, 0xfd, 0x00, 0xff]);
+    for (let i = 0; i < 2; i++) {
+      const response = await upload(header, bytes, '/chat/upload');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ file_id: fileIds[0] });
+      expect(projectObject).toEqual(
+        Buffer.concat([Buffer.from(JSON.stringify(header) + '\n'), bytes]),
+      );
+    }
+    expect(await mongoose.models.File.countDocuments({})).toBe(0);
+    for (const bad of [
+      { ...header, owner: 'foreign' },
+      { ...header, name: '../leak.pdf' },
+      { ...header, name: 'a.csv' },
+      action,
+    ]) {
+      expect((await upload(bad, bytes, '/chat/upload')).status).toBe(400);
+    }
+    expect((await upload(header, Buffer.alloc(0), '/chat/upload')).status).toBe(400);
+    expect((await upload(header, bytes, '/chat/upload?name=anything')).status).toBe(400);
+    denied = true;
+    const forbidden = await upload(header, bytes, '/chat/upload');
+    expect(forbidden.status).toBe(403);
+    expect(await forbidden.text()).not.toMatch(/not-disclosed|扫描/);
+    denied = false;
+    revoked = true;
+    const revokedResult = await upload(header, bytes, '/chat/upload');
+    expect(revokedResult.status).toBe(403);
+    expect(await revokedResult.text()).not.toContain(fileIds[0]);
   });
 
   it('binds the complete raw upload to the active session without projecting any file or chat', async () => {
@@ -671,6 +810,111 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
         calls.filter((c) => c.op !== 'start'),
       ]);
       expect(publicData).not.toMatch(/private-project|private-entry|private-version|"mtProject"/);
+    },
+  );
+
+  it.each([false, true])(
+    'projects only placeholders for the attachment chain with prior text=%s',
+    async (prior) => {
+      const filter = { conversationId: view.conversation_id };
+      const prefix: object[] = [];
+      if (prior) {
+        expect((await post(path, send)).status).toBe(200);
+        await (await get(stream())).text();
+        prefix.push(
+          { ...view.user, role: 'user' },
+          {
+            ...view.assistant,
+            text: 'Reviewed',
+            role: 'assistant',
+            model_id: send.model,
+            parent_message_id: view.user.message_id,
+            status: 'completed',
+          },
+        );
+        next('Private upload question', view.assistant.message_id);
+      } else view.user.text = '请分析所附文件。';
+      view.attachment_chat = true;
+      const start = await post(path, {
+        ...send,
+        text: prior ? view.user.text : '',
+        clientRequestId: 'attachment-turn',
+        mtAttachmentIds: fileIds,
+        ...(prior && {
+          conversationId: view.conversation_id,
+          parentMessageId: view.user.parent_message_id,
+        }),
+      });
+      expect(start.status).toBe(200);
+      const output = await (await get(stream())).text();
+      expect(output).toContain('"mtAttachmentChat":true');
+      expect(output).toContain('Reviewed');
+      const messages = await mongoose.models.Message.collection.find(filter).toArray();
+      const conversation = await mongoose.models.Conversation.collection.findOne(filter);
+      expect(conversation).toMatchObject({ mtAttachmentChat: true, title: 'Attachment chat' });
+      expect(messages.map((m) => m.text)).toEqual([
+        ...(prior ? ['First', 'Reviewed'] : []),
+        '[Attachment chat]',
+        '[Attachment chat]',
+      ]);
+      const serialized = JSON.stringify([messages, conversation, output, await start.text()]);
+      for (const id of fileIds) expect(serialized).not.toContain(id);
+      expect(JSON.stringify([messages, conversation])).not.toMatch(/Private upload|请分析/);
+      historyOverride = {
+        snapshot: view,
+        anchor_pending: false,
+        messages: [
+          ...prefix,
+          { ...view.user, role: 'user' },
+          {
+            ...view.assistant,
+            role: 'assistant',
+            model_id: send.model,
+            parent_message_id: view.user.message_id,
+            status: 'completed',
+          },
+        ],
+      };
+      const read = await fetch(origin + '/messages/' + view.conversation_id);
+      expect(read.status).toBe(200);
+      expect(await read.text()).toContain(view.user.text);
+      const parent = view.assistant.message_id;
+      next('confidential follow-up', parent);
+      view.attachment_chat = true;
+      expect(
+        (
+          await post(path, {
+            ...send,
+            text: view.user.text,
+            clientRequestId: 'follow-up',
+            conversationId: view.conversation_id,
+            parentMessageId: parent,
+          })
+        ).status,
+      ).toBe(200);
+      await (await get(stream())).text();
+      const after = await mongoose.models.Message.collection.find(filter).toArray();
+      expect(after).toHaveLength(prefix.length + 4);
+      expect(JSON.stringify(after)).not.toContain('confidential');
+    },
+  );
+
+  it.each(['history', 'resume', 'status', 'delivery'])(
+    'denies revoked attachment %s before returning text',
+    async (which) => {
+      view.attachment_chat = true;
+      expect((await post(path, { ...send, mtAttachmentIds: fileIds })).status).toBe(200);
+      denyStatus = which === 'history' ? 1 : 2;
+      const response =
+        which === 'history'
+          ? await fetch(origin + '/messages/' + view.conversation_id)
+          : await get(
+              which === 'status'
+                ? '/status/' + view.conversation_id
+                : stream() + (which === 'resume' ? '&resume=true' : ''),
+            );
+      expect(response.status).toBe(403);
+      expect(await response.text()).not.toMatch(/First|Reviewed/);
     },
   );
 

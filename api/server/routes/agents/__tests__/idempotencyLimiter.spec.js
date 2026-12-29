@@ -146,6 +146,25 @@ describe('start-generation idempotency before message limiters', () => {
     mockExemptSchedule.mockReturnValue(false);
   });
 
+  it('refuses uploads, cached references and attachment follow-ups before native execution on rollback', async () => {
+    const id = '887718d5-d9a5-450a-b750-a603013331c9';
+    expect(
+      (
+        await request(app)
+          .post('/agents/chat/upload')
+          .type('application/octet-stream')
+          .send(Buffer.from('raw'))
+      ).status,
+    ).toBe(403);
+    const post = (payload) => request(app).post('/agents/chat/MT%20Models').send(payload);
+    expect((await post({ mtAttachmentIds: [id] })).status).toBe(400);
+    expect((await post({ attachment_chat: true })).status).toBe(400);
+    expect((await post({ mtAttachmentChat: true })).status).toBe(400);
+    searchConversation.mockResolvedValueOnce({ mtAttachmentChat: true });
+    expect((await post({ conversationId: id, text: 'private' })).status).toBe(400);
+    expect(mockIngress).not.toHaveBeenCalled();
+    expect(mockHasGenerationClaim).not.toHaveBeenCalled();
+  });
   it('refuses a cached project selection before legacy chat handling or logging', async () => {
     const response = await request(app)
       .post('/agents/chat/MT%20Models')
@@ -164,7 +183,7 @@ describe('start-generation idempotency before message limiters', () => {
       const response = await request(app)
         .post('/agents/chat/MT%20Models')
         .send({ [field]: id, text: 'private' });
-      expect(searchConversation).toHaveBeenCalledWith(id, 'mtProjectChat');
+      expect(searchConversation).toHaveBeenCalledWith(id, 'mtProjectChat mtAttachmentChat');
       expect(response.status).toBe(400);
       expect(response.body).toEqual({ code: 'UNSUPPORTED_CHAT_REQUEST' });
       expect(mockCheckBan).not.toHaveBeenCalled();
@@ -177,7 +196,7 @@ describe('start-generation idempotency before message limiters', () => {
     const response = await request(app)
       .post('/agents/chat/MT%20Models')
       .send({ overrideConvoId: id + '__0', text: 'private' });
-    expect(searchConversation).toHaveBeenCalledWith(id, 'mtProjectChat');
+    expect(searchConversation).toHaveBeenCalledWith(id, 'mtProjectChat mtAttachmentChat');
     expect(response.status).toBe(400);
     expect(mockCheckBan).not.toHaveBeenCalled();
   });

@@ -25,6 +25,29 @@ const previewedResponse = {
 } as unknown as TMessage;
 
 describe('createPayload', () => {
+  it('keeps attachment ids in the command alone and refuses scope changes', () => {
+    const mtAttachmentIds = ['43c2cce6-aaf0-4d69-800b-d1896fff60e0'];
+    const submission = {
+      userMessage: { text: '' },
+      conversation: { conversationId: 'new', endpoint: 'MT Models' },
+      endpointOption: { endpoint: 'MT Models' },
+      mtAttachmentIds,
+    } as unknown as TSubmission;
+    const { server, payload } = createPayload(submission);
+    expect(server).not.toContain(mtAttachmentIds[0]);
+    expect(payload.mtAttachmentIds).toEqual(mtAttachmentIds);
+    expect(payload.files).toBeUndefined();
+    expect(() => createPayload({ ...submission, isTemporary: true })).toThrow();
+    expect(() =>
+      createPayload({ ...submission, mtProject: { id: 'a', files: [{ id: 'i', version: 'v' }] } }),
+    ).toThrow();
+    expect(() =>
+      createPayload({
+        ...submission,
+        conversation: { ...submission.conversation, mtProjectChat: true },
+      }),
+    ).toThrow();
+  });
   it('keeps private project references only on the submitted command across retries', () => {
     const mtProject = { id: 'private-id', files: [{ id: 'entry', version: 'v2' }] };
     const submission = {

@@ -453,6 +453,8 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
 export const projectAction = (action: 'list' | 'create' | 'view' | 'add' | 'download') =>
   `${BASE_URL}/api/agents/projects/${action}`;
 
+export const chatUpload = () => `${BASE_URL}/api/agents/chat/upload`;
+
 export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;

@@ -424,6 +424,7 @@ it('uses relative request URLs and ignores page, referrer, missing and invalid U
 });
 
 it.each([
+  '/api/agents/chat/upload',
   '/api/agents/chat/MT%20Models',
   '/api/agents/chat/stream/conversation',
   '/api/agents/chat/status/conversation',

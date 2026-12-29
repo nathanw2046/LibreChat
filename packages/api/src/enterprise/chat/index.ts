@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { rateLimit } from 'express-rate-limit';
 import type { Request, Response, RequestHandler } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { RateLimitInfo } from 'express-rate-limit';
 import type { EmployeeSessions } from '../employeeSession';
 import type { ProjectionStore } from './store';
 import type { Generation } from './contract';
@@ -19,16 +21,18 @@ import {
 } from './contract';
 import {
   authorizeConversation,
-  confirmProject,
+  confirmControlled,
   serveHistory,
   projectFirst,
   verifyPredecessor,
 } from './history';
 import { getPreinspectedPrivateText } from '../../protection/private/submission';
 import { OpenIDFamilyError } from '../../auth/openid/familyErrors';
+import { personalProject, chatUpload } from './projects';
+import { limiterCache } from '../../cache/cacheFactory';
 import { projection, resumeState } from './projection';
+import { cacheConfig } from '../../cache/cacheConfig';
 import { EnterpriseAccessError } from '../access';
-import { personalProject } from './projects';
 import { transport } from './transport';
 import { subscribe } from './stream';
 
@@ -41,8 +45,11 @@ type Host = {
 type ChatRequest = Request & {
   user?: { id?: string };
   config?: AppConfig;
+  rateLimit?: RateLimitInfo;
+  chatUploadMinute?: RateLimitInfo;
   _isAgentTrigger?: boolean;
 };
+
 type Operation =
   | 'start'
   | 'status'
@@ -51,7 +58,8 @@ type Operation =
   | 'active'
   | 'history'
   | 'conversations'
-  | 'projects';
+  | 'projects'
+  | 'upload';
 const abort = z.object({
   streamId: id.nullish(),
   conversationId: id.or(z.literal('new')).nullish(),
@@ -86,6 +94,53 @@ function fail(res: Response, error: unknown) {
   res.status(fault.status).json({ code: fault.code, generationProtocolVersion: 2 });
 }
 
+function charged(counter: RateLimitInfo | undefined, id: string) {
+  return (
+    counter?.key === id &&
+    Number.isSafeInteger(counter.used) &&
+    counter.used > 0 &&
+    Number.isSafeInteger(counter.limit) &&
+    counter.used <= counter.limit
+  );
+}
+
+/** The existing IP and user gates run first. A Redis counter can retain its
+ * original window even after restart, so its total cannot measure a minute.
+ * Keep the minute key stable through every publication and rollback. */
+function limitChatUploads(upload: RequestHandler): RequestHandler {
+  const store = limiterCache('mt_chat_upload_user_minute');
+  if (cacheConfig.USE_REDIS && !store) return (_req, res) => fail(res, undefined);
+  const minute = rateLimit({
+    store,
+    windowMs: 60_000,
+    requestPropertyName: 'chatUploadMinute',
+    keyGenerator: (req: ChatRequest) => req.user?.id ?? '',
+    limit: (req: ChatRequest) => req.config?.config?.rateLimits?.fileUploads?.userMax ?? 0,
+    handler: (_req, res) => fail(res, new PortalError(429, 'CHAT_REQUEST_LIMIT')),
+  });
+  return (req: ChatRequest, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    const id = req.user?.id;
+    if (!id || req._isAgentTrigger) return fail(res, new PortalError(403, 'CHAT_ACCESS_DENIED'));
+    const policy = req.config?.config?.rateLimits?.fileUploads;
+    const max = policy?.userMax;
+    if (
+      policy?.userWindowInMinutes !== 1 ||
+      max == null ||
+      !Number.isSafeInteger(max) ||
+      max < 1 ||
+      max > 600 ||
+      !charged(req.rateLimit, id)
+    )
+      return fail(res, undefined);
+    return minute(req, res, (error) => {
+      if (error || req.chatUploadMinute?.limit !== max || !charged(req.chatUploadMinute, id))
+        return fail(res, undefined);
+      return upload(req, res, next);
+    });
+  };
+}
+
 /** Runs on the existing authenticated LC routes. In harness mode no rejected
  * request can continue to a GenerationJobManager or LangGraph handler. */
 export function createWebChat(
@@ -100,11 +155,15 @@ export function createWebChat(
       const json = (body: object) => res.json({ ...body, generationProtocolVersion: 2 });
       try {
         if (!req.user?.id || req._isAgentTrigger) throw new PortalError(403, 'CHAT_ACCESS_DENIED');
-        if (operation === 'projects') {
+        if (operation === 'projects' || operation === 'upload') {
           const mode = req.config?.interfaceConfig?.retentionMode;
           if (!req.config || (mode && mode !== 'temporary'))
-            throw new PortalError(403, 'PROJECT_UNAVAILABLE');
-          await personalProject(req, res, api);
+            throw new PortalError(
+              403,
+              operation === 'upload' ? 'CHAT_ACCESS_DENIED' : 'PROJECT_UNAVAILABLE',
+            );
+          if (operation === 'upload') await chatUpload(req, res, api);
+          else await personalProject(req, res, api);
           return;
         }
         if (
@@ -181,9 +240,18 @@ export function createWebChat(
               if (view.state !== 'replaced') {
                 requireValid(view.response_message_id);
                 if (!input.conversation_id) await projectFirst(api, store, input, view);
-                else if (view.state === 'settled')
-                  requireValid(await latest(conversationId, true, view));
-                else await store.anchor(conversationId);
+                else {
+                  // Mark the conversation before replaying even a settled start.
+                  // A downgraded status must never project an attachment turn as text.
+                  await store.anchor(
+                    conversationId,
+                    undefined,
+                    undefined,
+                    input.turn.file_ids ? true : undefined,
+                  );
+                  if (view.state === 'settled')
+                    requireValid(await latest(conversationId, true, view));
+                }
               }
               await check();
               json({
@@ -226,7 +294,8 @@ export function createWebChat(
             return;
           }
           const resume = resumeState(current.snapshot);
-          if (current.snapshot.project_chat) await confirmProject(api, current.snapshot);
+          if (current.snapshot.project_chat || current.snapshot.attachment_chat)
+            await confirmControlled(api, current.snapshot);
           json({
             active: true,
             streamId: parsed.data,
@@ -303,6 +372,7 @@ export function createWebChat(
   };
   return {
     projects: handle('projects'),
+    upload: limitChatUploads(handle('upload')),
     history: handle('history'),
     conversations: handle('conversations'),
     start: handle('start'),

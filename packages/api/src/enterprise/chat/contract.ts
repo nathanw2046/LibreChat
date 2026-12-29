@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Constants, personalSelection } from 'librechat-data-provider';
+import { Constants, personalSelection, attachmentIds } from 'librechat-data-provider';
 
 export const endpoint = 'MT Models';
 export const id = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
@@ -14,6 +14,7 @@ const snapshot = z
     ...cursor,
     type: z.literal('snapshot'),
     project_chat: z.literal(true).optional(),
+    attachment_chat: z.literal(true).optional(),
     conversation_id: id,
     generation_created_at: millis,
     status: z.enum(['running', ...terminal.options]),
@@ -98,7 +99,8 @@ export function checkSnapshot(
   >,
 ) {
   requireValid(
-    view.generation_id === expected.generation_id &&
+    !(view.project_chat && view.attachment_chat) &&
+      view.generation_id === expected.generation_id &&
       view.generation_created_at === expected.generation_created_at &&
       view.conversation_id === expected.conversation_id &&
       (expected.response_message_id == null ||
@@ -118,7 +120,7 @@ const empty = z.array(z.never()).max(0).nullish();
 const submission = z.object({
   endpoint: z.literal(endpoint),
   model,
-  text: text.refine((s) => !!s.trim()),
+  text,
   clientRequestId: z
     .string()
     .regex(/^[A-Za-z0-9:_-]{1,128}$/)
@@ -139,6 +141,11 @@ const submission = z.object({
   addedConvo: absent,
   agent_id: absent,
   assistant_id: absent,
+  attachment_chat: z.never().optional(),
+  mtAttachmentChat: z.never().optional(),
+  file_ids: z.never().optional(),
+  attachments: absent,
+  mtAttachmentIds: attachmentIds.optional(),
   project_chat: z.never().optional(),
   mtProjectChat: z.never().optional(),
   chatProjectId: absent,
@@ -174,6 +181,12 @@ export function command(body: unknown) {
   const result = submission.safeParse(body);
   if (!result.success) throw new PortalError(400, 'UNSUPPORTED_CHAT_REQUEST');
   const value = result.data;
+  if (
+    (value.mtProject && value.mtAttachmentIds) ||
+    (!value.mtAttachmentIds && !value.text.trim())
+  ) {
+    throw new PortalError(400, 'UNSUPPORTED_CHAT_REQUEST');
+  }
   const conversation = value.conversationId === 'new' ? null : value.conversationId;
   const parent = value.parentMessageId === Constants.NO_PARENT ? null : value.parentMessageId;
   if (!!parent !== !!conversation) throw new PortalError(400, 'INVALID_CHAT_PARENT');
@@ -185,7 +198,8 @@ export function command(body: unknown) {
     is_temporary: conversation ? undefined : false,
     turn: {
       operation: 'send',
-      text: value.text,
+      text: value.text.trim() ? value.text : '',
+      ...(value.mtAttachmentIds && { file_ids: value.mtAttachmentIds }),
       ...(parent ? { parent: { message_id: parent, revision: 1 } } : {}),
     },
     targets: [{ kind: 'model', model: value.model, mcp: { mode: 'off' } }],
