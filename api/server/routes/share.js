@@ -60,7 +60,13 @@ const requireJwtAuth = require('~/server/middleware/requireJwtAuth');
 const { getHeldCapabilities } = require('~/server/middleware/roles/capabilities');
 const configMiddleware = require('~/server/middleware/config/app');
 const { getAppConfig } = require('~/server/services/Config/app');
+const webChat = require('~/server/services/EnterpriseWebChat');
 const router = express.Router();
+if (webChat) {
+  router.use((req, res, next) =>
+    req.method === 'DELETE' ? next() : webChat.unavailable(req, res, next),
+  );
+}
 const sharedLinkConfigMiddleware = createSharedLinkConfigMiddleware({ getAppConfig });
 const sharedStartupConfigMiddleware = createSharedLinkConfigMiddleware({
   getAppConfig,

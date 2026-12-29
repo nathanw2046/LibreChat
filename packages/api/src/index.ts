@@ -192,6 +192,7 @@ export {
   mcpGatewayInternalEndpoint,
 } from './enterprise/gateway';
 export { employeeAppHandler, harnessRunHandler } from './enterprise/employeeApp';
+export { createWebChat } from './enterprise/chat';
 export { createEmployeeSessions } from './enterprise/employeeSession';
 export { employeeFileVersion } from './enterprise/employeeFiles';
 export { schemaHash } from './enterprise/automatic';

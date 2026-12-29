@@ -23,6 +23,7 @@ import {
 } from './start';
 import { GENERATION_PROTOCOL_VERSION, getGenerationProtocolVersion } from '../protocol';
 import { restoreRefusedStart, restoreReleasedSource } from './steers';
+import { bindNewConversationAbort } from './newConversationAbort';
 
 /**
  * Starts a generation (the POST that returns the stream to attach to) through the host
@@ -112,6 +113,20 @@ export async function startGeneration(
         const resumed = isResumedStartResponse(data);
         const generationCreatedAt = getStartGenerationCreatedAt(data);
         const generationProtocolVersion = getGenerationProtocolVersion(data);
+        if (
+          signal &&
+          generationProtocolVersion === 2 &&
+          generationCreatedAt != null &&
+          data &&
+          typeof data === 'object' &&
+          'bindNewConversationAbort' in data &&
+          data.bindNewConversationAbort === true &&
+          'status' in data &&
+          (data.status === 'started' || data.status === 'resumed') &&
+          getStartGenerationConversationId(data) === streamId
+        ) {
+          bindNewConversationAbort(currentSubmission, run, streamId, generationCreatedAt, signal);
+        }
         host.logger.log('ResumableSSE', 'Generation started:', {
           streamId,
           resumed,

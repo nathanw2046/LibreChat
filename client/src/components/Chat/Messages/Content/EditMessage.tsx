@@ -9,6 +9,7 @@ import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { cn, isSubmittableMessage } from '~/utils';
 import { useLocalize } from '~/hooks';
+import EditGuard from './EditGuard';
 import EditFiles from './EditFiles';
 
 const EditMessage = ({
@@ -81,6 +82,7 @@ const EditMessage = ({
         conversationId,
       },
       {
+        isUserEdit: true,
         overrideFiles: keptFiles ?? [],
         /** Pills on the edited user message stay visible after save-and-submit;
          *  carry the picks forward so the new turn primes the same skills
@@ -352,4 +354,10 @@ const EditMessage = ({
   );
 };
 
-export default EditMessage;
+export default function GuardedEditMessage(props: TEditProps) {
+  return (
+    <EditGuard enterEdit={props.enterEdit}>
+      <EditMessage {...props} />
+    </EditGuard>
+  );
+}

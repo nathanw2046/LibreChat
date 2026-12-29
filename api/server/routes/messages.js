@@ -54,6 +54,7 @@ const db = require('~/models');
 
 const retentionStore = { stampForcedRetention: db.stampForcedRetention };
 
+const webChat = require('~/server/services/EnterpriseWebChat');
 const router = express.Router();
 const filterStoredMessageContent = createContentFilter({
   messageCount: 1,
@@ -89,6 +90,10 @@ const storedMessageMutationMiddleware = [
 ];
 
 router.use(requireJwtAuth);
+if (webChat) {
+  router.get(['/', '/:conversationId', '/:conversationId/:messageId'], webChat.history);
+  router.use(webChat.unavailable);
+}
 router.post(
   '/:conversationId/owner-text',
   createPrivateTextView({

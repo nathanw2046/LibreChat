@@ -4069,6 +4069,7 @@ export function supportsConversationTitleOwnership(config?: {
 export type TStartupConfig = {
   accountMenu?: { fields: ('name' | 'id' | 'email')[]; revision: string } | null;
   mtPortalUrl?: string;
+  mtWebChatHarness?: boolean;
   mtLcPolicy?: {
     revision: string | null;
     configRevision: string | null;

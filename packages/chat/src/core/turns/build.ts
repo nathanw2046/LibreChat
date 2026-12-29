@@ -422,6 +422,9 @@ export function buildTurn({
     endpointOption,
     userMessage: {
       ...currentMsg,
+      // A cached legacy UI can outlive a server cutover. Preserve intent on
+      // the wire so the managed endpoint can refuse this operation.
+      ...(options.isUserEdit && String(endpoint) === 'MT Models' && { isEdited: true }),
       responseMessageId,
       overrideParentMessageId: isRegenerate ? messageId : null,
     },

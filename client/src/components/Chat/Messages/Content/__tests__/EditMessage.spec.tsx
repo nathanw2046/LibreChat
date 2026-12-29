@@ -1,13 +1,22 @@
 import React from 'react';
 import userEvent from '@testing-library/user-event';
 import { Constants } from 'librechat-data-provider';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import EditMessage from '../EditMessage';
 
 const mockMutateAsync = jest.fn();
 const mockSetMessages = jest.fn();
 const mockGetMessages = jest.fn();
+
+let mockStartup: { mtWebChatHarness?: boolean } | undefined;
+jest.mock('~/data-provider/Endpoints/queries', () => ({
+  useGetStartupConfig: () => ({ data: mockStartup }),
+}));
+
+beforeEach(() => {
+  mockStartup = { mtWebChatHarness: false };
+});
 
 jest.mock('recoil', () => ({
   useRecoilValue: () => 'ltr',
@@ -93,6 +102,22 @@ function renderEditor({
 }
 
 describe('EditMessage', () => {
+  it.each([undefined, {}, { mtWebChatHarness: true }])(
+    'does not mount edit or rerun shortcuts before legacy mode is confirmed (%j)',
+    (startup) => {
+      mockStartup = startup;
+      const { ask, enterEdit } = renderEditor();
+      expect(screen.getByRole('status')).toHaveTextContent('com_nav_not_supported');
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(screen.getAllByRole('button')).toHaveLength(1);
+      fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true });
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
+      expect(enterEdit).toHaveBeenCalledWith(true);
+      expect(ask).not.toHaveBeenCalled();
+      expect(mockMutateAsync).not.toHaveBeenCalled();
+    },
+  );
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetMessages.mockReturnValue([message]);
@@ -211,6 +236,7 @@ describe('EditMessage', () => {
           conversationId: message.conversationId,
         }),
         expect.objectContaining({
+          isUserEdit: true,
           overrideFiles: message.files ?? [],
           overrideManualSkills: message.manualSkills,
           overrideQuotes: message.quotes,

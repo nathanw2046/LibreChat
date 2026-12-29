@@ -68,6 +68,26 @@ const input = (overrides: Partial<BuildTurnInput> = {}): BuildTurnInput => ({
 });
 
 describe('buildTurn', () => {
+  it('preserves user edit intent for managed chat without changing normal sends or other endpoints', () => {
+    const managed = {
+      conversation: conversation({ endpoint: 'MT Models' as EModelEndpoint, agent_id: undefined }),
+      endpointsConfig: { 'MT Models': { type: EModelEndpoint.custom, order: 1 } },
+    };
+    const options = { isUserEdit: true };
+    const { submission } = buildTurn(input({ ...managed, options }));
+    expect(submission.isEdited).toBe(false);
+    expect(createPayload(submission).payload).toMatchObject({
+      isEdited: true,
+      isRegenerate: false,
+    });
+    expect(createPayload(buildTurn(input(managed)).submission).payload).not.toHaveProperty(
+      'isEdited',
+    );
+    expect(createPayload(buildTurn(input({ options })).submission).payload).not.toHaveProperty(
+      'isEdited',
+    );
+  });
+
   it.each(['response-1', 'response-1_', 'response-1__', 'a'.repeat(256)])(
     'keeps the compaction placeholder distinct from the saved leaf %s',
     (messageId) => {

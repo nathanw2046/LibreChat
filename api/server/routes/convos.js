@@ -82,6 +82,7 @@ const assistantClients = {
   [EModelEndpoint.assistants]: require('~/server/services/Endpoints/assistants'),
 };
 
+const webChat = require('~/server/services/EnterpriseWebChat');
 const router = express.Router();
 const archiveAllHandler = createArchiveAllHandler({ archiveAllConvos: db.archiveAllConvos });
 const archiveHandler = createArchiveHandler({
@@ -239,6 +240,9 @@ const conversationPullRequestsHandler = createConversationPullRequestsHandler({
   userToken: pullRequestUserToken,
 });
 router.use(requireJwtAuth);
+if (webChat) {
+  router.use(webChat.conversations);
+}
 
 const isValidProjectFilter = (projectId) =>
   !projectId || projectId === 'unassigned' || /^[a-f\d]{24}$/i.test(projectId);

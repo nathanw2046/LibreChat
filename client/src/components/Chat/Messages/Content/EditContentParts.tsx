@@ -12,6 +12,7 @@ import type { ReactNode } from 'react';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { useLocalize } from '~/hooks';
+import EditGuard from './EditGuard';
 import { cn } from '~/utils';
 
 type EditableType = ContentTypes.TEXT | ContentTypes.THINK;
@@ -34,7 +35,7 @@ type EditContentPartsProps = {
   renderReadOnlyPart: (part: TMessageContentParts, index: number, isLastPart: boolean) => ReactNode;
 };
 
-export default function EditContentParts({
+function EditContentParts({
   content,
   contentIndexOffset = 0,
   messageId,
@@ -239,6 +240,7 @@ export default function EditContentParts({
             conversationId: editedMessage.conversationId,
           },
           {
+            isUserEdit: true,
             overrideFiles: editedMessage.files ?? [],
             overrideManualSkills: editedMessage.manualSkills,
             overrideQuotes: editedMessage.quotes,
@@ -465,5 +467,13 @@ export default function EditContentParts({
         </div>
       </footer>
     </section>
+  );
+}
+
+export default function GuardedEditContentParts(props: EditContentPartsProps) {
+  return (
+    <EditGuard enterEdit={props.enterEdit}>
+      <EditContentParts {...props} />
+    </EditGuard>
   );
 }
