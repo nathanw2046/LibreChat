@@ -124,27 +124,6 @@ function issue(file: File, view: PersonalView) {
 
 type AddProps = { view: PersonalView; labels: Copy; room: boolean };
 
-function Add({ view, labels, room }: AddProps) {
-  const localize = useLocalize();
-  // Only a receipt or a new scope resets this guard. Quota changes can discard an
-  // unsubmitted file, but must never allow a second submission while waiting.
-  const [submitted, setSubmitted] = useDraft(false);
-  if (submitted || view.save === 'saving' || view.save === 'checking') {
-    return (
-      <p role="status">{view.save === 'saving' ? localize('com_ui_saving') : labels.checking}</p>
-    );
-  }
-  return (
-    <Picker
-      key={String(room && !!view.onAdd)}
-      view={view}
-      labels={labels}
-      room={room}
-      onSubmit={() => setSubmitted(true)}
-    />
-  );
-}
-
 function Picker({ view, labels, room, onSubmit }: AddProps & { onSubmit: () => void }) {
   const localize = useLocalize();
   const input = useRef<HTMLInputElement>(null);
@@ -229,7 +208,15 @@ function Picker({ view, labels, room, onSubmit }: AddProps & { onSubmit: () => v
   );
 }
 
-export default function Personal({ expected, view, labels, turn }: Props) {
+export default function Personal(props: Props) {
+  const { project, conversation, revision } = props.expected;
+  return <ScopedPersonal key={JSON.stringify([project, conversation, revision])} {...props} />;
+}
+
+function ScopedPersonal({ expected, view, labels, turn }: Props) {
+  // A temporary loading view or a stale response may unmount the picker. Keep only
+  // the pending receipt number here, never the file, until the host changes scope.
+  const [submitted, setSubmitted] = useDraft<number | null>(null);
   const localize = useLocalize();
   if (view.state === 'disabled') {
     return null;
@@ -253,12 +240,10 @@ export default function Personal({ expected, view, labels, turn }: Props) {
   );
   const room = known && remainingBytes > 0 && remainingFiles > 0 && fileLimit > 0;
   const choice = selection(view, turn);
-  const key = JSON.stringify([
-    view.revision,
-    view.project.id,
-    view.conversation,
-    view.saveRevision,
-  ]);
+  const pending =
+    view.save === 'saving' ||
+    view.save === 'checking' ||
+    (submitted !== null && !(view.saveRevision > submitted));
   return (
     <section
       aria-label={labels.personal}
@@ -283,7 +268,19 @@ export default function Personal({ expected, view, labels, turn }: Props) {
       ) : (
         <>
           {!room && view.save !== 'full' && <Alert variant="warning">{labels.full}</Alert>}
-          <Add key={key} view={view} labels={labels} room={room} />
+          {pending ? (
+            <p role="status">
+              {view.save === 'saving' ? localize('com_ui_saving') : labels.checking}
+            </p>
+          ) : (
+            <Picker
+              key={JSON.stringify([view.saveRevision, room && !!view.onAdd])}
+              view={view}
+              labels={labels}
+              room={room}
+              onSubmit={() => setSubmitted(view.saveRevision)}
+            />
+          )}
         </>
       )}
       {turn && !view.archived && (

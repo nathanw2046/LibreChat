@@ -384,6 +384,33 @@ describe('Personal project originals', () => {
     },
   );
 
+  it.each(['loading', 'stale', 'archive', 'older receipt'] as const)(
+    'keeps the submission locked after %s in the same scope',
+    (transition) => {
+      const { view, show, onAdd } = setup();
+      const current = { ...view, saveRevision: 2 };
+      show(current);
+      pick(csv);
+      fireEvent.click(button(labels.confirmAdd));
+      if (transition === 'loading') {
+        show({ state: 'loading' });
+      } else if (transition === 'stale') {
+        show({ ...current, revision: 'older-view', saveRevision: 3, save: 'saved' });
+      } else if (transition === 'archive') {
+        show({ ...current, archived: true });
+      } else {
+        show({ ...view, saveRevision: 1, save: 'failed' });
+        expect(screen.queryByText(labels.add)).toBeNull();
+      }
+      show(current);
+      expect(screen.getByRole('status')).toHaveTextContent(labels.checking);
+      expect(screen.queryByText(labels.add)).toBeNull();
+      expect(onAdd).toHaveBeenCalledTimes(1);
+      show({ ...current, saveRevision: 3, save: 'failed' });
+      expect(button(labels.add)).toBeEnabled();
+    },
+  );
+
   it('keeps an unconfirmed submission locked across quota and action changes', () => {
     const { view, show, onAdd } = setup();
     pick(csv);
