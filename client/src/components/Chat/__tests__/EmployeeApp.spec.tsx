@@ -1,11 +1,12 @@
 import React from 'react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { dataService, employeeAppService, request } from 'librechat-data-provider';
 import EmployeeDirectoryPanel from '~/components/Nav/EmployeeDirectoryPanel';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import EmployeeAppButton from '~/components/Nav/EmployeeAppButton';
+import { useHarnessRunStream } from '../Trajectory';
 import EmployeeApp from '../EmployeeApp';
 import WorkInbox from '../WorkInbox';
 
@@ -13,6 +14,10 @@ jest.mock('librechat-data-provider', () => {
   const original = jest.requireActual('librechat-data-provider');
   return { ...original, dataService: { ...original.dataService, uploadImage: jest.fn() } };
 });
+jest.mock('../Trajectory', () => ({
+  ...jest.requireActual('../Trajectory'),
+  useHarnessRunStream: jest.fn(jest.requireActual('../Trajectory').useHarnessRunStream),
+}));
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: 'one' } }) }));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => () => false);
 jest.mock('../Menus/OpenSidebar', () => () => null);
@@ -294,6 +299,68 @@ test('shows a bounded report proposal and schedules only after explicit confirma
     token: 'signed',
   });
   expect(send).not.toHaveBeenCalled();
+});
+
+test('only polls for a live result after sending, never from saved history', async () => {
+  const thread = 'aaaabbbb-0000-4000-8000-000000000001';
+  const run = 'aaaabbbb-0000-4000-8000-000000000002';
+  const path = '/employees/' + employee.id + '?chat=' + thread;
+  const page = { employee, conversation: { id: thread, title: '交付检查', archived: false } };
+  const link = '/api/v1/knowledge/citations/doc-A/receipt_1/2';
+  const portal = 'https://console.example.test';
+  const card = {
+    kind: 'path',
+    review: 'approved',
+    hops: [
+      {
+        source: '组件',
+        predicate: '采用',
+        target: '底座',
+        page: 2,
+        review: 'approved',
+        citation_url: link,
+      },
+    ],
+  };
+  const liveAnswer = ['首次交付', '', '```mt-graph-card', JSON.stringify(card), '```'].join('\n');
+  jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
+  jest.spyOn(request, 'post').mockResolvedValue({ intent: 'chat' });
+  jest.spyOn(employeeAppService, 'send').mockResolvedValue({
+    ...turn,
+    status: 'pending',
+    answer: '',
+    run_id: run,
+  });
+  const history = jest
+    .spyOn(employeeAppService, 'history')
+    .mockResolvedValueOnce({
+      ...page,
+      items: [],
+    })
+    .mockImplementation(async (_employee, _thread, _before, delivery) => ({
+      ...page,
+      items: [{ ...turn, run_id: run, answer: delivery === run ? liveAnswer : '回看正文' }],
+    }));
+  const first = setup(path, portal + '/api/v1/portal-auth/login?entry=portal_skills');
+  await screen.findByText('交付检查');
+  fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_message_input' }), {
+    target: { value: '你好' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
+  await screen.findByText('首次交付');
+  expect(history).toHaveBeenCalledWith(employee.id, thread, undefined, run);
+  const active = jest.mocked(useHarnessRunStream).mock.calls.find(([args]) => args.runId === run);
+  expect(active).toBeDefined();
+  await act(async () => active![0].onTerminal!('done', run));
+  expect(history).toHaveBeenCalledTimes(2);
+  expect(first.container.querySelector('details a')).toHaveAttribute('href', portal + link);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_refresh' }));
+  await screen.findByText('回看正文');
+  expect(first.container.querySelector('details a')).toBeNull();
+  first.unmount();
+  setup(path);
+  await screen.findByText('回看正文');
+  expect(history.mock.calls.filter((call) => call[3])).toHaveLength(1);
 });
 
 test('switching to a private thread scopes history, schedule parsing and message submission', async () => {

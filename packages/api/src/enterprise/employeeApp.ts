@@ -197,6 +197,18 @@ export function employeeAppHandler(
           if (typeof value !== 'string' || !uuid.test(value)) return res.sendStatus(400);
           url.searchParams.set(key, value);
         }
+        const run = req.query?.delivery_run_id;
+        if (operation === 'messages' && req.method === 'GET' && run !== undefined) {
+          if (
+            typeof run !== 'string' ||
+            !uuid.test(run) ||
+            !url.searchParams.has('conversation_id') ||
+            url.searchParams.has('before')
+          ) {
+            return res.sendStatus(400);
+          }
+          url.searchParams.set('delivery_run_id', run);
+        }
       }
       if (operation === 'conversations' && req.query?.archived === 'true')
         url.searchParams.set('archived', 'true');

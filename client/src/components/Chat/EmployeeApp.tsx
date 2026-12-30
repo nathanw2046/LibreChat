@@ -409,6 +409,9 @@ function EmployeeMessages({
     setParams(next, { replace: true });
   };
   const [before, setBefore] = useState<string>();
+  // Only this mounted sender may ask for the live result. Never derive the
+  // request from a saved run id on reopen or from a history page.
+  const delivery = useRef<{ runId: string; poll?: Promise<EmployeeHistory> } | null>(null);
   const historyKey = [
     QueryKeys.employeeMessages,
     viewer,
@@ -421,8 +424,17 @@ function EmployeeMessages({
     historyKey,
     async ({ signal }) => {
       let page: EmployeeHistory;
+      const live = delivery.current;
       if (before) {
         page = await employeeAppService.history(employeeId, thread, before);
+      } else if (live && thread && !source) {
+        // A terminal event and a timer can invalidate the same query together.
+        live.poll ??= employeeAppService.history(employeeId, thread, undefined, live.runId);
+        try {
+          page = await live.poll;
+        } finally {
+          live.poll = undefined;
+        }
       } else if (thread) {
         page = await employeeAppService.history(employeeId, thread);
       } else {
@@ -445,6 +457,12 @@ function EmployeeMessages({
     {
       retry: false,
       cacheTime: 0,
+      onSuccess: (data) => {
+        const tail = data.items.at(-1);
+        if (tail?.run_id === delivery.current?.runId && tail?.status !== 'pending') {
+          delivery.current = null;
+        }
+      },
       refetchInterval: (data) => {
         const tail = data?.items.at(-1);
         if (tail?.status !== 'pending') return false;
@@ -457,7 +475,11 @@ function EmployeeMessages({
     mutationKey: [MutationKeys.sendEmployeeMessage, viewer, employeeId],
     mutationFn: (body: Parameters<typeof employeeAppService.send>[1]) =>
       employeeAppService.send(employeeId, thread ? { ...body, conversation_id: thread } : body),
-    onSettled: () => client.invalidateQueries(historyKey),
+    onSettled: (turn) => {
+      // remember() below starts the first poll after installing the live id.
+      if (turn?.status === 'pending' && turn.run_id) return;
+      return client.invalidateQueries(historyKey);
+    },
   });
   const mobile = useDrawerViewport();
   const field = useRef<HTMLTextAreaElement | null>(null);
@@ -635,9 +657,14 @@ function EmployeeMessages({
     runId: activeRunId,
     mode: 'live',
     enabled: Boolean(activeRunId) && !readOnly,
-    onTerminal: () => {
-      setStreamingRunId(null);
-      void client.invalidateQueries(historyKey);
+    onTerminal: (_status, runId) => {
+      setStreamingRunId((active) => (active === runId ? null : active));
+      // A poll can finish just before the stream signals completion. Do not
+      // overwrite its first delivery with a second, history-only response.
+      const tail = client.getQueryData<EmployeeHistory>(historyKey)?.items.at(-1);
+      if (tail?.run_id === runId && tail.status === 'pending') {
+        void client.invalidateQueries(historyKey);
+      }
     },
   });
   useEffect(() => {
@@ -742,6 +769,7 @@ function EmployeeMessages({
       } else if (result.status === 'pending' && result.run_id) {
         setAttachments([]);
         token.current = null;
+        delivery.current = { runId: result.run_id };
         setStreamingRunId(result.run_id);
         remember(result);
       } else {

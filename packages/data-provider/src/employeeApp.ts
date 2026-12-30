@@ -159,10 +159,11 @@ export const employeeAppService = {
     request.get<{ items: AppEmployee[]; total: number }>(
       base() + '/employees?' + new URLSearchParams({ q, offset: String(offset), limit: '30' }),
     ),
-  history: (id: string, thread?: string, before?: string) => {
+  history: (id: string, thread?: string, before?: string, deliveryRunId?: string) => {
     const params = new URLSearchParams();
     if (thread) params.set('conversation_id', thread);
     if (before) params.set('before', before);
+    if (thread && !before && deliveryRunId) params.set('delivery_run_id', deliveryRunId);
     return request.get<EmployeeHistoryPage>(messages(id) + (params.size ? '?' + params : ''));
   },
   conversations: (id: string, archived: boolean, search: string, offset: number) => {
