@@ -1,4 +1,5 @@
 import { createStore } from 'jotai';
+import { BroadcastChannel as TestChannel } from 'node:worker_threads';
 import {
   acceptsTokenUpdate,
   authIssueKeys,
@@ -74,6 +75,32 @@ describe('authentication UI failure classification', () => {
 });
 
 describe('browser logout coordination', () => {
+  it('broadcasts to peers without replacing the sender’s own logout result', async () => {
+    const previous = Object.getOwnPropertyDescriptor(window, 'BroadcastChannel');
+    Object.defineProperty(window, 'BroadcastChannel', { configurable: true, value: TestChannel });
+    const stopped = jest.fn();
+    const dispose = subscribeLogoutIntent(stopped);
+    const peer = new TestChannel('lc:auth:logout');
+    try {
+      const received = new Promise<unknown>((resolve) => {
+        peer.onmessage = (event) => resolve(event.data);
+      });
+      publishLogoutIntent();
+      expect(await received).toBe('logout');
+      expect(stopped).not.toHaveBeenCalled();
+
+      const remote = new Promise<void>((resolve) => stopped.mockImplementationOnce(resolve));
+      peer.postMessage('logout');
+      await remote;
+      expect(stopped).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+      peer.close();
+      if (previous) Object.defineProperty(window, 'BroadcastChannel', previous);
+      else Reflect.deleteProperty(window, 'BroadcastChannel');
+    }
+  });
+
   it('keeps a new logout immediately after OAuth login', () => {
     document.cookie = `lc_oauth_login_at=${Date.now()}; path=/`;
     expect(isLogoutSuppressed()).toBe(false);

@@ -378,13 +378,12 @@ const AuthContextProvider = ({
       if (!isCurrentAttempt(context)) return;
       stopAuthentication(true);
       publishLogoutIntent();
+      // Late 401s must not start recovery during the debounced UI transition.
+      acceptedTokenRef.current = undefined;
+      setTokenHeader(undefined);
       if (data.redirect) {
-        /** data.redirect is the IdP's end_session_endpoint URL: an absolute URL generated
-         * server-side from trusted IdP metadata (not user input), so isSafeRedirect is bypassed.
-         * setUserContext is debounced (50ms) and won't fire before page unload, so clear the
-         * axios Authorization header and deletion state synchronously to prevent in-flight requests. */
+        // The server supplies the IdP's absolute end-session URL.
         isExternalRedirectRef.current = true;
-        setTokenHeader(undefined);
         endSessionClientState();
         window.location.replace(data.redirect);
         return;
