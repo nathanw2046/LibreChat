@@ -251,6 +251,8 @@ function Bar({
   }, []);
   const favorites = useToolFavorites();
   const allEntries = usePaletteEntries({
+    index,
+    conversation,
     conversationId,
     agentId,
     enabled: showTools || agentId != null,

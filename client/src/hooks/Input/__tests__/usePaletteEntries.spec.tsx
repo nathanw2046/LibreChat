@@ -3,8 +3,9 @@ import { RecoilRoot } from 'recoil';
 import { renderHook, act } from '@testing-library/react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import { pendingManualSkillsByConvoId } from '@librechat/chat/react';
-import { ArtifactModes, PermissionTypes } from 'librechat-data-provider';
+import { ArtifactModes, PermissionTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { MCPConnectionView } from '~/hooks/MCP/connection';
+import type { McpMode } from '~/store/autoMcp';
 import usePaletteEntries from '../usePaletteEntries';
 
 /**
@@ -12,6 +13,11 @@ import usePaletteEntries from '../usePaletteEntries';
  * is gated twice (by a permission and by an agent capability) and a row that
  * appears without both is a tool the user cannot actually use.
  */
+
+let mockMode: McpMode;
+jest.mock('~/Providers/ChatSettingsContext', () => ({
+  useChatSettings: () => ({ mcpMode: mockMode, config: {} }),
+}));
 
 let mockPermissions: Record<string, boolean>;
 let mockMemoryAccess: boolean;
@@ -136,18 +142,27 @@ const stagedWrapper = (skills: string[] = []) => {
 };
 
 const entries = (agentId?: string | null) =>
-  renderHook(() => usePaletteEntries({ conversationId: 'convo-1', agentId }), {
-    wrapper: stagedWrapper(),
-  });
+  renderHook(
+    () =>
+      usePaletteEntries({
+        conversationId: 'convo-1',
+        agentId,
+        conversation: { endpoint: EModelEndpoint.openAI, agent_id: agentId ?? undefined },
+      }),
+    {
+      wrapper: stagedWrapper(),
+    },
+  );
 
 const keysOf = (result: { current: Array<{ key: string }> }) =>
   result.current.map((item) => item.key);
 
 describe('usePaletteEntries', () => {
   beforeEach(() => {
+    mockMode = 'legacy';
     mockPermissions = { ...allPermissions };
     mockMemoryAccess = true;
-    mockUser = { personalization: { memories: true } };
+    mockUser = { id: 'menu', personalization: { memories: true } };
     mockCapabilities = { ...allCapabilities };
     mockContext = fullContext();
     mockSkills = [];
@@ -207,6 +222,22 @@ describe('usePaletteEntries', () => {
       'mcp:github',
       'mcp:spotify',
     ]);
+  });
+
+  it('shows initial automatic selection only for an eligible main chat', () => {
+    mockMode = 'on-demand';
+    const { result, rerender } = entries();
+    expect(result.current.find((item) => item.key === 'builtin:auto-mcp')?.active).toBe(true);
+    expect(keysOf(result)).not.toContain('mcp:github');
+    expect(keysOf(entries('agent_saved').result)).not.toContain('builtin:auto-mcp');
+    mockMode = 'off';
+    rerender();
+    expect(keysOf(result)).not.toContain('builtin:auto-mcp');
+    expect(keysOf(result)).not.toContain('mcp:github');
+    mockMode = 'on-demand';
+    mockPermissions[PermissionTypes.MCP_SERVERS] = false;
+    rerender();
+    expect(keysOf(result)).not.toContain('builtin:auto-mcp');
   });
 
   it('auto mode hides manual MCP choices and switching off restores them', () => {
