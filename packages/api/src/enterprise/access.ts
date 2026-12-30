@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Constants, normalizeServerName } from 'librechat-data-provider';
+import { Constants, ResourceType, normalizeServerName } from 'librechat-data-provider';
 import type { IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction } from 'express';
 import type { KnowledgeAgent, KnowledgeIdentity } from './knowledge';
@@ -615,6 +615,33 @@ export function createEnterpriseAccess(
 
 /** One adapter per LC process, with decisions held only in authenticated request scope. */
 export const enterpriseAccess: EnterpriseAccess = createEnterpriseAccess();
+
+/** Browser projection only. A policy reload during the ACL lookup must not expose a skill. */
+export function createPermissionView(resourceType: ResourceType): {
+  single(res: Response, id: string, permissionBits: number): Response;
+  entries(permissions: ReadonlyMap<string, number>): Iterable<[string, number]>;
+} {
+  const managed =
+    resourceType === ResourceType.SKILL ? enterpriseAccess.getManagedSkillIds() : null;
+  const hidden = (id: string) => {
+    if (!managed) return false;
+    const key = id.toLowerCase();
+    return managed.has(key) || enterpriseAccess.isManagedSkill(key);
+  };
+  return {
+    single(res: Response, id: string, permissionBits: number) {
+      if (hidden(id)) {
+        return res.status(404).json({ error: 'Not Found', message: 'Skill not found' });
+      }
+      return res.status(200).json({ permissionBits });
+    },
+    *entries(permissions: ReadonlyMap<string, number>) {
+      for (const entry of permissions) {
+        if (!hidden(entry[0])) yield entry;
+      }
+    },
+  };
+}
 
 /** Generic redacted args/output shown to browsers for enterprise-managed skills (LC-019). */
 export function formatManagedSkillToolCall(kind: 'skill' | 'read_file'): {
