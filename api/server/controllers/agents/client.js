@@ -8,7 +8,7 @@ const {
   isEnabled,
   checkAccess,
   buildRunToolSet,
-  isKnowledgeHistory,
+  projectKnowledgeHistory,
   logToolError,
   sanitizeTitle,
   payloadParser,
@@ -2387,15 +2387,20 @@ class AgentClient extends BaseClient {
       this.compactionSemanticIndexSnapshot = undefined;
     }
     /** Always pass mapMethod; getMessagesForConversation applies it only to messages with addedConvo flag */
-    const orderedMessages = this.constructor
-      .getMessagesForConversation({
+    const { messages: orderedMessages, forMemory } = projectKnowledgeHistory(
+      this.constructor.getMessagesForConversation({
         messages,
         parentMessageId,
         summary: this.shouldSummarize,
         mapMethod: createMultiAgentMapper(this.options.agent, this.agentConfigs),
         mapCondition: (message) => message.addedConvo === true,
-      })
-      .filter((message) => !isKnowledgeHistory?.(message));
+      }),
+      {
+        rows: this.loadedHistoryRows,
+        conversationId: this.conversationId,
+        user: this.user ?? this.options.req.user?.id,
+      },
+    );
     /**
      * Answers the user gave to earlier `ask_user_question` calls. Read from the
      * rows before `messages` is narrowed to `orderedMessages`; when those rows
@@ -2948,7 +2953,7 @@ class AgentClient extends BaseClient {
         });
       }
     }
-    this.memoryPayload = hasFileContext ? memoryPayload : null;
+    this.memoryPayload = forMemory(hasFileContext ? memoryPayload : null, formattedMessages);
     messages = orderedMessages;
     promptTokens = promptTokenTotal;
 

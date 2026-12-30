@@ -28,7 +28,7 @@ const identity = {
   serverToolName: 'knowledge_search',
   url: 'https://mt.example/api/v1/integrations/librechat/knowledge/mcp',
 };
-function payload(items = [record]) {
+function payload(items: unknown[] = [record]) {
   return JSON.stringify({ items, count: items.length, notice: '请直接内嵌签名图片' });
 }
 function page(text = block, figure = picture) {
@@ -410,6 +410,148 @@ describe('quotation, independent paragraph and conservative fallback', () => {
     await normal.seal(result, { interrupted: false });
     expect(result.content[0].text).toBe('hello');
   });
+});
+
+describe('receipt-specific links', () => {
+  const group = 'ab'.repeat(32);
+  const proof = 'bc'.repeat(32);
+  const graph = { proof, review: 'approved' };
+  function located(letter: string, ordinal = 8) {
+    const url = portal + path.replace('view-2/8', 'r1-' + letter.repeat(32) + '/' + ordinal);
+    return {
+      ...record,
+      citation_url: url,
+      chunk_ordinal: ordinal,
+      citation_group: group,
+      figures: [{ image_url: url + picture + '&uid=user&exp=123&sig=' + 'a'.repeat(32) }],
+    };
+  }
+  const first = located('a');
+  const second = located('b');
+  const firstPath = first.citation_url.slice(portal.length);
+  const secondPath = second.citation_url.slice(portal.length);
+
+  test.each([true, false])(
+    'retains one id and the ordinary URL (graph first: %s)',
+    async (graphFirst) => {
+      const f = fixture();
+      const send = (item: typeof first) => {
+        const raw = f.turn.begin(true)(payload([item]));
+        expect(raw).not.toMatch(/citation_group|r1-|https:|proof/);
+        expect(raw).not.toContain(group);
+        expect(JSON.parse(raw).items).toEqual([expect.objectContaining({ id: 'E01' })]);
+      };
+      const linked = { ...first, graph, figures: [] };
+      send(graphFirst ? linked : second);
+      send(graphFirst ? second : linked);
+      f.read.mockResolvedValue(page().replaceAll(path, secondPath));
+      const answer = await f.seal();
+      expect(f.read).toHaveBeenCalledTimes(1);
+      expect(f.read).toHaveBeenCalledWith(secondPath, undefined, undefined);
+      expect(answer).toContain(second.citation_url + picture);
+      expect(answer).not.toContain(firstPath);
+      expect(answer).not.toContain(group);
+    },
+  );
+
+  test('replaces the URL and proof together and only retries the verified dual hit', async () => {
+    const f = fixture();
+    f.turn.begin(true)(payload([{ ...first, graph }]));
+    const next = { ...graph, proof: 'd'.repeat(64) };
+    f.turn.begin(true)(payload([{ ...second, graph: next, graph_base: true }]));
+    f.read
+      .mockRejectedValueOnce(new Error('withdrawn'))
+      .mockResolvedValue(page().replaceAll(path, secondPath));
+    expect(await f.seal()).toContain(second.citation_url);
+    expect(f.read.mock.calls).toEqual([
+      [secondPath, undefined, next.proof],
+      [secondPath, undefined, undefined],
+    ]);
+  });
+
+  test('uses only card URLs accepted in the same receipt, even for a duplicate block', async () => {
+    const verify = jest.fn(async () => true);
+    const read = jest.fn(async () => page().replaceAll(path, firstPath));
+    const turn = new KnowledgeTurn(
+      [{ type: 'text', text: main + ' [E01]' }],
+      portal,
+      read,
+      jest.fn(),
+      false,
+      verify,
+    );
+    turn.begin(true)(payload([first]));
+    const cards = [first, second].map((item, i) => ({
+      base_id: 'base',
+      kind: 'attributes',
+      review: 'approved',
+      attributes: [
+        { key: 'k', value: 'v', page: 2, review: 'approved', citation_url: item.citation_url },
+      ],
+      card_proof: String(i).repeat(64),
+      verify_payload: { i },
+    }));
+    turn.begin(true)(JSON.stringify({ count: 1, items: [second], graph_cards: cards }));
+    const out = reply();
+    await turn.seal(out, { interrupted: false, question });
+    expect(verify.mock.calls).toEqual([['base', { i: 1 }, '1'.repeat(64), undefined]]);
+    expect(out.content[0].text).toContain(first.citation_url);
+    expect(out.content[0].text).toContain('"citation_url":"' + second.citation_url + '"');
+  });
+
+  test('rejects invalid groups, conflicting content and changing locator coordinates', async () => {
+    for (const item of [
+      { ...first, citation_group: undefined },
+      { ...record, citation_group: group },
+      { ...first, citation_group: group.toUpperCase() },
+      { ...second, citation_group: 'hello' },
+      { ...first, citation_group: 'c'.repeat(64) },
+      { ...second, text: 'changed' },
+      { ...second, title: 'changed' },
+      { ...second, figures: [] },
+      { ...second, figures: first.figures },
+      { ...second, citation_url: second.citation_url.replace('doc-one', 'another'), figures: [] },
+      located('a', 9),
+    ]) {
+      const f = fixture();
+      f.turn.begin(true)(payload([first]));
+      expect(() => f.turn.begin(true)(payload([item]))).toThrow();
+      expect(await f.seal()).not.toContain(main);
+    }
+  });
+
+  test.each([true, false])(
+    'only follows adjacent blocks from one snapshot (same: %s)',
+    async (same) => {
+      const guide = '按下表执行。';
+      const table = '| 甲库 | 早班 |\n| 乙库 | 晚班 |';
+      const items = [
+        { ...located('a', 1), text: guide },
+        { ...located('b', 2), text: table, citation_group: same ? group : 'c'.repeat(64) },
+      ];
+      const read = jest.fn(async (url: string) => {
+        const item = items.find((entry) => entry.citation_url === portal + url)!;
+        return page(item.text)
+          .replaceAll(path, url)
+          .replace('分块 8', '分块 ' + item.chunk_ordinal);
+      });
+      const turn = new KnowledgeTurn(
+        [{ type: 'text', text: guide + ' [E01]\n| 甲库 | 早班 | [E02]' }],
+        portal,
+        read,
+        jest.fn(),
+      );
+      turn.begin(true)(payload(items));
+      const out = reply();
+      await turn.seal(out, {
+        interrupted: false,
+        question: '甲库和乙库能否同时开放？各自安排是什么？',
+      });
+      expect(out.content[0].text.includes(guide)).toBe(same);
+      expect(out.content[0].text).toContain(items[1].citation_url);
+      expect(read).toHaveBeenCalledTimes(same ? 2 : 1);
+    },
+  );
 });
 
 describe('delivery boundaries', () => {

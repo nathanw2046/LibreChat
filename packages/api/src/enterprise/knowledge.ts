@@ -63,7 +63,7 @@ export function hasKnowledgeTool(agent: KnowledgeAgent): boolean {
 const unavailable = '本轮未能核实知识来源或访问权限，无法确认。请重新查询。';
 const unknown = '当前资料无法确认其余内容。';
 const marker =
-  /\[E\d+|knowledge_search_mcp_mt_knowledge|knowledge\/citations|citation_url|图谱关联 · (?:已|未)人工审核|X-MT-Graph-(?:Proof|Verified|Card-Verified)|"proof"\s*:\s*"[a-f0-9]{64}"|"card_proof"\s*:\s*"[a-f0-9]{64}"|mt-graph-card/i;
+  /\[E\d+|knowledge_search_mcp_mt_knowledge|knowledge\/citations|citation_(?:url|group)|图谱关联 · (?:已|未)人工审核|X-MT-Graph-(?:Proof|Verified|Card-Verified)|"proof"\s*:\s*"[a-f0-9]{64}"|"card_proof"\s*:\s*"[a-f0-9]{64}"|mt-graph-card/i;
 
 export function isKnowledgeHistory(message: {
   isCreatedByUser?: boolean;
@@ -139,6 +139,10 @@ const entry = z.object({
   chunk_ordinal: z.number().int().positive(),
   text: z.string().min(1).max(8192),
   citation_url: z.string().max(1024),
+  citation_group: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   figures: z
     .array(z.object({ image_url: z.string().max(2048) }))
     .max(100)
@@ -157,6 +161,7 @@ interface Source {
   text: string;
   ordinal: number;
   path: string;
+  group: string;
   figures: string[];
   graph?: z.infer<typeof graph> & { base?: true };
 }
@@ -270,6 +275,8 @@ export class KnowledgeTurn {
   // The mutable aggregator is confined to this run. Never register it with a job store.
   readonly publicParts: Part[] = [];
   private readonly sources = new Map<string, Source>();
+  private readonly locators = new Map<string, string>();
+  private readonly documents = new Map<string, string>();
   private readonly ids = new Map<string, Source>();
   private readonly cards: ParsedGraphCard[] = [];
   private pending = 0;
@@ -307,6 +314,7 @@ export class KnowledgeTurn {
         const { count, items, graph_cards: rawCards } = receipt.parse(JSON.parse(raw));
         if (count !== items.length) throw new Error(unavailable);
         const sources = new Set<Source>();
+        const urls = new Set<string>();
         const hasGraph = (item: unknown) =>
           item !== null && typeof item === 'object' && ('graph' in item || 'graph_base' in item);
         const supplements = items.filter(hasGraph).length;
@@ -315,7 +323,9 @@ export class KnowledgeTurn {
         let appended = false;
         for (const item of items) {
           if (!hasGraph(item)) {
-            sources.add(this.register(entry.parse(item)));
+            const parsed = entry.parse(item);
+            sources.add(this.register(parsed));
+            urls.add(parsed.citation_url);
             continue;
           }
           if (supplements > maxSupplements) continue;
@@ -329,6 +339,7 @@ export class KnowledgeTurn {
               appended = true;
             }
             sources.add(this.register(parsed));
+            urls.add(parsed.citation_url);
           } catch {
             // Optional evidence cannot poison an otherwise valid base receipt.
           }
@@ -342,19 +353,8 @@ export class KnowledgeTurn {
               const parsedCard = graphCardSchema.parse(candidate);
               const refs = parsedCard.kind === 'path' ? parsedCard.hops : parsedCard.attributes;
               if (!refs.length) continue;
-              const allValid = refs.every((r) => {
-                try {
-                  const u = new URL(r.citation_url);
-                  return (
-                    /^https?:$/.test(u.protocol) &&
-                    u.origin === this.origin &&
-                    r.citation_url === this.origin + u.pathname &&
-                    this.sources.has(u.pathname)
-                  );
-                } catch {
-                  return false;
-                }
-              });
+              // Even duplicate blocks have distinct URLs. A card belongs to its own receipt.
+              const allValid = refs.every((r) => urls.has(r.citation_url));
               if (allValid && !this.cards.some((c) => c.card_proof === parsedCard.card_proof)) {
                 this.cards.push(parsedCard);
               }
@@ -386,13 +386,13 @@ export class KnowledgeTurn {
     const parsed = new URL(url);
     const path = parsed.pathname;
     const match = path.match(
-      /^\/api\/v1\/knowledge\/citations\/[a-z0-9-]{1,36}\/[a-z0-9-]{1,36}\/([1-9]\d{0,8})$/i,
+      /^\/api\/v1\/knowledge\/citations\/([a-z0-9-]{1,36})\/([a-z0-9-]{1,36})\/([1-9]\d{0,8})$/i,
     );
     if (
       !/^https?:$/.test(parsed.protocol) ||
       parsed.origin !== this.origin ||
       !match ||
-      Number(match[1]) !== ordinal ||
+      Number(match[3]) !== ordinal ||
       url !== this.origin + path ||
       /[\p{C}\r\n]/u.test(title) ||
       address.test(title.replace(documentSuffix, '')) ||
@@ -412,23 +412,42 @@ export class KnowledgeTurn {
       if (!found) throw new Error(unavailable);
       return found[1];
     });
-    const previous = this.sources.get(path);
+    const [, doc, locator] = match;
+    const grouped = item.citation_group != null;
+    if (/^r1-/i.test(locator) !== grouped || (grouped && !/^r1-[a-f0-9]{32}$/.test(locator)))
+      throw new Error(unavailable);
+    // The group is only a turn-local comparison key. Never rebuild a URL from it.
+    const group = item.citation_group ?? path.slice(0, path.lastIndexOf('/'));
+    const key = group + '/' + ordinal;
+    if (
+      grouped &&
+      ((this.documents.has(group) && this.documents.get(group) !== doc) ||
+        (this.locators.has(locator) && this.locators.get(locator) !== key))
+    )
+      throw new Error(unavailable);
+    const previous = this.sources.get(key);
     if (previous) {
       if (title !== previous.title || text !== previous.text) throw new Error(unavailable);
       if (previous.graph) {
         // Never carry a fallback flag or proof across graph receipts. An independent
         // ordinary hit wins permanently, with its own navigation and the original id.
         previous.graph = graph;
+        previous.path = path;
         previous.figures = figures;
       } else if (!graph && figures.join() !== previous.figures.join()) {
         throw new Error(unavailable);
       }
-      return previous;
+    } else if (this.sources.size >= 99) {
+      throw new Error(unavailable);
     }
-    if (this.sources.size >= 99) throw new Error(unavailable);
+    if (grouped) {
+      this.documents.set(group, doc);
+      this.locators.set(locator, key);
+    }
+    if (previous) return previous;
     const id = 'E' + String(this.sources.size + 1).padStart(2, '0');
-    const source = { id, title, text, ordinal, path, figures, graph };
-    this.sources.set(path, source);
+    const source = { id, title, text, ordinal, path, group, figures, graph };
+    this.sources.set(key, source);
     this.ids.set(id, source);
     return source;
   }
@@ -732,9 +751,13 @@ export class KnowledgeTurn {
       if (raw.slice(offset).trim()) partial = true;
     }
     for (const [source, claim] of introductions) {
-      const nextPath = source.path.replace(/\d+$/, String(source.ordinal + 1));
       const table = Array.from(lines.values()).some(({ bound, body }) => {
-        if (bound.length !== 1 || bound[0].path !== nextPath || bound[0].title !== source.title)
+        if (
+          bound.length !== 1 ||
+          bound[0].group !== source.group ||
+          bound[0].ordinal !== source.ordinal + 1 ||
+          bound[0].title !== source.title
+        )
           return false;
         const rows = body.split(/[\r\n]/).filter((line) => /[|｜\t].*[|｜\t]/.test(line));
         return objects.filter((name) => rows.some((line) => mentions(line, name))).length >= 2;
