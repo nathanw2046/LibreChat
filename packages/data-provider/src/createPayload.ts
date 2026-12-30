@@ -77,6 +77,13 @@ export default function createPayload(submission: t.TSubmission) {
       (isEdited ? '/modify' : '');
   }
 
+  // The local submission also seeds the next turn's composer, which must keep manual picks.
+  let agent = s.isAssistantsEndpoint(endpoint) ? undefined : ephemeralAgent;
+  if (agent?.autoMcp === true && agent.mcp != null) {
+    agent = { ...agent };
+    delete agent.mcp;
+  }
+
   const payload: t.TPayload = {
     ...userMessage,
     ...endpointOption,
@@ -92,7 +99,7 @@ export default function createPayload(submission: t.TSubmission) {
     editedContent,
     conversationId,
     isContinued: !!(isEdited && isContinued),
-    ephemeralAgent: s.isAssistantsEndpoint(endpoint) ? undefined : ephemeralAgent,
+    ephemeralAgent: agent,
     manualSkills: s.isAssistantsEndpoint(endpoint) ? undefined : manualSkills,
     codeApprovalMode: s.isAssistantsEndpoint(endpoint) ? undefined : codeApprovalMode,
     codeEnvironmentMode: s.isAssistantsEndpoint(endpoint) ? undefined : codeEnvironmentMode,

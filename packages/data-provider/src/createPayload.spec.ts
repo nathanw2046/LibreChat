@@ -25,6 +25,25 @@ const previewedResponse = {
 } as unknown as TMessage;
 
 describe('createPayload', () => {
+  it('omits hidden manual choices only from the automatic request, including retries', () => {
+    const agent = { autoMcp: true, mcp: ['manual'], skills: true };
+    const submission: TSubmission = {
+      userMessage: { ...previewedResponse, text: 'hello', isCreatedByUser: true },
+      messages: [],
+      isTemporary: false,
+      conversation: { conversationId: 'new', endpoint: EModelEndpoint.openAI },
+      endpointOption: { endpoint: EModelEndpoint.openAI },
+      ephemeralAgent: agent,
+    };
+    const first = createPayload(submission).payload;
+    expect(first.ephemeralAgent).toStrictEqual({ autoMcp: true, skills: true });
+    expect(createPayload(submission).payload).toEqual(first);
+    expect(agent.mcp).toEqual(['manual']);
+    const manual = { ...agent, autoMcp: false };
+    const next = createPayload({ ...submission, ephemeralAgent: manual }).payload;
+    expect(next.ephemeralAgent).toStrictEqual(manual);
+  });
+
   it('keeps attachment ids in the command alone and refuses scope changes', () => {
     const mtAttachmentIds = ['43c2cce6-aaf0-4d69-800b-d1896fff60e0'];
     const submission = {
