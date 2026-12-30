@@ -1,4 +1,5 @@
 export * from './service';
+export { withUploadMinute } from './uploadMinute';
 export * from './strict';
 export * from './allowlist';
 export * from './rebinding';

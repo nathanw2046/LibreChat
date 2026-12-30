@@ -239,7 +239,10 @@ router.use(checkBan);
 router.use(uaParser);
 if (webChat) {
   const { createFileLimiters } = require('~/server/middleware/limiters/uploadLimiters');
-  const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters();
+  const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters({
+    onLimit: webChat.uploadLimited,
+    onUnavailable: webChat.uploadUnavailable,
+  });
   router.post(
     '/chat/upload',
     requireTermsAcceptance,

@@ -21,8 +21,16 @@ export function applyStackTraceLimit(limit: number | undefined): void {
   Error.stackTraceLimit = limit ?? processStackTraceLimit;
 }
 
+let uploadLimit: number | undefined;
+
+export function publishedUploadLimit(): number | undefined {
+  return uploadLimit;
+}
+
 /** Applies process-wide settings only once the YAML-derived base config is published. */
 export function applyLoadedConfig({ config }: AppConfig): void {
+  const files = config?.rateLimits?.fileUploads;
+  uploadLimit = files?.userWindowInMinutes === 1 ? files.userMax : undefined;
   applyStackTraceLimit(config?.telemetry?.stackTraceLimit);
   const digest = config && loadedDigests.get(config);
   if (digest) {
