@@ -8,6 +8,7 @@ const { ResourceType, PrincipalType, PermissionBits } = require('librechat-data-
 const {
   enrichRemoteAgentPrincipals,
   createPrincipalSearch,
+  createPermissionView,
   backfillRemoteAgentPermissions,
   runAuditedPermissionUpdate,
   permissionErrorCode,
@@ -402,6 +403,7 @@ const getUserEffectivePermissions = async (req, res) => {
     const { resourceType, resourceId } = req.params;
     validateResourceType(resourceType);
 
+    const view = createPermissionView(resourceType);
     const { id: userId } = req.user;
 
     const permissionBits = await getEffectivePermissions({
@@ -411,13 +413,15 @@ const getUserEffectivePermissions = async (req, res) => {
       resourceId,
     });
 
-    res.status(200).json({
-      permissionBits: maskAgentInsightsBit({
+    view.single(
+      res,
+      resourceId,
+      maskAgentInsightsBit({
         resourceType,
         userRole: req.user.role,
         permBits: permissionBits,
       }),
-    });
+    );
   } catch (error) {
     logger.error('Error getting user effective permissions:', error);
     res.status(500).json({
@@ -449,6 +453,7 @@ const getAllEffectivePermissions = async (req, res) => {
     const { resourceType } = req.params;
     validateResourceType(resourceType);
 
+    const view = createPermissionView(resourceType);
     const { id: userId } = req.user;
 
     // Find all resources the user has at least VIEW access to
@@ -473,7 +478,7 @@ const getAllEffectivePermissions = async (req, res) => {
 
     // Convert Map to plain object for JSON response
     const result = {};
-    for (const [resourceId, permBits] of permissionsMap) {
+    for (const [resourceId, permBits] of view.entries(permissionsMap)) {
       result[resourceId] = maskAgentInsightsBit({
         resourceType,
         userRole: req.user.role,
