@@ -24,6 +24,7 @@ import type {
 } from '~/data-provider';
 import type { MessagesEditing } from '~/Providers/MessagesViewContext';
 import type { Artifact, PtcTrace } from '~/common';
+import type { McpMode } from '~/store/autoMcp';
 
 export type {
   ChatContract,
@@ -105,6 +106,7 @@ export type ChatSettings = {
   setIsTemporary: Dispatch<SetStateAction<boolean>>;
   /** Reads the ephemeral agent (tool toggles) staged for a conversation, `null` when none. */
   getEphemeralAgent: (conversationId: string) => TEphemeralAgent | null;
+  mcpMode?: McpMode;
   /** The conversation open in the added (multi-convo) pane, `null` when there is none. */
   addedConversation: TConversation | null;
   config: ChatConfig;

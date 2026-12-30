@@ -3,7 +3,13 @@ import { useStore } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { launchedConversationFamily } from '@librechat/chat/react';
-import { Constants, QueryKeys, isForcedTemporaryRetention } from 'librechat-data-provider';
+import {
+  Constants,
+  QueryKeys,
+  Permissions,
+  PermissionTypes,
+  isForcedTemporaryRetention,
+} from 'librechat-data-provider';
 import type { TEndpointsConfig, TStartupConfig } from 'librechat-data-provider';
 import type { ChatTurnsParams, TurnServices } from '@librechat/chat/react';
 import {
@@ -14,8 +20,13 @@ import {
   getRouteChatProjectId,
   isTemporaryConversation,
 } from '~/utils';
+import {
+  autoMcpConversation,
+  autoMcpPreference,
+  autoMcpEnabled,
+  targetMcpMode,
+} from '~/store/autoMcp';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
-import { autoMcpConversation, autoMcpPreference } from '~/store/autoMcp';
 import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
 import useCodeApprovalMode from '~/hooks/Agents/useCodeApprovalMode';
 import useSetFilesToDelete from '~/hooks/Files/useSetFilesToDelete';
@@ -25,6 +36,8 @@ import { personalProjectChoice } from '~/store/personalProject';
 import useCodeWorkspace from '~/hooks/Agents/useCodeWorkspace';
 import { cancelUploads } from '~/hooks/Files/useFileHandling';
 import { chatAttachments } from '~/store/chatAttachments';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
+import { captureComposerDraft } from '~/utils/drafts';
 import useUserKey from '~/hooks/Input/useUserKey';
 import { isTargetReady } from './ask/guards';
 
@@ -41,6 +54,10 @@ export default function useTurnServices({
   const agentsMap = useAgentsMapContext();
   const settings = useChatSettings();
   const { config, auth, getEphemeralAgent } = settings;
+  const canUseMcp = useHasAccess({
+    permissionType: PermissionTypes.MCP_SERVERS,
+    permission: Permissions.USE,
+  });
   /**
    * The conversation main chat is being compared with rides along with main chat's turns, from
    * either of its panes. A conversation in any other pane is on its own: that comparison's
@@ -80,24 +97,45 @@ export default function useTurnServices({
   readiness.current = { config, addedConversation };
 
   const store = useStore();
+  const mcpMode = () =>
+    targetMcpMode(
+      canUseMcp ? (settings.mcpMode ?? 'off') : 'off',
+      index,
+      conversation,
+      config.modelSpecs,
+      !!store.get(personalProjectChoice) || !!store.get(chatAttachments)?.items.length,
+    );
   /** The composer draft follows the conversation a submission launches; the package writes the
    *  launch just before it publishes the submission, and the subscription binds it inside that
    *  write. */
   useEffect(() => {
     const launched = launchedConversationFamily(index);
-    return store.sub(launched, () => {
+    let release: (() => void) | undefined;
+    const unsubscribe = store.sub(launched, () => {
       const target = store.get(launched);
-      const id = auth.user?.id;
-      if (id && target && 'conversationId' in target && typeof target.conversationId === 'string') {
-        const source = autoMcpConversation(
-          `${id}:${conversation?.conversationId ?? Constants.NEW_CONVO}`,
-        );
-        const next = autoMcpConversation(`${id}:${target.conversationId}`);
-        if (store.get(next) === null)
-          store.set(next, (store.get(source) ?? store.get(autoMcpPreference(id))) === true);
-      }
       bindComposerLaunch(target, index);
+      release?.();
+      const id = auth.user?.id;
+      if (
+        !target ||
+        !id ||
+        index !== 0 ||
+        (conversation?.conversationId ?? Constants.NEW_CONVO) !== Constants.NEW_CONVO
+      )
+        return;
+      release = captureComposerDraft(index, Constants.NEW_CONVO).onAssignment(
+        (source, assigned) => {
+          const next = autoMcpConversation(`${id}:${assigned}`);
+          if (store.get(next) === null) {
+            store.set(next, store.get(autoMcpConversation(`${id}:${source}`)));
+          }
+        },
+      );
     });
+    return () => {
+      release?.();
+      unsubscribe();
+    };
   }, [store, index, auth.user?.id, conversation?.conversationId]);
 
   return {
@@ -107,7 +145,29 @@ export default function useTurnServices({
     modelSpecs: config.modelSpecs,
     getEndpointsConfig: () => queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]),
     agentsMap,
-    getEphemeralAgent,
+    getEphemeralAgent: (key) => {
+      const existing = getEphemeralAgent(key);
+      // Hosts without enterprise selection keep their native tool settings.
+      if (settings.mcpMode == null) return existing;
+      const id = auth.user?.id;
+      const mode = mcpMode();
+      if (!id || mode === 'off') {
+        if (id && key === Constants.NEW_CONVO && index === 0) {
+          store.set(autoMcpConversation(`${id}:${key}`), null);
+        }
+        if (!existing?.autoMcp && !existing?.mcp?.length) return existing;
+        const copy = { ...existing, autoMcp: false };
+        delete copy.mcp;
+        return copy;
+      }
+      if (mode === 'manual') return { ...existing, autoMcp: false };
+      const snapshot = autoMcpConversation(`${id}:${key}`);
+      const preference = store.get(autoMcpPreference(id));
+      const choice = store.get(snapshot);
+      if (key === Constants.NEW_CONVO || choice === null) store.set(snapshot, preference);
+      const autoMcp = autoMcpEnabled(mode, key, choice, preference, !!existing?.mcp?.length);
+      return { ...existing, autoMcp };
+    },
     getUserKey: getExpiry,
     getRouteProjectId: getRouteChatProjectId,
     readChatAttachments: () => {

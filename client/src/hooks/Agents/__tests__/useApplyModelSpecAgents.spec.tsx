@@ -158,6 +158,29 @@ describe('useApplyAgentTemplate spec merge (#15277)', () => {
   const specWithTools = (overrides: Partial<TModelSpec>): TStartupConfig =>
     createStartupConfig([{ ...createModelSpec('test-spec'), ...overrides } as TModelSpec]);
 
+  it('keeps changes for the next turn when the final frame repeats the opening template', () => {
+    const { result } = renderHook(
+      () => ({
+        ...useTemplateHarness(targetId),
+        update: useUpdateEphemeralAgent(),
+      }),
+      { wrapper: Wrapper },
+    );
+    const sent = {
+      targetId,
+      sourceId: NEW_CONVO,
+      ephemeralAgent: { autoMcp: true, mcp: ['first'] },
+    };
+    act(() => result.current.applyAgentTemplate(sent));
+    expect(result.current.ephemeralAgent?.mcp).toEqual(['first']);
+    for (const mcp of [['other'], []]) {
+      act(() => result.current.update(targetId, { mcp }));
+      act(() => result.current.applyAgentTemplate(sent));
+      expect(result.current.ephemeralAgent?.mcp).toEqual(mcp);
+    }
+    expect(sent.ephemeralAgent.mcp).toEqual(['first']);
+  });
+
   it('does not re-add an MCP server the user deselected before submitting', () => {
     const { result } = renderHook(() => useTemplateHarness(targetId), { wrapper: Wrapper });
 

@@ -7,8 +7,13 @@ import {
   resolveSpecSkillsEnabled,
 } from 'librechat-data-provider';
 import type { TStartupConfig, TSubmission } from 'librechat-data-provider';
-import { useUpdateEphemeralAgent, useApplyNewAgentTemplate } from '~/store/agents';
+import {
+  useGetEphemeralAgent,
+  useUpdateEphemeralAgent,
+  useApplyNewAgentTemplate,
+} from '~/store/agents';
 import { getModelSpec, applyModelSpecEphemeralAgent } from '~/utils';
+import { resolveComposerConversationId } from '~/utils/drafts';
 
 /**
  * Hook that applies a model spec from a preset to an ephemeral agent.
@@ -72,6 +77,7 @@ export function useApplyModelSpecEffects() {
 
 export function useApplyAgentTemplate() {
   const applyAgentTemplate = useApplyNewAgentTemplate();
+  const read = useGetEphemeralAgent();
   /**
    * Helper function to apply agent template with model spec merged into ephemeral agent
    */
@@ -89,6 +95,16 @@ export function useApplyAgentTemplate() {
       specName?: string | null;
       startupConfig?: TStartupConfig;
     }) => {
+      // Opening and final frames replay the submitted template. Preserve a later pick or clear.
+      if (ephemeralAgent?.autoMcp != null) {
+        const assigned = !sourceId || sourceId === Constants.NEW_CONVO;
+        const current =
+          read(targetId)?.mcp ??
+          (assigned && resolveComposerConversationId(Constants.NEW_CONVO) === targetId
+            ? read(Constants.NEW_CONVO)?.mcp
+            : undefined);
+        if (current != null) ephemeralAgent = { ...ephemeralAgent, mcp: current };
+      }
       if (!specName) {
         applyAgentTemplate(targetId, sourceId, ephemeralAgent);
         return;
@@ -121,7 +137,7 @@ export function useApplyAgentTemplate() {
 
       applyAgentTemplate(targetId, sourceId, mergedAgent);
     },
-    [applyAgentTemplate],
+    [applyAgentTemplate, read],
   );
 
   return applyAgentTemplateWithSpec;

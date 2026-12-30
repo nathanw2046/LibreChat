@@ -1,7 +1,7 @@
 import React, { useMemo, useEffect, useRef, useCallback } from 'react';
-import { useAtom } from 'jotai';
-import { useSetRecoilState } from 'recoil';
 import { MCPIcon } from '@librechat/client';
+import { useAtom, useAtomValue } from 'jotai';
+import { useRecoilValue, useSetRecoilState } from 'recoil';
 import { pendingManualSkillsByConvoId } from '@librechat/chat/react';
 import {
   Brain,
@@ -25,7 +25,7 @@ import {
   defaultAgentCapabilities,
   resolveAgentSkillsScope,
 } from 'librechat-data-provider';
-import type { TSkillSummary, TToolFavoriteType } from 'librechat-data-provider';
+import type { TConversation, TSkillSummary, TToolFavoriteType } from 'librechat-data-provider';
 import type { PaletteEntryView } from '@librechat/chat/react';
 import {
   useHasAccess,
@@ -37,9 +37,13 @@ import {
 import { getStatusColor, getMCPStatusLabelKey } from '~/components/MCP/mcpServerUtils';
 import { filterSkillsForPopover } from '~/components/Chat/Input/SkillsCommand';
 import { useAgentsMapContext, useBadgeRowContext } from '~/Providers';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { personalProjectChoice } from '~/store/personalProject';
+import { chatAttachments } from '~/store/chatAttachments';
 import { useSkillsInfiniteQuery } from '~/data-provider';
 import { ephemeralAgentByConvoId } from '~/store';
 import { favoriteKey } from './useToolFavorites';
+import { targetMcpMode } from '~/store/autoMcp';
 import useLocalize from '~/hooks/useLocalize';
 import useAutoMcp from './useAutoMcp';
 
@@ -145,6 +149,8 @@ function useAllSkills(enabled: boolean, openRevision: number): TSkillSummary[] {
 }
 
 export default function usePaletteEntries({
+  index = 0,
+  conversation,
   conversationId,
   agentId,
   enabled = true,
@@ -153,6 +159,8 @@ export default function usePaletteEntries({
   catalogOpenRevision = 0,
   favoriteKeys,
 }: {
+  index?: number;
+  conversation?: Partial<TConversation> | null;
   conversationId: string;
   agentId?: string | null;
   /** Endpoints without a tool row discard these, so there is nothing to fetch
@@ -174,6 +182,7 @@ export default function usePaletteEntries({
   const context = useBadgeRowContext();
   const agentsMap = useAgentsMapContext();
   const { isActive } = useSkillActiveState();
+  const agent = useRecoilValue(ephemeralAgentByConvoId(conversationId));
   const setEphemeralAgent = useSetRecoilState(ephemeralAgentByConvoId(conversationId));
   const [pendingManualSkills, setPendingManualSkills] = useAtom(
     pendingManualSkillsByConvoId(conversationId),
@@ -209,7 +218,21 @@ export default function usePaletteEntries({
     permission: Permissions.USE,
   });
   const { user } = useAuthContext();
-  const { enabled: autoEnabled, setEnabled: setAutoEnabled } = useAutoMcp(conversationId, user?.id);
+  const { config, mcpMode } = useChatSettings();
+  const project = useAtomValue(personalProjectChoice);
+  const attachments = useAtomValue(chatAttachments);
+  const mode = targetMcpMode(
+    canUseMcp && user?.id && toolsEnabled ? (mcpMode ?? 'manual') : 'off',
+    index,
+    conversation ?? null,
+    config.modelSpecs,
+    !!project || !!attachments?.items.length,
+  );
+  const {
+    available,
+    enabled: autoEnabled,
+    setEnabled: setAutoEnabled,
+  } = useAutoMcp(conversationId, user?.id, mode, !!agent?.mcp?.length);
   /* Personalization is the user's own opt-out and the backend refuses to
      register the memory tools once it is off, so role access and the global
      capability are not enough to offer the toggle. */
@@ -306,7 +329,7 @@ export default function usePaletteEntries({
       });
     };
 
-    if (toolsEnabled && canUseMcp && (!agentId || isEphemeralAgentId(agentId))) {
+    if (available) {
       entries.push({
         key: 'builtin:auto-mcp',
         itemType: 'builtin',
@@ -522,7 +545,7 @@ export default function usePaletteEntries({
         tone: getStatusColor(serverName, connectionStatus, isInitializing, view),
       };
     };
-    if (toolsEnabled && canUseMcp && selectableServers && !autoEnabled) {
+    if (mode !== 'off' && selectableServers && !autoEnabled) {
       const selected = new Set(mcpValues ?? []);
       const syntheticClick = {
         stopPropagation: () => {},
@@ -625,11 +648,11 @@ export default function usePaletteEntries({
     context,
     autoEnabled,
     setAutoEnabled,
-    agentId,
+    available,
+    mode,
     enabled,
     toolsEnabled,
     localize,
-    canUseMcp,
     canRunCode,
     codeEnabled,
     allSkills,

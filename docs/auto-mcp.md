@@ -2,12 +2,16 @@
 
 ## User behavior
 
-The composer Tools menu includes **Automatically select MCP**. It starts unchecked.
+The composer Tools menu offers **Automatically select MCP** on supported primary
+chats. On a host that supports on-demand selection it starts checked for an account
+with no saved choice and no manual selection. A saved opt-out stays off. The legacy
+picker starts unchecked. The current unified entry accepts neither automatic nor
+manual selection, so it hides those controls and leaves the preference intact.
 The last choice is stored only in browser localStorage under `mt:auto-mcp:<LC user ID>`.
 New chats inherit it. Each submitted turn snapshots its value; changing a switch does
 not alter an in-flight generation. Other accounts do not share the preference. Clearing
 browser data resets it. Existing chat snapshots are browser-memory-only, not synced
-across devices. Auto mode hides manual server rows and preserves their selection for
+across devices. Auto mode omits manual servers from the request, hides their rows and keeps the selection for
 when auto is turned off. Web search, code execution, file search and Skills retain their
 independent controls. Saved Agents and fixed/hidden model-spec menus are not auto-routed.
 

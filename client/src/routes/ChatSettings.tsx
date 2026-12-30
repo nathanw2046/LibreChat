@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
-import { useAtom, useStore } from 'jotai';
-import { Constants, supportsConversationTitleOwnership } from 'librechat-data-provider';
+import { useAtom } from 'jotai';
+import { supportsConversationTitleOwnership } from 'librechat-data-provider';
 import { useRecoilState, useRecoilValue, useRecoilCallback, useResetRecoilState } from 'recoil';
 import type { ReactNode } from 'react';
 import type {
@@ -11,12 +11,12 @@ import type {
   PaneConversationState,
 } from '~/hooks/Chat/contract';
 import { ChatTransportContext, defaultChatTransport } from '~/Providers/ChatTransportContext';
-import { autoMcpConversation, autoMcpPreference } from '~/store/autoMcp';
 import { ChatSettingsContext } from '~/Providers/ChatSettingsContext';
 import { duringRunActionAtom } from '~/store/duringRun';
 import { useGetStartupConfig } from '~/data-provider';
 import store, { useGetEphemeralAgent } from '~/store';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { chatMcpMode } from '~/store/autoMcp';
 
 /** Reads the conversation each mounted pane shows from the app's pane store, at call time. */
 export function usePaneConversations(): ChatSettings['getPaneConversations'] {
@@ -54,28 +54,12 @@ export default function ChatSettingsProvider({ children }: { children: ReactNode
   const resetVisibleArtifacts = useResetRecoilState(store.visibleArtifacts);
   const saveDrafts = useRecoilValue<boolean>(store.saveDrafts);
   const [isTemporary, setIsTemporary] = useRecoilState<boolean>(store.isTemporary);
-  const readEphemeralAgent = useGetEphemeralAgent();
-  const browser = useStore();
+  const getEphemeralAgent = useGetEphemeralAgent();
   const addedConversation = useRecoilValue(store.conversationByKeySelector(1));
   const { data: startupConfig, isFetched: startupConfigLoaded } = useGetStartupConfig();
   const { user, token, isAuthenticated } = useAuthContext();
 
-  const getEphemeralAgent = useMemo(
-    () => (conversationId: string) => {
-      const existing = readEphemeralAgent(conversationId);
-      const id = user?.id;
-      if (!id) return existing;
-      const state = autoMcpConversation(`${id}:${conversationId}`);
-      const saved = browser.get(state);
-      const enabled =
-        (conversationId === Constants.NEW_CONVO
-          ? browser.get(autoMcpPreference(id))
-          : (saved ?? browser.get(autoMcpPreference(id)))) === true;
-      browser.set(state, enabled);
-      return { ...existing, autoMcp: enabled };
-    },
-    [browser, user?.id, readEphemeralAgent],
-  );
+  const mcpMode = chatMcpMode(startupConfig?.mtWebChatHarness);
 
   const config = useMemo<ChatConfig>(() => {
     const ui = startupConfig?.interface;
@@ -107,6 +91,7 @@ export default function ChatSettingsProvider({ children }: { children: ReactNode
       isTemporary,
       setIsTemporary,
       getEphemeralAgent,
+      mcpMode,
       addedConversation,
       config,
       auth,
@@ -122,6 +107,7 @@ export default function ChatSettingsProvider({ children }: { children: ReactNode
       isTemporary,
       setIsTemporary,
       getEphemeralAgent,
+      mcpMode,
       addedConversation,
       config,
       auth,

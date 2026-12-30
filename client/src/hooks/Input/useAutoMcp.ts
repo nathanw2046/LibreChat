@@ -1,24 +1,32 @@
 import { useCallback, useEffect } from 'react';
 import { useAtom } from 'jotai';
 import { Constants } from 'librechat-data-provider';
-import { autoMcpConversation, autoMcpPreference } from '~/store/autoMcp';
+import type { McpMode } from '~/store/autoMcp';
+import { autoMcpConversation, autoMcpPreference, autoMcpEnabled } from '~/store/autoMcp';
 
-export default function useAutoMcp(conversationId: string, userId?: string) {
+export default function useAutoMcp(
+  conversationId: string,
+  userId: string | undefined,
+  mode: McpMode,
+  manual: boolean,
+) {
   const id = userId ?? '';
   const [preference, setPreference] = useAtom(autoMcpPreference(id));
   const [choice, setChoice] = useAtom(autoMcpConversation(`${id}:${conversationId}`));
-  const fresh = conversationId === Constants.NEW_CONVO;
-  const enabled = id !== '' && (fresh ? preference : (choice ?? preference)) === true;
+  const available = !!id && (mode === 'legacy' || mode === 'on-demand');
+  const enabled = available && autoMcpEnabled(mode, conversationId, choice, preference, manual);
   useEffect(() => {
-    if (id && !fresh && choice === null) setChoice(enabled);
-  }, [id, fresh, choice, enabled, setChoice]);
+    if (available && conversationId !== Constants.NEW_CONVO && choice === null) {
+      setChoice(preference);
+    }
+  }, [available, conversationId, choice, preference, setChoice]);
   const setEnabled = useCallback(
     (value: boolean) => {
-      if (!id) return;
+      if (!available) return;
       setChoice(value);
       setPreference(value);
     },
-    [id, setChoice, setPreference],
+    [available, setChoice, setPreference],
   );
-  return { enabled, setEnabled };
+  return { available, enabled, setEnabled };
 }
