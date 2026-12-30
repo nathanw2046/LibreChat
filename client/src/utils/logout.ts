@@ -8,6 +8,9 @@ export const authIssueKeys = {
 } as const;
 export const LOGOUT_INTENT_KEY = 'lc:auth:logout-intent';
 const LOGOUT_CHANNEL = 'lc:auth:logout';
+// BroadcastChannel excludes the sending object, not other listeners in the same tab.
+let channel: BroadcastChannel | undefined;
+let subscriptions = 0;
 const OAUTH_LOGIN_MARKER_COOKIE = 'lc_oauth_login_at';
 const OAUTH_LOGIN_CLOCK_SKEW_MS = 5000;
 
@@ -69,9 +72,9 @@ export function publishLogoutIntent() {
   }
   try {
     if (typeof BroadcastChannel !== 'undefined') {
-      const channel = new BroadcastChannel(LOGOUT_CHANNEL);
-      channel.postMessage('logout');
-      channel.close();
+      const sender = channel ?? new BroadcastChannel(LOGOUT_CHANNEL);
+      sender.postMessage('logout');
+      if (!channel) sender.close();
     }
   } catch {
     /* The local stop still applies when cross-tab APIs are blocked. */
@@ -92,20 +95,25 @@ export function subscribeLogoutIntent(stop: () => void) {
     if (event.key === LOGOUT_INTENT_KEY && event.newValue != null) stop();
   };
   window.addEventListener('storage', onStorage);
-  let channel: BroadcastChannel | undefined;
+  const onMessage = (event: MessageEvent<unknown>) => {
+    if (event.data === 'logout') stop();
+  };
+  subscriptions++;
   try {
     if (typeof BroadcastChannel !== 'undefined') {
-      channel = new BroadcastChannel(LOGOUT_CHANNEL);
-      channel.onmessage = (event: MessageEvent<unknown>) => {
-        if (event.data === 'logout') stop();
-      };
+      channel ??= new BroadcastChannel(LOGOUT_CHANNEL);
+      channel.addEventListener('message', onMessage);
     }
   } catch {
     /* Storage events remain available independently. */
   }
   return () => {
     window.removeEventListener('storage', onStorage);
-    channel?.close();
+    channel?.removeEventListener('message', onMessage);
+    if (--subscriptions === 0) {
+      channel?.close();
+      channel = undefined;
+    }
   };
 }
 

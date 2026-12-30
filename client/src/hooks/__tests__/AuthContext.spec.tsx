@@ -1731,6 +1731,25 @@ describe('AuthContextProvider: bounded recovery and explicit exit', () => {
     expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
   });
 
+  it('clears the request header on local logout success before debounced navigation', () => {
+    const view = renderProviderLive();
+    act(() => refreshOptions().onSuccess({ token: 'current', user: { id: 'same' } }));
+    act(() => jest.advanceTimersByTime(100));
+    expect(tokenHeader).toHaveBeenLastCalledWith('current');
+    act(() => mockCapturedAuthContext?.logout());
+    tokenHeader.mockClear();
+    act(() => mockLogoutAttempts.at(-1)?.onSuccess({ message: 'Signed out' }));
+    // A late 401 must see no authenticated request to recover, even in this tick.
+    expect(tokenHeader).toHaveBeenLastCalledWith(undefined);
+    act(() => window.dispatchEvent(new CustomEvent('tokenUpdated', { detail: 'late' })));
+    act(() => jest.advanceTimersByTime(100));
+    expect(tokenHeader).not.toHaveBeenCalledWith('late');
+    expect(view.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+    expect(mockNavigate).toHaveBeenLastCalledWith('/login?redirect=false&logout=complete', {
+      replace: true,
+    });
+  });
+
   it('rejects late refresh/login/token events after failed logout and accepts a new explicit sign-in', () => {
     const view = renderProviderLive();
     const late = refreshOptions();
