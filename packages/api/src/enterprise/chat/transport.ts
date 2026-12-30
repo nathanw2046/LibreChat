@@ -8,7 +8,8 @@ import { EMPLOYEE_TURN_TIMEOUT } from '../employeeSession';
 import { enterpriseAccess } from '../access';
 
 const prefix = '/api/v1/integrations/librechat/';
-type ProjectPath = `projects/${'list' | 'view' | 'create' | 'add' | 'download' | 'deliver'}`;
+type ProjectPath =
+  `projects/${'list' | 'view' | 'create' | 'add' | 'delete' | 'download' | 'deliver'}`;
 const maxFrame = 4 * 1024 * 1024;
 const conflict = z.object({
   error: z.discriminatedUnion('code', [

@@ -190,6 +190,14 @@ export async function personalProject(req: Request, res: Response, api: Api) {
       });
       break;
     }
+    case '/projects/delete':
+      await api.request(
+        'projects/delete',
+        validate(request.delete, req.body),
+        response.delete,
+        async (data) => res.json(data),
+      );
+      break;
     case '/projects/download':
       await transfer(() => download(res, api, validate(request.download, req.body)));
       break;

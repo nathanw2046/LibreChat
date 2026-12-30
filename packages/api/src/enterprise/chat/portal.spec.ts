@@ -305,6 +305,9 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
         else if (op === 'add' && req.is('application/octet-stream')) {
           projectObject = raw;
           res.json(ref);
+        } else if (op === 'delete') {
+          projectObject = raw;
+          res.json({ ok: true });
         } else if (op === 'download') {
           if (revoked) await mongoose.models.OpenIDFamily.deleteMany({});
           if (projectProof) res.set('X-MT-Project-Proof', projectProof);
@@ -603,6 +606,24 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     const revokedResult = await upload(header, bytes, '/chat/upload');
     expect(revokedResult.status).toBe(403);
     expect(await revokedResult.text()).not.toContain(fileIds[0]);
+  });
+
+  it('binds a confirmed deletion to the exact head, file and owner session', async () => {
+    const command = { ...downloadRef, revision: 'r1', operation_id: 'delete1', confirmed: true };
+    for (const input of [
+      { ...command, confirmed: false },
+      { ...command, confirmed: 1 },
+      { ...command, revision: '' },
+      { ...command, owner: 'other' },
+    ]) {
+      expect((await project('delete', input)).status).toBe(400);
+    }
+    const result = await project('delete', command);
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual({ ok: true });
+    expect(JSON.parse(projectObject!.toString())).toEqual(command);
+    denied = true;
+    expect((await project('delete', command)).status).toBe(403);
   });
 
   it('binds the complete raw upload to the active session without projecting any file or chat', async () => {

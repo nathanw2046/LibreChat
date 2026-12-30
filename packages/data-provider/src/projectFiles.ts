@@ -49,6 +49,16 @@ export const projectFiles = {
         .strict(),
     ]),
     add: z.object({ name: filename, operation_id: id, revision: id, project: id }).strict(),
+    delete: z
+      .object({
+        project: id,
+        revision: id,
+        entry: id,
+        version: id,
+        operation_id: id,
+        confirmed: z.literal(true),
+      })
+      .strict(),
     download: z.object({ project: id, entry: id, version: id }).strict(),
   },
   response: {
@@ -65,6 +75,7 @@ export const projectFiles = {
       .extend({
         revision: id,
         files: z.array(file).max(5000),
+        canDelete: z.literal(true).optional(),
         remainingBytes: z.number().int().nonnegative().safe(),
         remainingFiles: z.number().int().nonnegative().safe(),
         fileLimit: size,
@@ -72,6 +83,7 @@ export const projectFiles = {
       .strict()
       .refine(({ files }) => new Set(files.map((f) => f.id)).size === files.length),
     add: version,
+    delete: z.object({ ok: z.literal(true) }).strict(),
   },
 };
 
@@ -135,6 +147,12 @@ export const personalProjects = {
     });
     const result = await send('add', body, signal);
     return projectFiles.response.add.parse(await result.json());
+  },
+  async delete(input: z.infer<typeof projectFiles.request.delete>, signal: AbortSignal) {
+    const meta = projectFiles.request.delete.safeParse(input);
+    if (!meta.success) throw new ProjectRequestError(400);
+    const result = await send('delete', meta.data, signal);
+    return projectFiles.response.delete.parse(await result.json());
   },
   async download(input: Download, expectedSize: number, signal: AbortSignal): Promise<Blob> {
     const result = await send('download', input, signal);

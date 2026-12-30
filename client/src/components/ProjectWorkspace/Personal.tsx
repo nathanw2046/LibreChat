@@ -31,6 +31,7 @@ type Original = Pick<
   Extract<Entry, { kind: 'file' }>,
   'id' | 'version' | 'name' | 'size' | 'usable'
 > & {
+  onDelete?: () => void;
   onDownload?: (id: string, version: string) => void;
 };
 
@@ -216,6 +217,8 @@ export default function Personal(props: Props) {
 function ScopedPersonal({ expected, view, labels, turn }: Props) {
   // A temporary loading view or a stale response may unmount the picker. Keep only
   // the pending receipt number here, never the file, until the host changes scope.
+  const [removing, setRemoving] = useDraft<Version | null>(null);
+  const deleting = useRef(false);
   const [submitted, setSubmitted] = useDraft<number | null>(null);
   const localize = useLocalize();
   if (view.state === 'disabled') {
@@ -333,6 +336,55 @@ function ScopedPersonal({ expected, view, labels, turn }: Props) {
                 {localize('com_ui_download')}
               </Button>
             )}
+            {!view.archived &&
+              !pending &&
+              file.onDelete &&
+              file.id.trim() &&
+              file.version.trim() &&
+              (removing?.id === file.id && removing.version === file.version ? (
+                <div
+                  role="group"
+                  aria-label={localize('com_ui_personal_delete_confirm')}
+                  className="bg-surface-secondary w-full space-y-2 rounded-lg p-3"
+                >
+                  <p role="alert">
+                    <bdi>{file.name}</bdi> · <bdi>{file.version}</bdi>
+                  </p>
+                  <p>{localize('com_ui_personal_delete_impact')}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="outline"
+                      onClick={() => setRemoving(null)}
+                    >
+                      {localize('com_ui_cancel')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="destructive"
+                      onClick={() => {
+                        if (deleting.current) return;
+                        deleting.current = true;
+                        file.onDelete?.();
+                      }}
+                    >
+                      {localize('com_ui_personal_delete_confirm')}
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="outline"
+                  aria-label={[localize('com_ui_delete'), file.name, file.version].join(' ')}
+                  onClick={() => setRemoving({ id: file.id, version: file.version })}
+                >
+                  {localize('com_ui_delete')}
+                </Button>
+              ))}
           </li>
         ))}
       </ul>

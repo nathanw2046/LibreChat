@@ -257,7 +257,13 @@ if (webChat) {
     webChat.projects,
   );
   router.post(
-    ['/projects/list', '/projects/create', '/projects/view', '/projects/download'],
+    [
+      '/projects/list',
+      '/projects/create',
+      '/projects/view',
+      '/projects/delete',
+      '/projects/download',
+    ],
     requireTermsAcceptance,
     strictConfigMiddleware,
     webChat.projects,
