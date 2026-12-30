@@ -409,6 +409,9 @@ function EmployeeMessages({
     setParams(next, { replace: true });
   };
   const [before, setBefore] = useState<string>();
+  // A request that allows background execution can still finish online.
+  // Only this mounted sender holds its first response, never the history cache.
+  const [delivery, setDelivery] = useState<{ row: DialogueTurn; answer: string }>();
   const historyKey = [
     QueryKeys.employeeMessages,
     viewer,
@@ -445,6 +448,8 @@ function EmployeeMessages({
     {
       retry: false,
       cacheTime: 0,
+      // A fresh history read must replace the row even if its text is identical.
+      structuralSharing: false,
       refetchInterval: (data) => {
         const tail = data?.items.at(-1);
         if (tail?.status !== 'pending') return false;
@@ -733,6 +738,24 @@ function EmployeeMessages({
         ...(historyFiles.length ? { history_file_ids: historyFiles } : {}),
       });
       if (result.status === 'done') {
+        // mutateAsync awaits onSettled's refresh. Bind the live answer to that
+        // exact row so a later read, page change or remount cannot replay it.
+        const page = client.getQueryData<EmployeeHistory>(historyKey);
+        const row = page?.items.at(-1);
+        if (
+          thread &&
+          page?.employee.id === employeeId &&
+          page.conversation?.id === thread &&
+          !page.conversation.archived &&
+          row?.status === 'done' &&
+          row.id === requestId &&
+          result.id === requestId &&
+          result.run_id &&
+          row.run_id === result.run_id &&
+          result.answer.startsWith(row.answer + '\n\n```mt-graph-card\n')
+        ) {
+          setDelivery({ row, answer: result.answer });
+        }
         setAttachments([]);
         token.current = null;
       } else if (result.status === 'waiting_approval' || result.pending_approval?.ticket_id) {
@@ -900,6 +923,10 @@ function EmployeeMessages({
                       );
                       let statusNode: ReactNode = null;
                       if (turn.status === 'done') {
+                        const answer =
+                          !readOnly && history.isSuccess && delivery?.row === turn && turn === last
+                            ? delivery.answer
+                            : turn.answer;
                         statusNode = (
                           <>
                             {turn.run_id && (
@@ -912,7 +939,7 @@ function EmployeeMessages({
                             )}
                             <div className="markdown prose max-w-full min-w-0 break-words">
                               <EmployeePortal.Provider value={portal}>
-                                <MarkdownLite content={turn.answer} codeExecution={false} />
+                                <MarkdownLite content={answer} codeExecution={false} />
                               </EmployeePortal.Provider>
                             </div>
                             {renderTurnCitations(turn.citations)}

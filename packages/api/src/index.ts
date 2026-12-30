@@ -198,4 +198,5 @@ export { employeeFileVersion } from './enterprise/employeeFiles';
 export { schemaHash } from './enterprise/automatic';
 
 export { isKnowledgeHistory } from './enterprise/knowledge';
+export { projectKnowledgeHistory } from './enterprise/knowledgeHistory';
 export { applyFinalAnswerGuard } from './enterprise/finalAnswer';

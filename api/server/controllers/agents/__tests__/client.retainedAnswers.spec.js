@@ -251,6 +251,38 @@ describe('AgentClient retained answers', () => {
     },
   );
 
+  it.each([true, false])(
+    'projects only delivered text into the same conversation, excluding memory (resendFiles: %s)',
+    async (resendFiles) => {
+      const client = makeClient();
+      client.user = 'user-123';
+      client.options.resendFiles = resendFiles;
+      const path =
+        'https://portal.example/api/v1/knowledge/citations/doc/r1-' + 'a'.repeat(32) + '/1';
+      const claim = 'The record is available.';
+      const answer = {
+        user: client.user,
+        conversationId: client.conversationId,
+        messageId: 'a2',
+        parentMessageId: 'u1',
+        sender: 'Agent',
+        isCreatedByUser: false,
+        text: '',
+        content: [{ type: 'text', text: claim + ' [E01 · Manual.pdf · 第1块](' + path + ')' }],
+      };
+      const question = compactedBranch()[0];
+      getMessages.mockResolvedValue([question, answer]);
+      const history = await client.loadHistory('convo-123', 'a2');
+      const messages = client.getModelBoundStoredMessages([...history, latestUserMessage()]);
+      const { prompt } = await buildPrompt(client, messages, 'u3');
+      expect(prompt.map(contentText)).toEqual([question.text, claim, LATEST_TEXT]);
+      expect(client.memoryPayload.map((m) => m.messageId)).toEqual(['u1', 'u3']);
+      expect(JSON.stringify(client.memoryPayload)).not.toContain(claim);
+      expect(answer.content[0].text).toContain(path);
+      expect(getMessages).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('completes the branch the history read cut at the summary and quotes the answer in the user turn', async () => {
     const client = makeClient();
     client.user = 'user-123';

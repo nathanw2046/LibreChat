@@ -296,6 +296,84 @@ test('shows a bounded report proposal and schedules only after explicit confirma
   expect(send).not.toHaveBeenCalled();
 });
 
+test.each(['match', 'request', 'run', 'body', 'conversation'])(
+  'keeps a verified inline card only for the matching first delivery (%s)',
+  async (variant) => {
+    const thread = 'aaaabbbb-0000-4000-8000-000000000001';
+    const run = 'aaaabbbb-0000-4000-8000-000000000002';
+    const path = '/employees/' + employee.id + '?chat=' + thread;
+    const page = { employee, conversation: { id: thread, title: '交付检查', archived: false } };
+    const link = '/api/v1/knowledge/citations/doc-A/receipt_1/2';
+    const portal = 'https://console.example.test';
+    const card = {
+      kind: 'path',
+      review: 'approved',
+      hops: [
+        {
+          source: '组件',
+          predicate: '采用',
+          target: '底座',
+          page: 2,
+          review: 'approved',
+          citation_url: link,
+        },
+      ],
+    };
+    const liveAnswer = ['首次交付', '', '```mt-graph-card', JSON.stringify(card), '```'].join('\n');
+    jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
+    jest.spyOn(request, 'post').mockResolvedValue({ intent: 'chat' });
+
+    const id = '00000000-0000-4000-8000-000000000002';
+    Object.defineProperty(globalThis.crypto, 'randomUUID', {
+      configurable: true,
+      value: () => id,
+    });
+    const row = { ...turn, id, run_id: run, answer: '首次交付' };
+    const send = jest.spyOn(employeeAppService, 'send').mockResolvedValue({
+      ...row,
+      id: variant === 'request' ? thread : id,
+      answer: liveAnswer,
+    });
+    const history = jest
+      .spyOn(employeeAppService, 'history')
+      .mockResolvedValueOnce({ ...page, items: [] })
+      .mockImplementation(async () => ({
+        ...page,
+        conversation: { ...page.conversation, id: variant === 'conversation' ? id : thread },
+        items: [
+          {
+            ...row,
+            run_id: variant === 'run' ? id : run,
+            answer: variant === 'body' ? '已更新' : row.answer,
+          },
+        ],
+      }));
+    const first = setup(path, portal + '/api/v1/portal-auth/login?entry=portal_skills');
+    await screen.findByText('交付检查');
+    fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_message_input' }), {
+      target: { value: '你好' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
+    await screen.findByText(variant === 'body' ? '已更新' : row.answer);
+    expect(send).toHaveBeenCalledWith(
+      employee.id,
+      expect.objectContaining({ async_run: true, conversation_id: thread, request_id: id }),
+    );
+    if (variant === 'match') {
+      await waitFor(() =>
+        expect(first.container.querySelector('details a')).toHaveAttribute('href', portal + link),
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_refresh' }));
+      await waitFor(() => expect(history).toHaveBeenCalledTimes(3));
+    }
+    await waitFor(() => expect(first.container.querySelector('details a')).toBeNull());
+    first.unmount();
+    const reopened = setup(path, portal + '/api/v1/portal-auth/login?entry=portal_skills');
+    await screen.findByText(variant === 'body' ? '已更新' : row.answer);
+    expect(reopened.container.querySelector('details a')).toBeNull();
+  },
+);
+
 test('switching to a private thread scopes history, schedule parsing and message submission', async () => {
   const thread = 'aaaabbbb-0000-4000-8000-000000000001';
   jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
