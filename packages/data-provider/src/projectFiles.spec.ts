@@ -69,3 +69,38 @@ it('delivers only a successful binary response of exactly the selected size', as
   const result = await personalProjects.download(input, original.size, signal);
   expect(await result.arrayBuffer()).toEqual(await original.arrayBuffer());
 });
+
+it('requires exact confirmation before posting and accepts only the minimal result', async () => {
+  const api = jest
+    .spyOn(request, 'authenticatedFetch')
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json({ ok: true, private: 'unexpected' }));
+  const command = {
+    ...input,
+    revision: meta.revision,
+    operation_id: 'delete-1',
+    confirmed: true as const,
+  };
+  for (const extra of [
+    { confirmed: 'true' },
+    { confirmed: false },
+    { operation_id: '' },
+    { owner: 'bob' },
+    { project: '/' },
+    { revision: '' },
+  ]) {
+    expect(projectFiles.request.delete.safeParse({ ...command, ...extra }).success).toBe(false);
+  }
+  expect(api).not.toHaveBeenCalled();
+  await expect(personalProjects.delete(command, signal)).resolves.toEqual({ ok: true });
+  const [path, options] = api.mock.calls[0];
+  expect(path).toBe('/api/agents/projects/delete');
+  expect(options).toMatchObject({
+    method: 'POST',
+    mode: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+  });
+  expect(JSON.parse(String(options?.body))).toEqual(command);
+  await expect(personalProjects.delete(command, signal)).rejects.toThrow();
+});

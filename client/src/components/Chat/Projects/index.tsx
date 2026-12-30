@@ -79,10 +79,11 @@ type PanelProps = {
   conversation?: string;
   staged?: PersonalSelection;
   onRevoked: () => void;
+  onClear: () => void;
   onSelect?: (request: PersonalSelection) => void;
 };
 
-function Panel({ viewer, conversation, staged, onRevoked, onSelect }: PanelProps) {
+function Panel({ viewer, conversation, staged, onRevoked, onClear, onSelect }: PanelProps) {
   const t = useLocalize();
   const [scope, setScope] = useDraft<Scope>({ revision: 1, project: staged?.id });
   const [picked, pick] = useDraft<PersonalSelection | undefined>(staged);
@@ -191,6 +192,26 @@ function Panel({ viewer, conversation, staged, onRevoked, onSelect }: PanelProps
         version,
         size: formatFileSize(size),
         usable: !!onSelect,
+        onDelete:
+          conversation || !view.canDelete
+            ? undefined
+            : () => {
+                const command = {
+                  project,
+                  entry: id,
+                  version,
+                  revision: view.revision,
+                  confirmed: true as const,
+                  operation_id: crypto.randomUUID(),
+                };
+                // Retire both the draft and the question selection even if the response is lost.
+                pick(undefined);
+                onClear();
+                mutate.mutate(async (signal) => {
+                  await personalProjects.delete(command, signal);
+                  return { project };
+                });
+              },
         onDownload() {
           mutate.mutate(async (signal) => {
             const blob = await personalProjects.download(
@@ -361,6 +382,7 @@ function Launcher({
                 conversation={conversation}
                 staged={staged}
                 onRevoked={revoke}
+                onClear={() => choose(null)}
                 onSelect={
                   canSelect
                     ? (request) => {

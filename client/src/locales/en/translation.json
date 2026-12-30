@@ -3905,6 +3905,8 @@
   "com_ui_your_answer": "Type your answer…",
   "com_ui_your_api_key": "Your API Key",
   "com_ui_personal_confirm": "Confirm adding to project",
+  "com_ui_personal_delete_confirm": "Confirm deletion",
+  "com_ui_personal_delete_impact": "Delete this version from the project? You will no longer be able to download it or use it in chats. The space will become available again.",
   "com_ui_personal_empty": "No project files yet",
   "com_ui_personal_exclude": "No files selected. No project files will be read.",
   "com_ui_personal_failure": "Could not verify this operation. Retry to check the result.",

@@ -450,7 +450,7 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
   return url;
 };
 
-export const projectAction = (action: 'list' | 'create' | 'view' | 'add' | 'download') =>
+export const projectAction = (action: 'list' | 'create' | 'view' | 'add' | 'delete' | 'download') =>
   `${BASE_URL}/api/agents/projects/${action}`;
 
 export const chatUpload = () => `${BASE_URL}/api/agents/chat/upload`;

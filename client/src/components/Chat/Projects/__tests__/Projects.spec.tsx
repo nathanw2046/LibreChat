@@ -295,3 +295,56 @@ it('keeps selection out of a portal opened only to manage personal files', async
   expect(screen.queryByRole('checkbox')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Use selected files for this question' })).toBeNull();
 });
+
+it('confirms one exact version, retires staged selections and rechecks capacity after a lost reply', async () => {
+  jest.mocked(personalProjects.view).mockResolvedValue({ ...view, canDelete: true });
+  const remove = jest
+    .spyOn(personalProjects, 'delete')
+    .mockRejectedValueOnce(new Error('lost'))
+    .mockResolvedValue({ ok: true });
+  setup(true);
+  const user = await create();
+  await user.click(await screen.findByRole('checkbox'));
+  await user.click(await button('Use selected files for this question'));
+  expect(getDefaultStore().get(personalProjectChoice)).not.toBeNull();
+  await user.click(await screen.findByTestId('project-open'));
+  await user.click(await button(/Delete.*预算.csv V3/));
+  await user.click(await button('Cancel'));
+  expect(remove).not.toHaveBeenCalled();
+  await user.click(await button(/Delete.*预算.csv V3/));
+  await user.click(await button('Confirm deletion'));
+  await button('Retry');
+  expect(getDefaultStore().get(personalProjectChoice)).toBeNull();
+  expect(remove).toHaveBeenCalledWith(
+    {
+      project: project.id,
+      revision: 'H3',
+      entry: 'item',
+      version: 'V3',
+      confirmed: true,
+      operation_id: expect.any(String),
+    },
+    expect.any(AbortSignal),
+  );
+  jest.mocked(personalProjects.view).mockResolvedValue({
+    ...view,
+    files: [],
+    remainingBytes: 303,
+    remainingFiles: 4,
+    revision: 'H4',
+  });
+  await user.click(await button('Retry'));
+  await screen.findByText('No project files yet');
+  expect(screen.getByText(/Remaining space.*303/)).toBeInTheDocument();
+  expect(remove).toHaveBeenCalledTimes(2);
+  expect(remove.mock.calls[0][0]).toEqual(remove.mock.calls[1][0]);
+  expect(screen.queryByText(/recycle|trash|restore/i)).not.toBeInTheDocument();
+});
+
+it('never offers a file deletion in a bound conversation or without the capability', async () => {
+  jest.spyOn(personalProjects, 'bound').mockResolvedValue({ ...view, canDelete: true });
+  setup(true, 'conversation');
+  await userEvent.click(await screen.findByTestId('project-open'));
+  await screen.findByText(csv.name);
+  expect(screen.queryByRole('button', { name: /Delete.*预算.csv/ })).not.toBeInTheDocument();
+});
