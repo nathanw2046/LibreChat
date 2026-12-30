@@ -1,6 +1,6 @@
 const rateLimit = require('express-rate-limit');
 const { ViolationTypes } = require('librechat-data-provider');
-const { limiterCache, removePorts } = require('@librechat/api');
+const { cacheConfig, limiterCache, removePorts, withUploadMinute } = require('@librechat/api');
 const logViolation = require('~/cache/logViolation');
 
 const getEnvironmentVariables = () => {
@@ -12,42 +12,37 @@ const getEnvironmentVariables = () => {
 
   const fileUploadIpWindowMs = FILE_UPLOAD_IP_WINDOW * 60 * 1000;
   const fileUploadIpMax = FILE_UPLOAD_IP_MAX;
-  const fileUploadIpWindowInMinutes = fileUploadIpWindowMs / 60000;
 
   const fileUploadUserWindowMs = FILE_UPLOAD_USER_WINDOW * 60 * 1000;
   const fileUploadUserMax = FILE_UPLOAD_USER_MAX;
-  const fileUploadUserWindowInMinutes = fileUploadUserWindowMs / 60000;
 
   return {
     fileUploadIpWindowMs,
     fileUploadIpMax,
-    fileUploadIpWindowInMinutes,
     fileUploadUserWindowMs,
     fileUploadUserMax,
-    fileUploadUserWindowInMinutes,
     fileUploadViolationScore: FILE_UPLOAD_VIOLATION_SCORE,
   };
 };
 
-const createFileUploadHandler = (ip = true, onLimit) => {
-  const {
-    fileUploadIpMax,
-    fileUploadIpWindowInMinutes,
-    fileUploadUserMax,
-    fileUploadUserWindowInMinutes,
-    fileUploadViolationScore,
-  } = getEnvironmentVariables();
+const createFileUploadHandler = (ip, onLimit) => {
+  const { fileUploadViolationScore } = getEnvironmentVariables();
 
-  return async (req, res) => {
+  return async (req, res, next, { limit, windowMs }) => {
     const type = ViolationTypes.FILE_UPLOAD_LIMIT;
     const errorMessage = {
       type,
-      max: ip ? fileUploadIpMax : fileUploadUserMax,
+      max: limit,
       limiter: ip ? 'ip' : 'user',
-      windowInMinutes: ip ? fileUploadIpWindowInMinutes : fileUploadUserWindowInMinutes,
+      windowInMinutes: windowMs / 60000,
     };
 
-    await logViolation(req, res, type, errorMessage, fileUploadViolationScore);
+    // express-rate-limit does not await an async limit handler.
+    try {
+      await logViolation(req, res, type, errorMessage, fileUploadViolationScore);
+    } catch (error) {
+      return next(error);
+    }
     if (onLimit) {
       return onLimit(req, res);
     }
@@ -55,7 +50,7 @@ const createFileUploadHandler = (ip = true, onLimit) => {
   };
 };
 
-const createFileLimiters = ({ onLimit } = {}) => {
+const createFileLimiters = ({ onLimit, onUnavailable } = {}) => {
   const { fileUploadIpWindowMs, fileUploadIpMax, fileUploadUserWindowMs, fileUploadUserMax } =
     getEnvironmentVariables();
 
@@ -77,10 +72,21 @@ const createFileLimiters = ({ onLimit } = {}) => {
     store: limiterCache('file_upload_user_limiter'),
   };
 
-  const fileUploadIpLimiter = rateLimit(ipLimiterOptions);
-  const fileUploadUserLimiter = rateLimit(userLimiterOptions);
-
-  return { fileUploadIpLimiter, fileUploadUserLimiter };
+  const gate = (options, perUser) => {
+    // Do not silently fall back to a fresh in-process window on a Redis site.
+    if (cacheConfig.USE_REDIS && !options.store) {
+      return onUnavailable ?? ((_req, _res, next) => next(new Error('Upload counter unavailable')));
+    }
+    const native = rateLimit(options);
+    const limiter = perUser ? withUploadMinute(native, options.handler) : native;
+    if (!onUnavailable) return limiter;
+    return (req, res, next) =>
+      limiter(req, res, (error) => (error ? onUnavailable(req, res, next) : next()));
+  };
+  return {
+    fileUploadIpLimiter: gate(ipLimiterOptions, false),
+    fileUploadUserLimiter: gate(userLimiterOptions, true),
+  };
 };
 
 /**

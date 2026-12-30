@@ -5,7 +5,12 @@ import { PrincipalType } from 'librechat-data-provider';
 import { logger, AppService } from '@librechat/data-schemas';
 import type { TCustomConfig } from 'librechat-data-provider';
 import type { AppConfigServiceDeps } from './service';
-import { applyLoadedConfig, recordLoadedConfig, applyStackTraceLimit } from './runtime';
+import {
+  applyLoadedConfig,
+  recordLoadedConfig,
+  applyStackTraceLimit,
+  publishedUploadLimit,
+} from './runtime';
 import { getConfigDigest, resetConfigDigestForTests } from '~/telemetry/digest';
 import { startRespServer } from '~/cache/__tests__/resp.helper';
 import { createCustomConfigLoader } from './loader';
@@ -131,6 +136,24 @@ describe('applyLoadedConfig', () => {
     expect(Error.stackTraceLimit).toBe(processDefault);
     expect(getConfigDigest()).toMatch(/^[0-9a-f]{12}$/);
     expect(getConfigDigest()).not.toBe(first);
+  });
+
+  it('changes upload limits only on a successful base publication', async () => {
+    const runtime = createRuntime();
+    const yaml = (userMax: number) =>
+      `version: 1.3.18\nrateLimits:\n  fileUploads:\n    userWindowInMinutes: 1\n    userMax: ${userMax}\n`;
+    runtime.setText(yaml(15));
+    await runtime.getAppConfig({ baseOnly: true });
+    expect(publishedUploadLimit()).toBe(15);
+    runtime.setText(yaml(1));
+    runtime.cache.set.mockResolvedValueOnce(false);
+    await expect(runtime.reloadBaseConfig()).resolves.toMatchObject({ ok: false });
+    expect(publishedUploadLimit()).toBe(15);
+    await expect(runtime.reloadBaseConfig()).resolves.toEqual({ ok: true });
+    expect(publishedUploadLimit()).toBe(1);
+    runtime.setText('version: 1.3.18\n');
+    await expect(runtime.reloadBaseConfig()).resolves.toEqual({ ok: true });
+    expect(publishedUploadLimit()).toBeUndefined();
   });
 
   it('initializes local runtime settings before serving a serialized shared base cache', async () => {

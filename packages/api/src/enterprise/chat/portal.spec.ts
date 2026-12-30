@@ -2,14 +2,17 @@ import express from 'express';
 import mongoose from 'mongoose';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { rateLimit } from 'express-rate-limit';
 import { randomUUID, createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { rateLimit, MemoryStore } from 'express-rate-limit';
 import { createModels, createMethods } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { Server } from 'node:http';
 import type { Snapshot } from './contract';
 import { createOpenIDFamilyService } from '../../auth/openid/family';
 import { createEmployeeSessions } from '../employeeSession';
+import { withUploadMinute } from '../../app/uploadMinute';
+import { applyLoadedConfig } from '../../app/runtime';
 import { command, endpoint } from './contract';
 import { enterpriseAccess } from '../access';
 import { createWebChat } from './index';
@@ -131,6 +134,10 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
   let pending: boolean;
   let projectLimit = 128;
   let uploadPolicy: object | undefined;
+  function publish(userMax: number) {
+    uploadPolicy = { userMax, userWindowInMinutes: 1 };
+    applyLoadedConfig({ config: { rateLimits: { fileUploads: uploadPolicy } } } as AppConfig);
+  }
   let chargedUser: string | undefined;
   const charge = rateLimit({
     windowMs: 15 * 60_000,
@@ -442,8 +449,13 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
       });
       next();
     });
+    const limitedCharge = withUploadMinute(charge, handlers.uploadLimited);
     app.use(['/chat/upload', '/projects/add'], (req, res, next) =>
-      chargedUser ? charge(req, res, next) : next(),
+      chargedUser
+        ? limitedCharge(req, res, (error) =>
+            error ? handlers.uploadUnavailable(req, res, next) : next(),
+          )
+        : next(),
     );
     app.post('/projects/:op', handlers.projects);
     app.post('/chat/upload', handlers.upload);
@@ -480,9 +492,10 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     next();
     calls.length = 0;
     projectLimit = 128;
+    user.appUserId = randomUUID();
     chargedUser = user.appUserId;
     await charge.resetKey(chargedUser);
-    uploadPolicy = { userMax: 15, userWindowInMinutes: 1 };
+    publish(15);
     delivered.length = 0;
     projectProof = 'private-proof';
     deliveryState = 'ok';
@@ -515,17 +528,19 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     });
   });
 
-  it('preserves the shared gate while counting only chat uploads in the published minute', async () => {
+  it('charges each upload once across project and chat routes through publication and rollback', async () => {
+    publish(15);
     const sendFile = () =>
       upload({ name: 'private.pdf', operation_id: randomUUID() }, csv, '/chat/upload');
     expect((await upload()).status).toBe(200);
     const first = await sendFile();
     expect(first.status).toBe(200);
-    expect(first.headers.get('X-RateLimit-Remaining')).toBe('14');
+    expect(first.headers.get('X-RateLimit-Remaining')).toBe('13');
     expect((await charge.getKey(user.appUserId))?.totalHits).toBe(2);
-    uploadPolicy = { userMax: 1, userWindowInMinutes: 1 };
+    publish(1);
     const limited = await sendFile();
     expect(limited.status).toBe(429);
+    expect(limited.headers.get('cache-control')).toBe('no-store');
     expect(limited.headers.get('X-RateLimit-Limit')).toBe('1');
     expect(limited.headers.get('X-RateLimit-Remaining')).toBe('0');
     expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
@@ -534,13 +549,44 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
       code: 'CHAT_REQUEST_LIMIT',
       generationProtocolVersion: 2,
     });
-    uploadPolicy = { userMax: 600, userWindowInMinutes: 1 };
+    publish(600);
     const rolled = await sendFile();
     expect(rolled.status).toBe(200);
     expect(rolled.headers.get('X-RateLimit-Limit')).toBe('600');
-    expect(rolled.headers.get('X-RateLimit-Remaining')).toBe('597');
+    expect(rolled.headers.get('X-RateLimit-Remaining')).toBe('596');
     expect((await charge.getKey(user.appUserId))?.totalHits).toBe(4);
   });
+
+  it.each(['unavailable', 'changed'])(
+    'keeps the chat error contract when the shared minute counter is %s during the charge',
+    async (scenario) => {
+      const increment = jest
+        .spyOn(MemoryStore.prototype, 'increment')
+        .mockResolvedValueOnce({ totalHits: 1, resetTime: new Date(Date.now() + 60000) })
+        .mockImplementationOnce(async () => {
+          if (scenario === 'unavailable') throw new Error('counter offline');
+          publish(1);
+          return { totalHits: 2, resetTime: new Date(Date.now() + 60000) };
+        });
+      try {
+        const result = await upload(
+          { name: 'private.pdf', operation_id: randomUUID() },
+          csv,
+          '/chat/upload',
+        );
+        expect(increment).toHaveBeenCalledTimes(2);
+        expect(result.status).toBe(503);
+        expect(result.headers.get('cache-control')).toBe('no-store');
+        expect(await result.json()).toEqual({
+          code: 'CHAT_UNAVAILABLE',
+          generationProtocolVersion: 2,
+        });
+        expect(projectObject).toHaveLength(0);
+      } finally {
+        increment.mockRestore();
+      }
+    },
+  );
 
   it('never sends a file without the current published rate and the matching user charge', async () => {
     const reject = async () => {
@@ -550,6 +596,7 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
         '/chat/upload',
       );
       expect(result.status).toBe(503);
+      expect(result.headers.get('cache-control')).toBe('no-store');
       expect(await result.json()).toEqual({
         code: 'CHAT_UNAVAILABLE',
         generationProtocolVersion: 2,
@@ -565,7 +612,14 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
       uploadPolicy = policy;
       await reject();
     }
-    uploadPolicy = { userMax: 15, userWindowInMinutes: 1 };
+    for (const invalid of [0, 3.5]) {
+      publish(invalid);
+      await reject();
+    }
+    publish(15);
+    uploadPolicy = { userMax: 10, userWindowInMinutes: 1 };
+    await reject();
+    publish(15);
     chargedUser = 'unrelated';
     await reject();
     chargedUser = undefined;

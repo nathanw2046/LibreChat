@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { rateLimit } from 'express-rate-limit';
 import type { Request, Response, RequestHandler } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { RateLimitInfo } from 'express-rate-limit';
@@ -29,9 +28,7 @@ import {
 import { getPreinspectedPrivateText } from '../../protection/private/submission';
 import { OpenIDFamilyError } from '../../auth/openid/familyErrors';
 import { personalProject, chatUpload } from './projects';
-import { limiterCache } from '../../cache/cacheFactory';
 import { projection, resumeState } from './projection';
-import { cacheConfig } from '../../cache/cacheConfig';
 import { EnterpriseAccessError } from '../access';
 import { transport } from './transport';
 import { subscribe } from './stream';
@@ -104,20 +101,9 @@ function charged(counter: RateLimitInfo | undefined, id: string) {
   );
 }
 
-/** The existing IP and user gates run first. A Redis counter can retain its
- * original window even after restart, so its total cannot measure a minute.
- * Keep the minute key stable through every publication and rollback. */
+/** The common upload middleware has already charged both counters. Reject a missing
+ * receipt, another user's receipt or a configuration change during the request. */
 function limitChatUploads(upload: RequestHandler): RequestHandler {
-  const store = limiterCache('mt_chat_upload_user_minute');
-  if (cacheConfig.USE_REDIS && !store) return (_req, res) => fail(res, undefined);
-  const minute = rateLimit({
-    store,
-    windowMs: 60_000,
-    requestPropertyName: 'chatUploadMinute',
-    keyGenerator: (req: ChatRequest) => req.user?.id ?? '',
-    limit: (req: ChatRequest) => req.config?.config?.rateLimits?.fileUploads?.userMax ?? 0,
-    handler: (_req, res) => fail(res, new PortalError(429, 'CHAT_REQUEST_LIMIT')),
-  });
   return (req: ChatRequest, res, next) => {
     res.set('Cache-Control', 'no-store');
     const id = req.user?.id;
@@ -130,14 +116,12 @@ function limitChatUploads(upload: RequestHandler): RequestHandler {
       !Number.isSafeInteger(max) ||
       max < 1 ||
       max > 600 ||
-      !charged(req.rateLimit, id)
+      !charged(req.rateLimit, id) ||
+      req.chatUploadMinute?.limit !== max ||
+      !charged(req.chatUploadMinute, id)
     )
       return fail(res, undefined);
-    return minute(req, res, (error) => {
-      if (error || req.chatUploadMinute?.limit !== max || !charged(req.chatUploadMinute, id))
-        return fail(res, undefined);
-      return upload(req, res, next);
-    });
+    return upload(req, res, next);
   };
 }
 
@@ -145,7 +129,10 @@ function limitChatUploads(upload: RequestHandler): RequestHandler {
  * request can continue to a GenerationJobManager or LangGraph handler. */
 export function createWebChat(
   host: Host,
-): Record<Operation | 'controls' | 'unavailable', RequestHandler> {
+): Record<
+  Operation | 'controls' | 'unavailable' | 'uploadLimited' | 'uploadUnavailable',
+  RequestHandler
+> {
   const handle =
     (operation: Operation): RequestHandler =>
     async (req: ChatRequest, res, next) => {
@@ -372,6 +359,14 @@ export function createWebChat(
   };
   return {
     projects: handle('projects'),
+    uploadLimited: (_req: Request, res: Response) => {
+      res.set('Cache-Control', 'no-store');
+      fail(res, new PortalError(429, 'CHAT_REQUEST_LIMIT'));
+    },
+    uploadUnavailable: (_req: Request, res: Response) => {
+      res.set('Cache-Control', 'no-store');
+      fail(res, undefined);
+    },
     upload: limitChatUploads(handle('upload')),
     history: handle('history'),
     conversations: handle('conversations'),
