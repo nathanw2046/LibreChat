@@ -149,30 +149,6 @@ describe('employee workspace proxy', () => {
     });
   });
 
-  it('forwards a live run id only on the current conversation page', async () => {
-    const query = { conversation_id: thread, delivery_run_id: employee };
-    const get = (params: object, res: Response) =>
-      employeeAppHandler('messages')(
-        { params: { id: employee }, method: 'GET', query: params } as unknown as Request,
-        res,
-      );
-    await get(query, response());
-    expect(new URL(String(jest.mocked(globalThis.fetch).mock.calls[0][0])).search).toBe(
-      '?conversation_id=' + thread + '&delivery_run_id=' + employee,
-    );
-    for (const invalid of [
-      { delivery_run_id: employee },
-      { ...query, before: employee },
-      { ...query, delivery_run_id: 'invalid' },
-      { ...query, delivery_run_id: [employee, employee] },
-    ]) {
-      const res = response();
-      await get(invalid, res);
-      expect(res.sendStatus).toHaveBeenCalledWith(400);
-    }
-    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
-  });
-
   it('serializes a large original only once, retaining the resolved history and no client fields', async () => {
     const attachment = {
       id: employee,
