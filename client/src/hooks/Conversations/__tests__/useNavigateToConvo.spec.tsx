@@ -6,7 +6,9 @@ import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom';
 import type { TConversation, TEndpointsConfig } from 'librechat-data-provider';
 import useNavigateToConvo, { supersedeNavigation } from '../useNavigateToConvo';
 import { useRunningConversationsQuery } from '~/data-provider/queries';
+import { startupConfigKey } from '~/data-provider';
 import { SetConvoProvider } from '~/Providers';
+import useTarget from '~/hooks/Chat/target';
 import store from '~/store';
 
 /** The one thing a test cannot own: the HTTP call. Deferred per conversation
@@ -142,13 +144,23 @@ function Harness({ runningIds = [] }: { runningIds?: string[] }) {
   );
 }
 
+function DraftDiscovery() {
+  const { conversation, setConversation } = store.useCreateConversationAtom(0);
+  const { empty } = useTarget(conversation, setConversation);
+  return <div data-testid="discovery">{empty ? 'empty' : 'loaded'}</div>;
+}
+
 /** A real history, not `MemoryRouter`: the hook abandons superseded work by
  *  reading the browser's own location, so the test has to move it for real. */
-function renderHarness(cached: TConversation[] = [], runningIds: string[] = []) {
-  window.history.pushState({}, '', '/c/convo-a');
+function renderHarness(cached: TConversation[] = [], runningIds: string[] = [], draft = false) {
+  window.history.pushState({}, '', draft ? '/c/new' : '/c/convo-a');
 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData([QueryKeys.endpoints], endpointsConfig);
+  if (draft) {
+    queryClient.setQueryData(startupConfigKey(false), { appTitle: 'Test' });
+    queryClient.setQueryData([QueryKeys.models, EModelEndpoint.openAI], { openAI: [] });
+  }
   queryClient.setQueryData([QueryKeys.allConversations], {
     pages: [{ conversations: [rowB, rowC], nextCursor: null }],
     pageParams: [undefined],
@@ -159,10 +171,23 @@ function renderHarness(cached: TConversation[] = [], runningIds: string[] = []) 
 
   render(
     <BrowserRouter>
-      <RecoilRoot>
+      <RecoilRoot
+        initializeState={({ set }) => {
+          if (draft) {
+            set(store.conversationByIndex(0), {
+              conversationId: 'new',
+              endpoint: EModelEndpoint.openAI,
+              title: '',
+              createdAt: '',
+              updatedAt: '',
+            });
+          }
+        }}
+      >
         <QueryClientProvider client={queryClient}>
           <SetConvoProvider>
             <Harness runningIds={runningIds} />
+            {draft && <DraftDiscovery />}
           </SetConvoProvider>
         </QueryClientProvider>
       </RecoilRoot>
@@ -401,6 +426,87 @@ describe('useNavigateToConvo', () => {
       expect(currentConvo()?.conversationId).toBe(B);
       /** Cleared before the route moved, so the target mounts a fresh query. */
       expect(queryClient.getQueryData([QueryKeys.messages, B])).toBeUndefined();
+    });
+  });
+
+  describe('when the draft discovers its model during a first visit', () => {
+    const discover = async (client: QueryClient) => {
+      expect(screen.getByTestId('discovery')).toHaveTextContent('empty');
+      act(() => {
+        client.setQueryData([QueryKeys.models, EModelEndpoint.openAI], { openAI: ['default'] });
+      });
+      await waitFor(() => expect(screen.getByTestId('discovery')).toHaveTextContent('loaded'));
+    };
+
+    it('keeps the first click and lands with the full saved record', async () => {
+      const client = renderHarness([], [], true);
+      click('go-b');
+      await discover(client);
+      expect(window.location.search).toBe('');
+      await settle(B, recordB);
+      expect(currentPath()).toBe('/c/convo-b');
+      expect(currentConvo()).toMatchObject(recordB);
+    });
+
+    it('keeps waiting for the latest click when an earlier request settles', async () => {
+      const client = renderHarness([], [], true);
+      click('go-b');
+      click('go-c');
+      await settle(B, recordB);
+      await discover(client);
+      await settle(C, recordC);
+      expect(currentPath()).toBe('/c/convo-c');
+      expect(currentConvo()).toMatchObject(recordC);
+    });
+
+    it('resumes defaults on cancellation and allows another click', async () => {
+      const client = renderHarness([], [], true);
+      click('go-b');
+      await discover(client);
+      await act(async () => {
+        await client.cancelQueries([QueryKeys.conversation, B]);
+      });
+      await waitFor(() => expect(currentConvo()?.model).toBe('default'));
+      expect(currentPath()).toBe('/c/new');
+      click('go-b');
+      await settle(B, recordB);
+      expect(currentPath()).toBe('/c/convo-b');
+    });
+
+    it('resumes defaults immediately on explicit new chat, before the old request settles', async () => {
+      const client = renderHarness([], [], true);
+      click('go-b');
+      await discover(client);
+      click('new-chat');
+      await waitFor(() => expect(currentConvo()?.model).toBe('default'));
+      await settle(B, recordB);
+      expect(currentPath()).toBe('/c/new');
+      expect(currentConvo()?.conversationId).toBe('new');
+    });
+
+    it('keeps a project change on failure, then retries with the full record', async () => {
+      const client = renderHarness([], [], true);
+      click('go-b');
+      await discover(client);
+      click('scope-draft');
+      await settle(B, { status: 500 });
+      await waitFor(() => expect(currentConvo()?.model).toBe('default'));
+      expect(currentPath()).toBe('/c/new');
+      expect(currentConvo()?.chatProjectId).toBe('project-x');
+      click('go-b');
+      await settle(B, recordB);
+      expect(currentPath()).toBe('/c/convo-b');
+      expect(currentConvo()).toMatchObject(recordB);
+    });
+
+    it('still abandons the click when the user explicitly changes the model', async () => {
+      const client = renderHarness([], [], true);
+      click('go-b');
+      await discover(client);
+      click('pick-model');
+      await settle(B, recordB);
+      expect(currentPath()).toBe('/c/new');
+      expect(currentConvo()?.model).toBe('user-picked-model');
     });
   });
 

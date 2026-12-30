@@ -1,11 +1,12 @@
-import { useRecoilValue } from 'recoil';
-import store from '~/store';
 import { useEffect, useMemo, useCallback, useRef } from 'react';
+import { useAtomValue } from 'jotai';
+import { useRecoilValue } from 'recoil';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useGetEndpointModelsQuery, useUserKeyQuery } from 'librechat-data-provider/react-query';
 import {
   dataService,
   QueryKeys,
+  Constants,
   defaultOrderQuery,
   PermissionBits,
   isAgentsEndpoint,
@@ -22,7 +23,9 @@ import {
   useListAgentsQuery,
   useListAssistantsQuery,
 } from '~/data-provider';
+import { openingConversationAtom } from '~/store/navigation';
 import { assistantKey } from './ask/guards';
+import store from '~/store';
 
 const viewAgents = { requiredPermission: PermissionBits.VIEW };
 
@@ -132,7 +135,12 @@ export default function useTarget(
     ? undefined
     : ((assistantDetailsReady ? assistant.data?.model : undefined) ?? defaultAssistant?.model);
 
+  const openingConversation = useAtomValue(openingConversationAtom);
+  const deferDefaults = openingConversation && conversation?.conversationId === Constants.NEW_CONVO;
   useEffect(() => {
+    // A draft mirrors model changes into the URL. Automatic discovery must not
+    // look like a user changing the draft scope while a sidebar click awaits its record.
+    if (deferDefaults) return;
     const patch: Partial<TConversation> = {};
     if (defaultAgent) patch.agent_id = defaultAgent;
     if (defaultAssistant) patch.assistant_id = defaultAssistant.id;
@@ -143,7 +151,15 @@ export default function useTarget(
       if (Object.entries(patch).every(([key, value]) => current[key] === value)) return current;
       return { ...current, ...patch };
     });
-  }, [identity, defaultAgent, defaultAssistant, defaultModel, assistantModel, setConversation]);
+  }, [
+    deferDefaults,
+    identity,
+    defaultAgent,
+    defaultAssistant,
+    defaultModel,
+    assistantModel,
+    setConversation,
+  ]);
 
   let targetReady = !!conversation?.model && (!isAgent || !!agentId);
   if (isSavedAgent) targetReady = agent.data != null && !agent.isError;

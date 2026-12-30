@@ -26,7 +26,7 @@ import {
   updateConvoInAllQueries,
   logger,
 } from '~/utils';
-import { navigationGenerationAtom } from '~/store/navigation';
+import { navigationGenerationAtom, pendingRecordGenerationAtom } from '~/store/navigation';
 import { useApplyModelSpecEffects } from '~/hooks/Agents';
 import { startupConfigKey } from '~/data-provider';
 import store from '~/store';
@@ -323,7 +323,13 @@ const useNavigateToConvo = (index = 0) => {
       ]);
       queryClient.invalidateQueries([QueryKeys.conversation, convo.conversationId]);
       if (!cachedConvo) {
-        navigateWithRecord(convo, generation);
+        const defaultStore = getDefaultStore();
+        defaultStore.set(pendingRecordGenerationAtom, generation);
+        void navigateWithRecord(convo, generation).finally(() => {
+          if (defaultStore.get(pendingRecordGenerationAtom) === generation) {
+            defaultStore.set(pendingRecordGenerationAtom, null);
+          }
+        });
         return;
       }
       /** Route and conversation state change together, in the click's own

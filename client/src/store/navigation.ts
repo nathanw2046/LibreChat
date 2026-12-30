@@ -9,3 +9,9 @@ import { atom } from 'jotai';
  * continuation.
  */
 export const navigationGenerationAtom = atom(0);
+
+/** A newer click or explicit new chat supersedes the wait immediately. */
+export const pendingRecordGenerationAtom = atom<number | null>(null);
+export const openingConversationAtom = atom(
+  (get) => get(pendingRecordGenerationAtom) === get(navigationGenerationAtom),
+);
