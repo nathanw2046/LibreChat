@@ -1,0 +1,15 @@
+name: PR notice
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      # Only GitHub's workflow_run metadata crosses to the default branch.
+      - run: echo 'PR updated'

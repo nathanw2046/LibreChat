@@ -305,6 +305,13 @@ A comment holds at most 65,536 characters. The fixed parts are never cut. The li
 remaining space: a list that fits an equal share shows in full and gives the rest to the other
 lists; the others are cut by rank and end with `N more <items> in report.md`.
 
+On open, reopen or synchronization, `pr-notice.yml` runs a fixed command without repository
+permissions. The target-branch and quality workflows use the default branch's scripts to match
+the completed run to one current open PR. They check the source repository, branch and commit.
+For forks without an associated PR in the event, the resolver queries open PRs for that head.
+An outdated notification cannot approve a new commit. A new head still needs a quality decision.
+Both consumers must be on the default branch before the notification can drive them.
+
 The publisher in `quality-decision.yml` never checks out or runs PR code. It reads report data
 only when all of these are true:
 

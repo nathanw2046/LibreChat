@@ -339,12 +339,13 @@ export function gateDecision(records: Request[], head: string) {
       };
 }
 
-async function updateGate(api: API, context: Context, pr: number) {
-  const pull = await api.request<Pull>('GET', `pulls/${pr}`);
+async function updateGate(api: API, context: Context, pr: number, expectedHead?: string) {
   const records = (await comments(api, pr)).flatMap((comment) => {
     const record = readRequest(comment);
     return record?.pr === pr ? [record] : [];
   });
+  const pull = await api.request<Pull>('GET', `pulls/${pr}`);
+  if (expectedHead != null && (pull.state !== 'open' || pull.head.sha !== expectedHead)) return;
   const decision = gateDecision(records, pull.head.sha);
   await api.request('POST', `statuses/${pull.head.sha}`, {
     context: GATE,
@@ -669,12 +670,20 @@ export async function publishRun(
   await updateGate(api, context, pr);
 }
 
-export async function refreshPull(api: API, context: Context, pr: number) {
+export async function refreshPull(api: API, context: Context, pr: number, expectedHead?: string) {
   const pull = await api.request<Pull>('GET', `pulls/${pr}`);
+  if (pull.state !== 'open' || (expectedHead != null && pull.head.sha !== expectedHead)) return;
+  // Listing comments, polling cancellations and waiting for a runner all leave
+  // room for another push. Recheck the notification before each side effect.
+  const current = async () => {
+    const latest = await api.request<Pull>('GET', `pulls/${pr}`);
+    return latest.state === 'open' && latest.head.sha === pull.head.sha;
+  };
   const items = await comments(api, pr);
   for (const prior of await activeRequests(api, context, requests(items, pr))) {
-    if (prior.request.head !== pull.head.sha)
-      await cancelRequest(api, context, prior.request, prior.run);
+    if (prior.request.head === pull.head.sha) continue;
+    if (!(await current())) return;
+    await cancelRequest(api, context, prior.request, prior.run);
   }
   for (const comment of items) {
     const request = readRequest(comment);
@@ -688,9 +697,10 @@ export async function refreshPull(api: API, context: Context, pr: number) {
         ? clean
         : clean.replace(/^(### Quality (?:request|report)\n)/mu, `$1${stale}`);
     if (body === comment.body) continue;
+    if (!(await current())) return;
     await api.request('PATCH', `issues/comments/${comment.id}`, { body });
   }
-  await updateGate(api, context, pr);
+  await updateGate(api, context, pr, pull.head.sha);
 }
 
 export function client(env: NodeJS.ProcessEnv): API {
@@ -751,6 +761,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
   } else if (process.argv[2] === 'progress') {
     await publishRun(api, context, await api.request<Run>('GET', `actions/runs/${context.run}`));
+  } else if (
+    env.GITHUB_EVENT_NAME === 'workflow_run' &&
+    event.workflow_run.path === '.github/workflows/pr-notice.yml'
+  ) {
+    const pr = Number(env.QUALITY_PR);
+    const run = event.workflow_run;
+    if (
+      !positive(pr) ||
+      run.event !== 'pull_request' ||
+      run.status !== 'completed' ||
+      run.conclusion !== 'success' ||
+      !SHA.test(run.head_sha)
+    ) {
+      throw new Error('Invalid PR refresh');
+    }
+    await refreshPull(api, context, pr, run.head_sha);
   } else if (env.GITHUB_EVENT_NAME === 'workflow_run') {
     // Read the current attempt so a late event cannot replace a newer rerun's result.
     await publishRun(
@@ -764,7 +790,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         threshold: resolveThreshold(env.QUALITY_CRAP_THRESHOLD),
       },
     );
-  } else if (env.GITHUB_EVENT_NAME === 'pull_request_target') {
-    await refreshPull(api, context, event.pull_request.number);
   }
 }

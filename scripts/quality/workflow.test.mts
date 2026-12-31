@@ -339,10 +339,23 @@ test('comment publication is trusted and serialized while PR execution stays rea
     [[FINDINGS_ARTIFACT, '${{ github.event.workflow_run.id }}', 'findings']],
   );
   assert.equal(fetched[0]['continue-on-error'], true);
+  assert.equal(
+    fetched[0].if,
+    "github.event.workflow_run.event == 'issue_comment' && github.event.workflow_run.status == 'completed'",
+  );
+  assert.equal(
+    publisher.jobs.publish.steps.at(-1)?.env?.QUALITY_PR,
+    '${{ needs.resolve.outputs.pr }}',
+  );
+  assert.equal(
+    publisher.jobs.resolve.steps[0].if,
+    "github.event.workflow_run.path == '.github/workflows/change-quality.yml'",
+  );
   const directory = mkdtempSync(join(tmpdir(), 'quality-event-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   for (const [event, expected] of [
-    [{ pull_request: { number: 12 } }, 'pr=12\n'],
+    // PR numbers now come from the separately verified notice, never the report resolver.
+    [{ pull_request: { number: 12 } }, ''],
     [{ workflow_run: { event: 'merge_group', status: 'completed', id: 55 } }, 'queue=55\n'],
     [{ workflow_run: { event: 'merge_group', status: 'in_progress', id: 55 } }, ''],
     [
