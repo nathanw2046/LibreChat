@@ -298,10 +298,11 @@ const AuthContextProvider = ({
     [lifecycleStore, lifecycle, authConfig?.optional, setQueriesEnabled, setUser, setUserContext],
   );
   const beginAttempt = useCallback(
-    (variables: object) => {
+    (variables?: object) => {
       const attempt = { epoch: lifecycleStore.get(lifecycle).epoch };
       activeAttempt.current = attempt;
-      attempts.current.set(variables, attempt);
+      if (variables) attempts.current.set(variables, attempt);
+      return attempt;
     },
     [lifecycleStore, lifecycle],
   );
@@ -315,6 +316,28 @@ const AuthContextProvider = ({
       );
     },
     [lifecycleStore, lifecycle],
+  );
+
+  /** The WebAuthn ceremony runs outside the login mutation. Only a verified
+   * result from the current attempt can hand off to 2FA or boot a new session. */
+  const beginPasskeySignIn = useCallback<TAuthContext['beginPasskeySignIn']>(
+    (mode) => {
+      // Passive discovery on mount cannot supersede an explicit sign-in.
+      if (mode === 'autofill' && activeAttempt.current) return null;
+      const attempt = beginAttempt();
+      const isCurrent = () => isCurrentAttempt(attempt);
+      return {
+        isCurrent,
+        accept() {
+          if (!isCurrent()) return false;
+          activeAttempt.current = undefined;
+          explicitExitRef.current = false;
+          clearLogoutIntent();
+          return true;
+        },
+      };
+    },
+    [beginAttempt, isCurrentAttempt],
   );
 
   const setErrorAfterTimeout = useCallback(
@@ -336,6 +359,8 @@ const AuthContextProvider = ({
        */
       clearTwoFactorSetupToken();
       if (twoFASetupRequired || twoFAPending) {
+        // The password request is complete. Returning from 2FA can start fresh autofill.
+        activeAttempt.current = undefined;
         explicitExitRef.current = false;
         const redirectTo = new URLSearchParams(window.location.search).get('redirect_to');
         if (redirectTo) {
@@ -695,6 +720,7 @@ const AuthContextProvider = ({
       token,
       error,
       login,
+      beginPasskeySignIn,
       logout,
       completeAuthentication,
       setError,
@@ -719,6 +745,7 @@ const AuthContextProvider = ({
       userRoleName,
       customRole,
       login,
+      beginPasskeySignIn,
       logout,
       completeAuthentication,
     ],

@@ -327,6 +327,11 @@ export type TResError = {
   message: string;
 };
 
+export type TPasskeyAttempt = {
+  isCurrent: () => boolean;
+  accept: () => boolean;
+};
+
 export type TAuthContext = {
   user: t.TUser | undefined;
   token: string | undefined;
@@ -334,6 +339,7 @@ export type TAuthContext = {
   isAuthReady: boolean;
   error: string | undefined;
   login: (data: t.TLoginUser) => void;
+  beginPasskeySignIn: (mode: 'manual' | 'autofill') => TPasskeyAttempt | null;
   logout: (redirect?: string) => void;
   completeAuthentication: (token: string, user: t.TUser) => void;
   setError: React.Dispatch<React.SetStateAction<string | undefined>>;
