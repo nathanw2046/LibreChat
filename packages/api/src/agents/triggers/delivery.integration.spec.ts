@@ -6,7 +6,11 @@ import {
   createMethods,
   createModels,
 } from '@librechat/data-schemas';
-import type { AgentTriggerDeliveryPersistence, AgentTriggerService } from './service';
+import type {
+  AgentTriggerDeliveryPersistence,
+  AgentTriggerDeliveryReceipt,
+  AgentTriggerService,
+} from './service';
 import type { AgentTriggerFetch } from './host';
 import { createBackgroundToolCompletionWakeupHandler } from '../backgroundCompletionWakeup';
 import { __resetShutdownStateForTests } from '../../app/shutdown';
@@ -228,13 +232,34 @@ describe('durable trigger delivery integration', () => {
       address: { address: '127.0.0.1', family: 'IPv4', port: 3080 },
     });
     const userId = new mongoose.Types.ObjectId().toString();
-    const receipts = await Promise.all(
-      Array.from({ length: 4 }, (_, index) =>
-        service!.enqueue(boundEnvelope(userId, index + 1), {
-          coalesce: { key: 'championship-commentary' },
-        }),
-      ),
-    );
+    /** Keep the burst inside one collection window even on slow storage.
+     * Mongo and worker timers stay live. Delivery runs on the real clock. */
+    jest.useFakeTimers({
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    let receipts: AgentTriggerDeliveryReceipt[];
+    try {
+      receipts = await Promise.all(
+        Array.from({ length: 4 }, (_, index) =>
+          service!.enqueue(boundEnvelope(userId, index + 1), {
+            coalesce: { key: 'championship-commentary' },
+          }),
+        ),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
 
     const settled = await Promise.all(
       receipts.map(({ deliveryKey }) => eventuallySucceeded(deliveryKey)),

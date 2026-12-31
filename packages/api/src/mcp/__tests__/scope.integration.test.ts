@@ -12,6 +12,7 @@ import type { MCPRequestContext } from '~/mcp/request';
 import type { MCPOAuthTokens } from '~/mcp/oauth';
 import { executionFixture, allowOffered } from '~/schedules/authorization/execution.helper';
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
+import { mockCommercialAdmission } from '~/enterprise/commercial.helper';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { getFreePort } from '~/mcp/__tests__/helpers/oauthTestServer';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
@@ -231,6 +232,11 @@ function callEcho({
   });
 }
 
+let commercialDecision: ReturnType<typeof mockCommercialAdmission>;
+beforeEach(() => {
+  commercialDecision = mockCommercialAdmission();
+});
+
 describe('request-scoped MCP lifecycle integration', () => {
   let server: RequestScopedTestServer;
   let manager: MCPManager;
@@ -297,8 +303,11 @@ describe('request-scoped MCP lifecycle integration', () => {
         scheduledMCPInvocation: f.invocation(agentId),
       });
     try {
+      expect(commercialDecision).not.toHaveBeenCalled();
       await invoke('root');
+      expect(commercialDecision).toHaveBeenCalledTimes(1);
       await invoke('child');
+      expect(commercialDecision).toHaveBeenCalledTimes(2);
       expect(server.toolCallCount()).toBe(2);
       await f.revoke();
       await expect(invoke('child')).rejects.toMatchObject({

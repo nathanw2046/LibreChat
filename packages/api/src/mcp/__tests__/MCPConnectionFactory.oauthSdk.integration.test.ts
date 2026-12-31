@@ -17,6 +17,7 @@ import {
   type OAuthTestServerOptions,
 } from './helpers/oauthTestServer';
 import { persistMCPAuthorizationTransaction } from '~/mcp/authorization';
+import { mockCommercialAdmission } from '~/enterprise/commercial.helper';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { createOAuthCallback, getMCPOAuthLeaseId } from '~/mcp/oauth';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
@@ -191,6 +192,7 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
   let tokenStore: InMemoryTokenStore;
 
   beforeEach(() => {
+    mockCommercialAdmission();
     MCPConnection.clearCooldown(SERVER_NAME);
     connection = null;
     tokenStore = new InMemoryTokenStore();
