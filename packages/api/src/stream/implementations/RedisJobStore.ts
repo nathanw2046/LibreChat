@@ -879,6 +879,12 @@ const STALE_JOB_DELETE_LUA =
   'else redis.call("DEL", KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[5]) end ' +
   'return 1';
 
+/** ioredis has no key metadata for XGROUP. Declaring the stream key to EVAL
+ * applies the same prefix and cluster routing as XREADGROUP and XACK. */
+const CONSUMER_GROUP_CREATE_LUA =
+  'return redis.call("XGROUP", "CREATE", KEYS[1], ARGV[1], ARGV[2], "MKSTREAM")';
+const CONSUMER_GROUP_DESTROY_LUA = 'return redis.call("XGROUP", "DESTROY", KEYS[1], ARGV[1])';
+
 /**
  * XADD a chunk + set the chunk-stream TTL to the right window WITHOUT ever shrinking it.
  *
@@ -5603,7 +5609,7 @@ export class RedisJobStore implements IJobStoreV2 {
   ): Promise<void> {
     const key = KEYS.chunks(streamId);
     try {
-      await this.redis.xgroup('CREATE', key, groupName, startFrom, 'MKSTREAM');
+      await this.redis.eval(CONSUMER_GROUP_CREATE_LUA, 1, key, groupName, startFrom);
       logger.debug(`[RedisJobStore] Created consumer group ${groupName} for ${streamId}`);
     } catch (err) {
       // BUSYGROUP error means group already exists - that's fine
@@ -5715,7 +5721,7 @@ export class RedisJobStore implements IJobStoreV2 {
   async deleteConsumerGroup(streamId: string, groupName: string): Promise<void> {
     const key = KEYS.chunks(streamId);
     try {
-      await this.redis.xgroup('DESTROY', key, groupName);
+      await this.redis.eval(CONSUMER_GROUP_DESTROY_LUA, 1, key, groupName);
       logger.debug(`[RedisJobStore] Deleted consumer group ${groupName} for ${streamId}`);
     } catch {
       // Ignore errors - group may not exist

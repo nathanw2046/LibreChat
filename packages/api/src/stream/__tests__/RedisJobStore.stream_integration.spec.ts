@@ -64,7 +64,9 @@ describe('RedisJobStore Integration Tests', () => {
     keyvReady = clients.keyvRedisClientReady;
 
     if (!ioredisClient) {
-      console.warn('Redis not available, skipping integration tests');
+      throw new Error(
+        'RedisJobStore integration tests require a Redis client. Set USE_REDIS=true.',
+      );
     }
   });
 
@@ -2736,67 +2738,58 @@ describe('RedisJobStore Integration Tests', () => {
 
   describe('Consumer Groups', () => {
     test('should create consumer group and read chunks', async () => {
-      if (!ioredisClient) {
-        return;
-      }
-
+      expect(ioredisClient).not.toBeNull();
       const { RedisJobStore } = await import('../implementations/RedisJobStore');
-      const store = new RedisJobStore(ioredisClient);
+      const store = new RedisJobStore(ioredisClient!);
       await store.initialize();
 
       const streamId = `consumer-group-${Date.now()}`;
-      await store.createJob(streamId, 'user-1', streamId);
-
-      // Add some chunks
-      const chunks = [
-        { event: 'on_message_delta', data: { type: 'text', text: 'Chunk 1' } },
-        { event: 'on_message_delta', data: { type: 'text', text: 'Chunk 2' } },
-        { event: 'on_message_delta', data: { type: 'text', text: 'Chunk 3' } },
-      ];
-
-      for (const chunk of chunks) {
-        await store.appendChunk(streamId, chunk);
-      }
-
-      // Wait for Redis to sync
-      await new Promise((resolve) => setTimeout(resolve, 50));
-
-      // Create consumer group starting from beginning
       const groupName = `client-${Date.now()}`;
-      await store.createConsumerGroup(streamId, groupName, '0');
+      const consumer = 'consumer-1';
+      try {
+        await store.createJob(streamId, 'user-1', streamId);
+        const chunks = [
+          { event: 'on_message_delta', data: { type: 'text', text: 'Chunk 1' } },
+          { event: 'on_message_delta', data: { type: 'text', text: 'Chunk 2' } },
+          { event: 'on_message_delta', data: { type: 'text', text: 'Chunk 3' } },
+        ];
+        for (const chunk of chunks.slice(0, 2)) {
+          await expect(store.appendChunk(streamId, chunk)).resolves.toBe(true);
+        }
 
-      // Read chunks from group
-      // Note: With '0' as lastId, we need to use getPendingChunks or read with '0' instead of '>'
-      // The '>' only gives new messages after group creation
-      const readChunks = await store.getPendingChunks(streamId, groupName, 'consumer-1');
+        // A group at the tail sees only the new entry. Destroying it must
+        // allow the same group name to replay all three entries from 0.
+        await store.createConsumerGroup(streamId, groupName, '$');
+        await expect(store.appendChunk(streamId, chunks[2])).resolves.toBe(true);
+        const latest = await store.readChunksFromGroup(streamId, groupName, consumer);
+        expect(latest.map(({ event }) => event)).toEqual([chunks[2]]);
+        await store.deleteConsumerGroup(streamId, groupName);
 
-      // If pending is empty, the messages haven't been delivered yet
-      // Let's read from '0' using regular read
-      if (readChunks.length === 0) {
-        // Consumer groups created at '0' should have access to all messages
-        // but they need to be "claimed" first. Skip this test as consumer groups
-        // require more complex setup for historical messages.
-        console.log(
-          'Skipping consumer group test - requires claim mechanism for historical messages',
+        // A group starting at 0 can deliver existing entries. Only delivered,
+        // unacknowledged entries belong to the consumer's pending list.
+        await store.createConsumerGroup(streamId, groupName, '0');
+        await expect(store.getPendingChunks(streamId, groupName, consumer)).resolves.toEqual([]);
+        const delivered = await store.readChunksFromGroup(streamId, groupName, consumer);
+        expect(delivered).toHaveLength(3);
+        expect(delivered.map(({ event }) => event)).toEqual(chunks);
+        expect(delivered[2]).toEqual(latest[0]);
+        const ids = delivered.map(({ id }) => id);
+        expect(new Set(ids).size).toBe(3);
+
+        // Retrying creation must leave the cursor and pending entries intact.
+        await store.createConsumerGroup(streamId, groupName, '0');
+        await expect(store.getPendingChunks(streamId, groupName, consumer)).resolves.toEqual(
+          delivered,
         );
+        await expect(store.readChunksFromGroup(streamId, groupName, consumer)).resolves.toEqual([]);
+
+        await store.acknowledgeChunks(streamId, groupName, ids);
+        await expect(store.getPendingChunks(streamId, groupName, consumer)).resolves.toEqual([]);
+        await expect(store.readChunksFromGroup(streamId, groupName, consumer)).resolves.toEqual([]);
+      } finally {
         await store.deleteConsumerGroup(streamId, groupName);
         await store.destroy();
-        return;
       }
-
-      expect(readChunks.length).toBe(3);
-
-      // Acknowledge chunks
-      const ids = readChunks.map((c) => c.id);
-      await store.acknowledgeChunks(streamId, groupName, ids);
-
-      // Reading again should return empty (all acknowledged)
-      const moreChunks = await store.readChunksFromGroup(streamId, groupName, 'consumer-1');
-      expect(moreChunks.length).toBe(0);
-
-      // Cleanup
-      await store.deleteConsumerGroup(streamId, groupName);
-      await store.destroy();
     });
   });
 
