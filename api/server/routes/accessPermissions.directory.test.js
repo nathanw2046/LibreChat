@@ -72,6 +72,9 @@ describe('Shared-link directory principal provisioning', () => {
     mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
     await mongoose.connect(mongoServer.getUri());
     createModels(mongoose);
+    // The first permission update has a bounded lease wait. Finish the temporary
+    // database's automatic index build before measuring directory behavior.
+    await mongoose.models.ResourceLock.init();
     ({ User, Group, AclEntry } = mongoose.models);
     await db.seedDefaultRoles();
     app = express();

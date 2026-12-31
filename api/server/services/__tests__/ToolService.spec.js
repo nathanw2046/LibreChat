@@ -2316,6 +2316,7 @@ describe('ToolService - Action Capability Gating', () => {
         serverName,
         expect.objectContaining({ requiresOAuth: true }),
         'standard',
+        undefined,
       );
       expect(reinitMCPServer).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2391,6 +2392,7 @@ describe('ToolService - Action Capability Gating', () => {
         serverName,
         expect.objectContaining({ requiresOAuth: true }),
         'standard',
+        undefined,
       );
       expect(reinitMCPServer).toHaveBeenCalledTimes(1);
       expect(reinitMCPServer).toHaveBeenCalledWith(
@@ -2461,6 +2463,7 @@ describe('ToolService - Action Capability Gating', () => {
       controller.abort(reason);
 
       await expect(loading).rejects.toBe(reason);
+      expect(mockGetMCPServerTools.mock.calls[0][4]).toBe(controller.signal);
       const events = mockSendEvent.mock.calls.map(([, event]) => event);
       const opening = events.find((event) => event.event === 'on_run_step');
       const completion = events.find((event) => event.event === 'on_run_step_completed');
@@ -2671,6 +2674,7 @@ describe('ToolService - Action Capability Gating', () => {
           url: expect.stringContaining('LIBRECHAT_BODY_MESSAGEID'),
         }),
         'standard',
+        undefined,
       );
     });
 
@@ -2867,6 +2871,7 @@ describe('ToolService - Action Capability Gating', () => {
           url: expect.stringContaining('LIBRECHAT_BODY_MESSAGEID'),
         }),
         'standard',
+        undefined,
       );
     });
 
@@ -3038,6 +3043,7 @@ describe('ToolService - Action Capability Gating', () => {
         serverName,
         expect.objectContaining({ url: 'https://config.example.com/mcp' }),
         'standard',
+        undefined,
       );
     });
   });
