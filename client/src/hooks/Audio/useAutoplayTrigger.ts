@@ -25,10 +25,18 @@ export default function useAutoplayTrigger(index: string | number = 0): TAutopla
   const isSubmitting = useIsSubmitting(index);
   const latestMessage = useLatestMessage(index);
 
+  // A missing or rejected answer carries a visible notice as a text part.
+  // Other unfinished turns, such as a length-limited reply, can contain an answer.
+  const missingAnswer =
+    latestMessage?.unfinished === true &&
+    (latestMessage.finish_reason === 'missing_final_answer' ||
+      latestMessage.finish_reason === 'request_rejected');
+
   const shouldPlay = !!(
     !isSubmitting &&
     latestMessage &&
     latestMessage.isCreatedByUser !== true &&
+    !missingAnswer &&
     getSpeechText(latestMessage) &&
     latestMessage.messageId &&
     !latestMessage.messageId.includes('_') &&
