@@ -24,6 +24,7 @@ import {
   autoMcpConversation,
   autoMcpPreference,
   autoMcpEnabled,
+  hasScopedPrivateInput,
   targetMcpMode,
 } from '~/store/autoMcp';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
@@ -103,7 +104,12 @@ export default function useTurnServices({
       index,
       conversation,
       config.modelSpecs,
-      !!store.get(personalProjectChoice) || !!store.get(chatAttachments)?.items.length,
+      hasScopedPrivateInput({
+        userId: auth.user?.id,
+        convoKey: conversation?.conversationId ?? Constants.NEW_CONVO,
+        personalProjectChoice: store.get(personalProjectChoice),
+        chatAttachments: store.get(chatAttachments),
+      }),
     );
   /** The composer draft follows the conversation a submission launches; the package writes the
    *  launch just before it publishes the submission, and the subscription binds it inside that
@@ -164,8 +170,11 @@ export default function useTurnServices({
       const snapshot = autoMcpConversation(`${id}:${key}`);
       const preference = store.get(autoMcpPreference(id));
       const choice = store.get(snapshot);
-      if (key === Constants.NEW_CONVO || choice === null) store.set(snapshot, preference);
-      const autoMcp = autoMcpEnabled(mode, key, choice, preference, !!existing?.mcp?.length);
+      const manual = !!existing?.mcp?.length;
+      if (key === Constants.NEW_CONVO || choice === null) {
+        store.set(snapshot, preference ?? (manual ? false : undefined));
+      }
+      const autoMcp = autoMcpEnabled(mode, key, choice, preference, manual);
       return { ...existing, autoMcp };
     },
     getUserKey: getExpiry,

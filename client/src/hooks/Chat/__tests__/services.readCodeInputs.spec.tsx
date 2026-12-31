@@ -10,6 +10,7 @@ import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettin
 import { autoMcpPreference, autoMcpConversation, chatMcpMode } from '~/store/autoMcp';
 import { registerComposerDraft, adoptComposerConversation } from '~/utils/drafts';
 import { personalProjectChoice } from '~/store/personalProject';
+import { chatAttachments } from '~/store/chatAttachments';
 import useAutoMcp from '~/hooks/Input/useAutoMcp';
 import useTurnServices from '../services';
 
@@ -409,5 +410,105 @@ describe('MCP selections on a submitted turn', () => {
     mockCanUseMcp = true;
     rerender({ index: 0, convo: target });
     expect(result.current.getEphemeralAgent('new')?.autoMcp).toBe(true);
+  });
+
+  it('scopes private-input MCP suppression to the matching viewer and conversation', () => {
+    store.set(autoMcpPreference(user.id), true);
+    settings = { ...settings, mcpMode: 'on-demand' };
+    const convoA = { ...target, conversationId: 'convo-a' };
+
+    // Stale personalProjectChoice from another viewer or another conversation must NOT suppress convo-a
+    store.set(personalProjectChoice, {
+      viewer: 'other-user',
+      conversation: 'convo-a',
+      request: { project: 'p1', revision: 'r1', selection: [] },
+    } as never);
+    const { result, rerender } = renderHook(
+      ({ convo }) => useTurnServices({ index: 0, conversation: convo }),
+      { wrapper, initialProps: { convo: convoA } },
+    );
+    expect(result.current.getEphemeralAgent('convo-a')?.autoMcp).toBe(true);
+
+    store.set(personalProjectChoice, {
+      viewer: user.id,
+      conversation: 'other-convo',
+      request: { project: 'p1', revision: 'r1', selection: [] },
+    } as never);
+    rerender({ convo: convoA });
+    expect(result.current.getEphemeralAgent('convo-a')?.autoMcp).toBe(true);
+
+    // Matching viewer + conversation DOES suppress MCP
+    store.set(personalProjectChoice, {
+      viewer: user.id,
+      conversation: 'convo-a',
+      request: { project: 'p1', revision: 'r1', selection: [] },
+    } as never);
+    rerender({ convo: convoA });
+    expect(result.current.getEphemeralAgent('convo-a')?.autoMcp).not.toBe(true);
+    store.set(personalProjectChoice, null);
+
+    // Stale chatAttachments from another conversation must NOT suppress convo-a
+    store.set(chatAttachments, {
+      viewer: user.id,
+      conversation: 'other-convo',
+      items: [{ id: 'f1' }],
+      clear: jest.fn(),
+    } as never);
+    rerender({ convo: convoA });
+    expect(result.current.getEphemeralAgent('convo-a')?.autoMcp).toBe(true);
+
+    // Matching viewer + conversation chatAttachments DOES suppress MCP
+    store.set(chatAttachments, {
+      viewer: user.id,
+      conversation: 'convo-a',
+      items: [{ id: 'f1' }],
+      clear: jest.fn(),
+    } as never);
+    rerender({ convo: convoA });
+    expect(result.current.getEphemeralAgent('convo-a')?.autoMcp).not.toBe(true);
+    store.set(chatAttachments, null);
+  });
+
+  it('snapshots manual-initial /c/new conversations as autoMcp=false without writing localStorage', () => {
+    const freshId = 'fresh-manual-user';
+    const storageKey = `mt:auto-mcp:${freshId}`;
+    localStorage.removeItem(storageKey);
+    store.set(autoMcpConversation(`${freshId}:new`), null);
+    store.set(autoMcpConversation(`${freshId}:assigned-manual`), null);
+
+    let agentState: TEphemeralAgent = { mcp: ['erp_mcp'] };
+    settings = {
+      ...settings,
+      auth: { ...settings.auth, user: { ...user, id: freshId } },
+      mcpMode: 'on-demand',
+      getEphemeralAgent: () => agentState,
+    };
+
+    const { result } = renderHook(() => useTurnServices({ index: 0, conversation: target }), {
+      wrapper,
+    });
+    const draft = registerComposerDraft(0, 'new', 'draft');
+    const launch = { conversationId: null, endpoint: EModelEndpoint.openAI };
+    // Launch /c/new with manual MCP selected
+    expect(result.current.getEphemeralAgent('new')).toEqual({
+      mcp: ['erp_mcp'],
+      autoMcp: false,
+    });
+    // Snapshot stored false (not undefined) and localStorage remains untouched
+    expect(store.get(autoMcpConversation(`${freshId}:new`))).toBe(false);
+    expect(localStorage.getItem(storageKey)).toBeNull();
+
+    // Assign conversation id and then clear manual mcp -> must stay false mid-conversation
+    act(() => {
+      store.set(launchedConversationFamily(0), launch);
+    });
+    act(() => {
+      expect(adoptComposerConversation(launch, 'assigned-manual', 0)).toBe(true);
+    });
+    expect(store.get(autoMcpConversation(`${freshId}:assigned-manual`))).toBe(false);
+    agentState = {};
+    expect(result.current.getEphemeralAgent('assigned-manual')?.autoMcp).toBe(false);
+    expect(localStorage.getItem(storageKey)).toBeNull();
+    draft();
   });
 });

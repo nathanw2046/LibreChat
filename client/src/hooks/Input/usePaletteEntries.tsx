@@ -43,7 +43,7 @@ import { chatAttachments } from '~/store/chatAttachments';
 import { useSkillsInfiniteQuery } from '~/data-provider';
 import { ephemeralAgentByConvoId } from '~/store';
 import { favoriteKey } from './useToolFavorites';
-import { targetMcpMode } from '~/store/autoMcp';
+import { hasScopedPrivateInput, targetMcpMode } from '~/store/autoMcp';
 import useLocalize from '~/hooks/useLocalize';
 import useAutoMcp from './useAutoMcp';
 
@@ -226,7 +226,12 @@ export default function usePaletteEntries({
     index,
     conversation ?? null,
     config.modelSpecs,
-    !!project || !!attachments?.items.length,
+    hasScopedPrivateInput({
+      userId: user?.id,
+      convoKey: conversationId,
+      personalProjectChoice: project,
+      chatAttachments: attachments,
+    }),
   );
   const {
     available,
