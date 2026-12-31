@@ -8,28 +8,30 @@ export function assertMCPAppsPhaseResults(report, phase, minimumPassed) {
   );
   assert.equal(report.errors.length, 0, `MCP Apps ${phase}: Playwright reported errors`);
 
-  const collect = (suites) =>
-    (suites ?? []).reduce(
-      (passed, suite) =>
-        passed +
-        (suite.specs ?? []).reduce(
-          (count, spec) =>
-            count +
-            (spec.tests ?? []).filter(
-              (test) =>
-                test.expectedStatus === 'passed' &&
-                test.results?.some((result) => result.status === 'passed'),
-            ).length,
-          0,
-        ) +
-        collect(suite.suites),
-      0,
-    );
+  let passed = 0;
+  let dedicated = 0;
+  function collect(suites) {
+    for (const suite of suites ?? []) {
+      for (const spec of suite.specs ?? []) {
+        for (const test of spec.tests ?? []) {
+          if (
+            test.expectedStatus === 'passed' &&
+            test.results?.some((result) => result.status === 'passed')
+          ) {
+            passed++;
+            // The same profile also runs subagent tests independent of the phase.
+            if (spec.file === 'mcp-apps.spec.ts') dedicated++;
+          }
+        }
+      }
+      collect(suite.suites);
+    }
+  }
 
-  const passed = collect(report.suites);
+  collect(report.suites);
   assert.ok(
-    passed >= minimumPassed,
-    `MCP Apps ${phase}: expected at least ${minimumPassed} executed passing tests, got ${passed}`,
+    dedicated >= minimumPassed,
+    `MCP Apps ${phase}: expected at least ${minimumPassed} executed passing tests, got ${dedicated} in mcp-apps.spec.ts`,
   );
   return passed;
 }
