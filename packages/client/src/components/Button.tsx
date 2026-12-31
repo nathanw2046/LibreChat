@@ -315,9 +315,9 @@ const buttonVariantRecipe = cva(
         /** An outlined chip that toggles a mode, its pressed state marked with `aria-pressed`. */
         'chip-toggle':
           'min-h-theme-target shrink-0 rounded-full border border-border-medium text-xs font-normal text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-offset-0 aria-pressed:border-transparent aria-pressed:bg-surface-active-alt aria-pressed:text-text-primary aria-pressed:hover:bg-surface-active-alt',
-        /** A borderless pill that toggles a mode, lit in the accent while `aria-pressed`. */
+        /** Use primary ink on the tinted surface so selected small text keeps its contrast. */
         'pill-toggle':
-          'rounded-full text-xs font-normal text-text-secondary hover:bg-surface-hover hover:text-text-primary aria-pressed:bg-accent-primary/15 aria-pressed:text-accent-primary aria-pressed:hover:bg-accent-primary/15 aria-pressed:hover:text-accent-primary',
+          'rounded-full text-xs font-normal text-text-secondary hover:bg-surface-hover hover:text-text-primary aria-pressed:bg-accent-primary/15 aria-pressed:text-text-primary aria-pressed:hover:bg-accent-primary/15 aria-pressed:hover:text-text-primary',
         /** A composer pill that opens a popover with its value, such as Thinking: primary ink,
          *  and kept lit while the popover it controls is expanded. */
         'composer-pill':

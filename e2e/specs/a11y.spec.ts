@@ -47,12 +47,14 @@ test('Landing page should not have any automatically detectable accessibility is
 test('Conversation page should be accessible', async ({ page }) => {
   await loadApp(page);
 
-  // Create a conversation (you may need to adjust this based on your app's behavior)
-  const input = await page.locator('form').getByRole('textbox');
-  await input.click();
+  // Button order depends on the model's composer controls. Verify that the
+  // message reached the conversation before scanning the page.
+  const input = page.getByTestId('text-input');
   await input.fill('Hi!');
-  await page.locator('form').getByRole('button').nth(1).click();
-  await page.waitForTimeout(3500);
+  await input.press('Enter');
+  await expect(page).toHaveURL(/\/c\/[\da-f-]{36}/i);
+  await expect(page.getByTestId('messages-view').getByText('Hi!', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('stop-generation-button')).toHaveCount(0);
 
   const accessibilityScanResults = await new AxeBuilder({ page }).analyze();
 
