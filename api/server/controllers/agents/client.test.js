@@ -8105,6 +8105,89 @@ describe('AgentClient - titleConvo', () => {
       );
     });
 
+    it('prepares a detached child after its parent client has been disposed', async () => {
+      const child = {
+        id: 'late-child',
+        endpoint: EModelEndpoint.openAI,
+        tools: [],
+        agentContextAttachments: [makeTextFile('late-file', 'late.txt', 'Late child context')],
+      };
+      const descriptor = { id: child.id, resolve: jest.fn().mockResolvedValue(child) };
+      mockAgent.lazySubagentConfigs = [descriptor];
+      client.agentConfigs = new Map();
+      const principal = {
+        id: mockReq.user.id,
+        role: 'USER',
+        idOnTheSource: 'fixture-source',
+        tenantId: 'fixture-tenant',
+      };
+      Object.assign(mockReq.user, principal, { federatedTokens: { fixture: true } });
+      mockReq.headers = { 'x-fixture': 'parent' };
+      mockReq.session = { fixture: true };
+      mockReq._resumableStreamId = 'stream-1';
+      mockReq.body.fileTokenLimit = 200;
+      mockReq.config.messageFilter = { pii: {}, unrelated: 'parent-only' };
+      await client.buildMessages(
+        [{ messageId: 'msg-1', parentMessageId: null, text: 'Hello', isCreatedByUser: true }],
+        'msg-1',
+        {},
+      );
+      const pending = descriptor.resolve({ signal: new AbortController().signal });
+      require('~/server/cleanup').disposeClient(client);
+      expect(client.options).toBeNull();
+      await expect(pending).resolves.toBe(child);
+      expect(client.attachmentMemoryContext.req).not.toBe(mockReq);
+      expect(client.attachmentMemoryContext.req).toStrictEqual({
+        _resumableStreamId: 'stream-1',
+        user: { id: principal.id, tenantId: principal.tenantId },
+      });
+      expect(child.additional_instructions).toContain('Late child context');
+      const { req } = mockBuildAgentScopedContext.mock.calls.at(-1)[0];
+      expect(req).not.toBe(mockReq);
+      expect(req.user).toStrictEqual(principal);
+      expect(req.body).toStrictEqual({ fileTokenLimit: 200 });
+      expect(req.config).toStrictEqual({
+        fileConfig: mockReq.config.fileConfig,
+        filters: mockReq.config.filters,
+        messageFilter: { pii: {} },
+      });
+      expect(req).not.toHaveProperty('headers');
+      expect(req).not.toHaveProperty('session');
+    });
+
+    it('checks file content policy for a detached child after its parent is disposed', async () => {
+      const privateText = 'PRIVATE-CHILD-CONTENT';
+      mockReq.config.filters = {
+        files: {
+          pii: {
+            fields: ['extracted_text'],
+            starterPatterns: [],
+            customPatterns: [{ id: 'private', label: 'private value', regex: privateText }],
+          },
+        },
+      };
+      const child = {
+        id: 'late-sensitive-child',
+        endpoint: EModelEndpoint.openAI,
+        tools: [],
+        agentContextAttachments: [makeTextFile('private-file', 'private.txt', privateText)],
+      };
+      const descriptor = { id: child.id, resolve: jest.fn().mockResolvedValue(child) };
+      mockAgent.lazySubagentConfigs = [descriptor];
+      client.agentConfigs = new Map();
+      await client.buildMessages(
+        [{ messageId: 'msg-1', parentMessageId: null, text: 'Hello', isCreatedByUser: true }],
+        'msg-1',
+        {},
+      );
+      require('~/server/cleanup').disposeClient(client);
+      await expect(
+        descriptor.resolve({ signal: new AbortController().signal }),
+      ).rejects.toMatchObject({
+        code: 'content_filter_block',
+      });
+    });
+
     it('keeps historical steer files in cumulative admission for lazy agents', async () => {
       const historicalSteerFile = {
         ...makeUploadedFile('steer-history', 'steer.pdf', 'application/pdf'),
@@ -11134,6 +11217,52 @@ describe('AgentClient - resumeCompletion content protection', () => {
 
     await expect(
       AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} }),
+    ).rejects.toMatchObject({
+      code: 'AGENT_ATTACHMENT_LIMIT_EXCEEDED',
+      limitType: 'bytes',
+      observed: 2 * 1024 * 1024,
+      limit: 1024 * 1024,
+    });
+  });
+
+  it('enforces steer file limits for a detached child after its resumed parent is disposed', async () => {
+    mockGetAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({ checkpoint: { channel_values: { messages: [] } } }),
+    });
+    const child = { id: 'late-secondary', endpoint: 'Moonshot', tools: [] };
+    const descriptor = { id: child.id, resolve: jest.fn().mockResolvedValue(child) };
+    const context = makeContext(undefined);
+    const parentReq = context.options.req;
+    parentReq._resumableStreamId = 'stream-2';
+    parentReq.session = { fixture: true };
+    parentReq.user.tenantId = 'request-tenant';
+    context.options.agent.endpoint = 'openAI';
+    context.options.agent.lazySubagentConfigs = [descriptor];
+    context.options.req.config.fileConfig = {
+      endpoints: { openAI: { totalSizeLimit: 128 }, Moonshot: { totalSizeLimit: 1 } },
+    };
+    mockCreateRun.mockResolvedValue({
+      resume: jest.fn().mockResolvedValue(undefined),
+      getCalibrationRatio: jest.fn(() => 0),
+    });
+    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+    context.turnSharedAttachmentFiles.push({
+      file_id: 'late-steer',
+      filename: 'late.txt',
+      source: 'text',
+      type: 'text/plain',
+      text: 'steer context',
+      bytes: 2 * 1024 * 1024,
+    });
+    require('~/server/cleanup').disposeClient(context);
+    expect(context.options).toBeNull();
+    expect(context.attachmentMemoryContext.req).not.toBe(parentReq);
+    expect(context.attachmentMemoryContext.req).toStrictEqual({
+      _resumableStreamId: 'stream-2',
+      user: { id: 'user-123', tenantId: 'request-tenant' },
+    });
+    await expect(
+      descriptor.resolve({ signal: new AbortController().signal }),
     ).rejects.toMatchObject({
       code: 'AGENT_ATTACHMENT_LIMIT_EXCEEDED',
       limitType: 'bytes',

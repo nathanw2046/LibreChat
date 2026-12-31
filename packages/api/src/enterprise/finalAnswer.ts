@@ -43,9 +43,17 @@ function attachmentFailure(content: (ResponsePart | null)[], chinese: boolean): 
 /** Mutates the same response that BaseClient is about to persist. No I/O or retries. */
 export function applyFinalAnswerGuard(
   response: FinalResponse | null | undefined,
-  options: { interrupted: boolean; question?: string; automaticLimit?: 'calls' | 'deadline' },
+  options: {
+    interrupted: boolean;
+    question?: string;
+    automaticLimit?: 'calls' | 'deadline';
+    manualCompaction?: boolean;
+  },
 ): boolean {
   if (!response || options.interrupted || response.unfinished === true) return false;
+  // A manual compaction persists its own summary or error. An automatic summary
+  // within a normal turn still needs a final answer.
+  if (options.manualCompaction) return false;
   const chinese = /[\u3400-\u9fff]/.test(options.question ?? '');
   const content = response.content ?? [];
   const lastTool = content.reduce(

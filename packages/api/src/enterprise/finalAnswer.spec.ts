@@ -35,6 +35,29 @@ it('preserves cancellation, step limit, and paused states', () => {
     false,
   );
 });
+it.each(['summary', 'error'])(
+  'preserves a manual compaction %s without accepting it as a regular answer',
+  (type) => {
+    const makeResponse = () => {
+      const part =
+        type === 'summary'
+          ? {
+              type,
+              boundary: { messageId: 'step_summary', contentIndex: 0 },
+              content: [{ type: 'text', text: 'Summary' }],
+            }
+          : { type, error: 'No summary produced' };
+      return { content: [{ ...part, initiatedBy: 'user' }], unfinished: false };
+    };
+    const response = makeResponse();
+    expect(applyFinalAnswerGuard(response, { interrupted: false, manualCompaction: true })).toBe(
+      false,
+    );
+    expect(response).toStrictEqual(makeResponse());
+    expect(applyFinalAnswerGuard(response, { interrupted: false })).toBe(true);
+    expect(response).toMatchObject({ unfinished: true, finish_reason: 'missing_final_answer' });
+  },
+);
 it('handles null content slots and reasoning-only output without disclosing it in the notice', () => {
   const response = { content: [null, { type: 'think', think: 'private' }] };
   expect(applyFinalAnswerGuard(response, { interrupted: false })).toBe(true);

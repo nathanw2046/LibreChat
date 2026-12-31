@@ -6,7 +6,7 @@ import {
   mergeFileConfig,
   getEndpointFileConfig,
 } from 'librechat-data-provider';
-import type { IMongoFile } from '@librechat/data-schemas';
+import type { AppConfig, IMongoFile, IUser } from '@librechat/data-schemas';
 import type { TokenCountFn } from '~/utils/text';
 import type { ServerRequest } from '~/types';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
@@ -443,8 +443,69 @@ type AgentMemoryPhase =
   | 'before_final_publish'
   | 'after_final_publish';
 
+type AttachmentTelemetryRequest = {
+  _resumableStreamId?: string;
+  user?: Partial<Pick<IUser, 'id' | 'tenantId'>>;
+};
+
+/** Model callbacks may outlive the parent request. Retain only the IDs used by telemetry. */
+export function attachmentTelemetryIdentity(
+  req: AttachmentTelemetryRequest,
+): AttachmentTelemetryRequest {
+  const { id, tenantId } = req.user ?? {};
+  return { _resumableStreamId: req._resumableStreamId, user: { id, tenantId } };
+}
+
+type ChildAttachmentContext = {
+  req: {
+    user: Partial<Pick<IUser, 'id' | 'role' | 'idOnTheSource' | 'tenantId'>>;
+    body: Pick<ServerRequest['body'], 'fileTokenLimit'>;
+    config: Pick<AppConfig, 'fileConfig' | 'filters'> & {
+      messageFilter: Pick<NonNullable<AppConfig['messageFilter']>, 'pii'>;
+    };
+  };
+  endpoint?: string | null;
+  endpointType?: string | null;
+};
+
+/**
+ * Detached children can finish initializing after disposeClient clears options.
+ * Keep the inputs for policy checks, never a live request or its credentials.
+ */
+export function captureChildContext({
+  req,
+  agent,
+  endpoint,
+  endpointType,
+}: {
+  req: ServerRequest;
+  agent?: { endpoint?: string | null } | null;
+  endpoint?: string | null;
+  endpointType?: string | null;
+}): ChildAttachmentContext {
+  const { user } = req;
+  return {
+    req: {
+      user: {
+        id: user?.id,
+        role: user?.role,
+        idOnTheSource: user?.idOnTheSource,
+        tenantId: user?.tenantId,
+      },
+      body: { fileTokenLimit: req.body?.fileTokenLimit },
+      config: {
+        fileConfig: req.config?.fileConfig,
+        filters: req.config?.filters,
+        messageFilter: { pii: req.config?.messageFilter?.pii },
+      },
+    },
+    endpoint: agent?.endpoint ?? endpoint,
+    endpointType,
+  };
+}
+
 interface AgentMemoryContext {
-  req?: ServerRequest;
+  req?: AttachmentTelemetryRequest;
   conversationId?: string | null;
   messageId?: string | null;
   attachments?: Iterable<AttachmentTelemetryFile | null | undefined> | null;
@@ -472,8 +533,7 @@ export function logAgentMemorySnapshot(
     arrayBuffers: memory.arrayBuffers ?? 0,
     conversationId: context.conversationId,
     messageId: context.messageId,
-    jobId: (context.req as (ServerRequest & { _resumableStreamId?: string }) | undefined)
-      ?._resumableStreamId,
+    jobId: context.req?._resumableStreamId,
     userId: context.req?.user?.id,
     tenantId: context.req?.user?.tenantId,
     modelRunId,
