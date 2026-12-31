@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
+import { findMcpServer } from './helpers';
 
 const SERVER_NAME = 'e2e-memory';
 const SERVER_TITLE = 'E2E Memory';
@@ -20,12 +21,6 @@ async function connectButton(card: Locator) {
   return card.getByRole('button', { name: 'Connect', exact: true });
 }
 
-/** Selection state lives in the composer palette; open it fresh per check and
- *  close with Escape so the panel underneath stays interactable. */
-const paletteOption = (page: Page) =>
-  page
-    .getByRole('dialog', { name: 'Attach and tools' })
-    .getByRole('button', { name: new RegExp(`^${SERVER_TITLE}\\b`) });
 /** Connect opens the OAuth dialog on top of the panel. It is a modal, so while
  *  it is open the rest of the document is marked `aria-hidden` and the card's
  *  own Cancel button is not in the accessibility tree at all. Dismiss it before
@@ -38,9 +33,13 @@ async function dismissOAuthDialog(page: Page) {
   await expect(dialog).toHaveCount(0);
 }
 
+/** Selection state lives in the composer palette; open it fresh per check and
+ *  close with Escape so the panel underneath stays interactable. */
 async function expectSelected(page: Page, checked: 'true' | 'false') {
   await page.getByRole('button', { name: 'Attach and tools' }).click();
-  await expect(paletteOption(page)).toHaveAttribute('aria-pressed', checked);
+  const palette = page.getByRole('dialog', { name: 'Attach and tools', exact: true });
+  const server = await findMcpServer(palette, SERVER_TITLE);
+  await expect(server).toHaveAttribute('aria-pressed', checked);
   await page.keyboard.press('Escape');
 }
 

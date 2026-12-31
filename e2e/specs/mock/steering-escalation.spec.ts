@@ -1,8 +1,9 @@
-import { expect, test } from '@playwright/test';
-import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { mkdirSync, existsSync } from 'node:fs';
+import { expect, test } from '@playwright/test';
 import type { Page, Response } from '@playwright/test';
 import {
+  selectEphemeralMCP,
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
   getAccessToken,
@@ -371,17 +372,14 @@ test.describe('escalating waiting messages to an interrupt', () => {
     await page.goto(NEW_CHAT_PATH);
     await selectMockEndpoint(page, { label: 'Mock Provider C', model: 'mock-model-c' });
     await establishConversation(page, `tools-${label}`);
-    await page.getByRole('button', { name: 'Attach and tools' }).click();
-    const memory = page
-      .getByRole('dialog', { name: 'Attach and tools' })
-      .getByRole('button', { name: /^E2E Memory\b/ });
-    await memory.click();
-    await page.keyboard.press('Escape');
+    await selectEphemeralMCP(page);
     await sendMessage(page, `E2E_INTERRUPT_TOOL_REPLY:${label}`);
     await expect(
       messagesView(page).getByText(`E2E interrupt tools running ${label}`),
     ).toBeVisible();
     await typeDuringRun(page, steerText);
+    const running = path.resolve(__dirname, '../../.generated', label);
+    await expect.poll(() => existsSync(running)).toBe(true);
     const [response] = await Promise.all([
       page.waitForResponse(isSteerRequest),
       messageInput(page).press('ControlOrMeta+Shift+Enter'),

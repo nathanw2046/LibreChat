@@ -6,6 +6,7 @@ import type { FrameLocator, Page, Response, Route } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
+  findMcpServer,
   getAccessToken,
   messagesView,
   requestJson,
@@ -245,13 +246,13 @@ async function selectMcpAppServer(page: Page) {
   await paletteButton.click();
   const palette = page.getByRole('dialog', { name: 'Attach and tools' });
   await expect(palette).toBeVisible();
+  const server = await findMcpServer(palette, MCP_SERVER_TITLE);
   await expect(palette.getByRole('columnheader', { name: 'MCP Servers', exact: true })).toBeVisible(
     { timeout: 20000 },
   );
-  const server = palette.locator('[data-row-key]').filter({ hasText: MCP_SERVER_TITLE });
   await expect(server).toBeVisible();
   await server.click();
-  await expect(server.getByRole('button').first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(server).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   await expect(palette).toBeHidden();
 }

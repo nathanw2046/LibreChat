@@ -65,7 +65,20 @@ server.registerTool(
     },
   },
   async ({ text, delay_ms = 1500 }) => {
-    await new Promise((resolve) => setTimeout(resolve, delay_ms));
+    const interrupt = /^late (tool-interrupt-\d+-\d+)$/.exec(text);
+    // The model emits its preamble before authorization and dispatch. Only the actual
+    // tool can certify that the slow invocation is in progress.
+    const running = interrupt && path.join(__dirname, '../.generated', interrupt[1]);
+    if (running) {
+      fs.writeFileSync(running, '', { flag: 'wx' });
+    }
+    try {
+      await new Promise((resolve) => setTimeout(resolve, delay_ms));
+    } finally {
+      if (running) {
+        fs.unlinkSync(running);
+      }
+    }
     return {
       content: [
         {

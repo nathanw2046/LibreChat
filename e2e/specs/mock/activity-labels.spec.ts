@@ -1,6 +1,12 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { NEW_CHAT_PATH, messagesView, selectMockEndpoint, sendMessage } from './helpers';
+import {
+  selectEphemeralMCP,
+  NEW_CHAT_PATH,
+  messagesView,
+  selectMockEndpoint,
+  sendMessage,
+} from './helpers';
 
 /** The endpoint dedicated to child-only `activityLabel` coverage. A label
  *  auto-collapses its tool group, hiding the tool cards other specs assert on.
@@ -12,7 +18,6 @@ const LABELED_ENDPOINT = { label: 'Mock Provider E', model: 'mock-model-e' };
 const UNLABELED_ENDPOINT = { label: 'Mock Provider D', model: 'mock-model-d' };
 /** Distinct from the chat model, so a label request proves `activityModel` won. */
 const LABEL_MODEL = 'mock-label-model';
-const MCP_SERVER_TITLE = 'E2E Memory';
 const LABEL_SERVER = `http://127.0.0.1:${process.env.E2E_LABEL_PORT || '8889'}`;
 
 type LabelRequest = { model?: string; stream: boolean; prompt: string };
@@ -50,19 +55,6 @@ async function getLabelRequestsFor(
   token: string,
 ): Promise<LabelRequest[]> {
   return (await getLabelRequests(request)).filter((entry) => entry.prompt.includes(token));
-}
-
-/** Select the MCP server whose `remember_fact` tool creates the batch boundary. */
-async function selectEphemeralMCP(page: Page) {
-  await page.getByRole('button', { name: 'Attach and tools' }).click();
-  const serverItem = page
-    .getByRole('dialog', { name: 'Attach and tools' })
-    .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) });
-  await expect(serverItem).toBeVisible();
-  await serverItem.click();
-  await expect(serverItem).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('listitem', { name: MCP_SERVER_TITLE, exact: true })).toBeVisible();
 }
 
 /** Run one labeled turn: two parallel tool calls => exactly one PostToolBatch. */

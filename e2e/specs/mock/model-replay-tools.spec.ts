@@ -1,19 +1,19 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
 import type { TMessage } from 'librechat-data-provider';
 import {
-  assertFixtureConsumed,
-  fixtureTurns,
-  readReplayLedger,
-  removeFixture,
-} from './replay.helpers';
-import {
+  selectEphemeralMCP,
   NEW_CHAT_PATH,
   fetchJson,
   getAccessToken,
   selectMockEndpoint,
   sendMessageAndWaitForCompletion,
 } from './helpers';
+import {
+  assertFixtureConsumed,
+  fixtureTurns,
+  readReplayLedger,
+  removeFixture,
+} from './replay.helpers';
 
 /**
  * The tool-call half of the replay lane: one recorded turn in which the real
@@ -44,7 +44,6 @@ const RECORD_ENDPOINT = {
   model: process.env.E2E_RECORD_PROVIDER_MODEL || 'deepseek-chat',
 };
 
-const MCP_SERVER_TITLE = 'E2E Memory';
 const TOOL_NAME = 'remember_fact';
 /** MCP tools reach the model under a server-qualified name
  *  (`remember_fact_mcp_e2e-memory`), and that qualification has changed before,
@@ -55,19 +54,6 @@ const FACT = 'the replay lane records tool calls';
 const TOOL_PROMPT =
   `Call the ${TOOL_NAME} tool with fact set to "${FACT}", then reply with exactly the ` +
   'text the tool returned and nothing else.';
-
-/** Enable the ephemeral MCP server whose tools this turn calls. */
-async function selectEphemeralMCP(page: Page) {
-  await page.getByRole('button', { name: 'Attach and tools' }).click();
-  const serverItem = page
-    .getByRole('dialog', { name: 'Attach and tools' })
-    .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) });
-  await expect(serverItem).toBeVisible();
-  await serverItem.click();
-  await expect(serverItem).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('listitem', { name: MCP_SERVER_TITLE, exact: true })).toBeVisible();
-}
 
 test.describe('recorded tool-call fixture replay', () => {
   test('a recorded tool call replays through the real tool node', async ({ page }) => {

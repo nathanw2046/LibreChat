@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test';
 import { fromUIMessage, toUIMessage } from 'librechat-data-provider';
-import type { Page } from '@playwright/test';
 import type { TMessage, UIMessage } from 'librechat-data-provider';
+import type { Page } from '@playwright/test';
 import {
+  selectEphemeralMCP,
   sendMessageAndWaitForCompletion,
   selectMockEndpoint,
   getAccessToken,
@@ -19,7 +20,6 @@ import {
 
 /** Non-spec endpoint without an activity label, so its MCP tool cards stay separate parts. */
 const TOOL_ENDPOINT = { label: 'Mock Provider D', model: 'mock-model-d' };
-const MCP_SERVER_TITLE = 'E2E Memory';
 
 const uniqueLabel = (prefix: string) =>
   `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
@@ -39,18 +39,6 @@ function viewAndRestore(messages: TMessage[]): UIMessage[] {
     expect(fromUIMessage(view, message)).toStrictEqual(message);
     return view;
   });
-}
-
-async function selectMemoryServer(page: Page) {
-  await page.getByRole('button', { name: 'Attach and tools' }).click();
-  const serverItem = page
-    .getByRole('dialog', { name: 'Attach and tools' })
-    .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) });
-  await expect(serverItem).toBeVisible();
-  await serverItem.click();
-  await expect(serverItem).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('listitem', { name: MCP_SERVER_TITLE, exact: true })).toBeVisible();
 }
 
 test.describe('UI parts view of persisted messages', () => {
@@ -151,7 +139,7 @@ test.describe('UI parts view of persisted messages', () => {
       const label = uniqueLabel('parts-tool');
       await page.goto(NEW_CHAT_PATH, { timeout: 10_000 });
       await selectMockEndpoint(page, TOOL_ENDPOINT);
-      await selectMemoryServer(page);
+      await selectEphemeralMCP(page);
       const response = await sendMessageAndWaitForCompletion(page, `E2E_ACTIVITY_REPLY:${label}`, {
         timeout: 60_000,
       });

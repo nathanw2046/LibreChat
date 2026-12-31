@@ -2,10 +2,15 @@ import fs from 'fs';
 import path from 'path';
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
-import { NEW_CHAT_PATH, messagesView, selectMockEndpoint, sendMessage } from './helpers';
+import {
+  selectEphemeralMCP,
+  NEW_CHAT_PATH,
+  messagesView,
+  selectMockEndpoint,
+  sendMessage,
+} from './helpers';
 
 const PHASE_ENDPOINT = { label: 'Mock Provider F', model: 'mock-model-f' };
-const MCP_SERVER_TITLE = 'E2E Memory';
 const LABEL_SERVER = `http://127.0.0.1:${process.env.E2E_LABEL_PORT || '8889'}`;
 const PHASE_LABEL = 'Gathered both facts around a broken echo';
 const SHOT_DIR = process.env.E2E_FOLD_SHOTS || '';
@@ -26,17 +31,6 @@ async function setPhaseLabel(request: APIRequestContext) {
     data: { phaseLabel: PHASE_LABEL, labelsByPrompt: {} },
   });
   expect(response.ok()).toBeTruthy();
-}
-
-async function selectEphemeralMCP(page: Page) {
-  await page.getByRole('button', { name: 'Attach and tools' }).click();
-  const palette = page.getByRole('dialog', { name: 'Attach and tools' });
-  const serverItem = palette.getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) });
-  await expect(serverItem).toBeVisible({ timeout: 20_000 });
-  await serverItem.click();
-  await expect(serverItem).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('listitem', { name: MCP_SERVER_TITLE, exact: true })).toBeVisible();
 }
 
 /**

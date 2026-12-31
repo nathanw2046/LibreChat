@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import {
+  selectEphemeralMCP,
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
   messagesView,
@@ -25,7 +26,6 @@ const VIEWPORTS: VisualViewport[] = [
   { name: 'mobile', width: 390, height: 844, snapshotSuffix: '-mobile' },
 ];
 const PROVIDER_C = { label: 'Mock Provider C', model: 'mock-model-c' };
-const MCP_SERVER_TITLE = 'E2E Memory';
 const VISUAL_OPTIONS = {
   animations: 'disabled' as const,
   caret: 'hide' as const,
@@ -75,17 +75,6 @@ async function expectMessageScreenshot(locator: Locator, name: string) {
     return;
   }
   await expect(locator).toHaveScreenshot(name, VISUAL_OPTIONS);
-}
-
-async function selectEphemeralMCP(page: Page) {
-  await page.getByRole('button', { name: 'Attach and tools' }).click();
-  const serverItem = page
-    .getByRole('dialog', { name: 'Attach and tools' })
-    .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) });
-  await expect(serverItem).toBeVisible();
-  await serverItem.click();
-  await expect(serverItem).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
 }
 
 test.skip(process.platform !== 'linux', 'Message visual baselines target the Linux CI runner');
