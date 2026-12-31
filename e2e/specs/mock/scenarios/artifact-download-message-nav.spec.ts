@@ -7,49 +7,61 @@ test.use({ viewport: { width: 1280, height: 800 } });
 test('artifact downloads stay clickable beneath the message navigation rail across preview states and chat widths @scenario:artifact-download-clears-message-nav', async ({
   page,
 }) => {
+  const requests: string[] = [];
+  await page.route('**/api/files/code/download/test-session/**', (route) => {
+    requests.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: 200, body: 'workbook bytes' });
+  });
+  const expected: string[] = [];
   await page.goto('/');
-  for (const status of ['ready', 'pending', 'failed'] as const) {
-    for (const fullWidth of [false, true]) {
-      await page.evaluate((value) => {
-        localStorage.setItem('maximizeChatSpace', JSON.stringify(value));
-      }, fullWidth);
-      const conversationId = `artifact-nav-${Date.now()}-${status}-${fullWidth}`;
-      const filename = `workbook-${'x'.repeat(100)}.xlsx`;
-      const fileId = `${conversationId}-file`;
-      const toolCallId = `${conversationId}-tool`;
-      const now = new Date(0).toISOString();
-      const base = { conversationId, createdAt: now, updatedAt: now };
-      const messages = [
+  // Keep all three preview states in the same thread. Only changing the chat width
+  // needs a fresh load, because the layout preference is read at startup.
+  const statuses = ['ready', 'pending', 'failed'] as const;
+  for (const fullWidth of [false, true]) {
+    await page.evaluate((value) => {
+      localStorage.setItem('maximizeChatSpace', JSON.stringify(value));
+    }, fullWidth);
+    const conversationId = `artifact-nav-${Date.now()}-${fullWidth}`;
+    const files = statuses.map((status) => ({
+      status,
+      filename: `workbook-${status}-${'x'.repeat(100)}.xlsx`,
+      fileId: `${conversationId}-file-${status}`,
+      toolCallId: `${conversationId}-tool-${status}`,
+    }));
+    const now = new Date(0).toISOString();
+    const base = { conversationId, createdAt: now, updatedAt: now };
+    const messages = [
+      {
+        ...base,
+        messageId: `${conversationId}-user-1`,
+        parentMessageId: NO_PARENT,
+        isCreatedByUser: true,
+        sender: 'User',
+        text: 'Create a workbook.',
+      },
+      {
+        ...base,
+        messageId: `${conversationId}-assistant-1`,
+        parentMessageId: `${conversationId}-user-1`,
+        isCreatedByUser: false,
+        sender: 'Assistant',
+        endpoint: 'Mock Provider A',
+        model: 'mock-model-a',
+        text: 'I will prepare it.',
+      },
+      ...files.flatMap(({ status, filename, fileId, toolCallId }, index) => [
         {
           ...base,
-          messageId: `${conversationId}-user-1`,
-          parentMessageId: NO_PARENT,
-          isCreatedByUser: true,
-          sender: 'User',
-          text: 'Create a workbook.',
-        },
-        {
-          ...base,
-          messageId: `${conversationId}-assistant-1`,
-          parentMessageId: `${conversationId}-user-1`,
-          isCreatedByUser: false,
-          sender: 'Assistant',
-          endpoint: 'Mock Provider A',
-          model: 'mock-model-a',
-          text: 'I will prepare it.',
-        },
-        {
-          ...base,
-          messageId: `${conversationId}-user-2`,
-          parentMessageId: `${conversationId}-assistant-1`,
+          messageId: `${conversationId}-user-${index + 2}`,
+          parentMessageId: `${conversationId}-assistant-${index + 1}`,
           isCreatedByUser: true,
           sender: 'User',
           text: 'Finish the spreadsheet.',
         },
         {
           ...base,
-          messageId: `${conversationId}-assistant-2`,
-          parentMessageId: `${conversationId}-user-2`,
+          messageId: `${conversationId}-assistant-${index + 2}`,
+          parentMessageId: `${conversationId}-user-${index + 2}`,
           isCreatedByUser: false,
           sender: 'Assistant',
           endpoint: 'Mock Provider A',
@@ -79,7 +91,7 @@ test('artifact downloads stay clickable beneath the message navigation rail acro
               type: 'execute_code',
               source: 'local',
               bytes: 2048,
-              messageId: `${conversationId}-assistant-2`,
+              messageId: `${conversationId}-assistant-${index + 2}`,
               conversationId,
               toolCallId,
               status,
@@ -88,43 +100,40 @@ test('artifact downloads stay clickable beneath the message navigation rail acro
             },
           ],
         },
-      ];
-      const conversation = {
-        ...base,
-        title: 'Artifact navigation overlap',
-        endpoint: 'Mock Provider A',
-        endpointType: 'custom',
-        model: 'mock-model-a',
-      };
-      await page.route(`**/api/convos/${conversationId}*`, (route) =>
-        route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify(conversation),
-        }),
-      );
-      await page.route(`**/api/messages/${conversationId}*`, (route) =>
-        route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify(messages),
-        }),
-      );
-      let downloadRequests = 0;
-      await page.route('**/api/files/code/download/test-session/**', (route) => {
-        downloadRequests += 1;
-        return route.fulfill({ status: 200, body: 'workbook bytes' });
-      });
-
-      await page.goto(`/c/${conversationId}`);
+      ]),
+    ];
+    const conversation = {
+      ...base,
+      title: 'Artifact navigation overlap',
+      endpoint: 'Mock Provider A',
+      endpointType: 'custom',
+      model: 'mock-model-a',
+    };
+    await page.route(`**/api/convos/${conversationId}*`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(conversation),
+      }),
+    );
+    await page.route(`**/api/messages/${conversationId}*`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(messages),
+      }),
+    );
+    await page.goto(`/c/${conversationId}`);
+    for (const { fileId, filename } of files) {
       const download = page.getByRole('button', { name: `Download ${filename}` });
       await expect(download).toBeVisible();
       const nav = page.locator('nav[aria-keyshortcuts="Shift+Alt+M"]');
       await expect(nav).toBeVisible();
+      const row = page.locator('.message-render').filter({ has: download });
       if (fullWidth) {
-        await expect(page.locator('.message-render').filter({ has: download })).toHaveClass(
-          /max-w-full/,
-        );
+        await expect(row).toHaveClass(/max-w-full/);
+      } else {
+        await expect(row).not.toHaveClass(/max-w-full/);
       }
       await download.scrollIntoViewIfNeeded();
       await download.evaluate((el) => {
@@ -160,7 +169,8 @@ test('artifact downloads stay clickable beneath the message navigation rail acro
       expect(center.y).toBeLessThan(railBox!.y + railBox!.height);
       expect(box!.x + box!.width).toBeLessThanOrEqual(railBox!.x - 7);
       await page.mouse.click(center.x, center.y);
-      await expect.poll(() => downloadRequests).toBe(1);
+      expected.push(`/api/files/code/download/test-session/${fileId}`);
+      await expect.poll(() => requests).toEqual(expected);
     }
   }
 });
