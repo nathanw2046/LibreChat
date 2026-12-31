@@ -232,25 +232,29 @@ test.describe('pinned row controls', () => {
     await expect(trigger).toHaveAttribute('data-e2e-mounted-once', 'true');
   });
 
-  /** Regression: on touch, the first tap only revealed the badge instead of unpinning. */
-  test('a touch tap reaches the unpin badge directly @scenario:a-touch-tap-reaches-the-unpin-badge-directly', async ({
-    page,
-  }) => {
-    const hasHover = await page.evaluate(() => matchMedia('(hover: hover)').matches);
-    test.skip(hasHover, 'direct badge tap is a touch-only path');
+  test.describe('touch', () => {
+    test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 
-    const row = pinnedConvoRow(page, seededPins[0].title);
-    const badge = row.getByTestId('convo-unpin-button');
-    await expect(badge).toBeVisible();
-    await expect
-      .poll(() => controlState(badge))
-      .toEqual({
-        opacity: '1',
-        pointerEvents: 'auto',
-      });
+    /** Regression: on touch, the first tap only revealed the badge instead of unpinning. */
+    test('a touch tap reaches the unpin badge directly @scenario:a-touch-tap-reaches-the-unpin-badge-directly', async ({
+      page,
+    }) => {
+      const hasHover = await page.evaluate(() => matchMedia('(hover: hover)').matches);
+      expect(hasHover).toBe(false);
 
-    await badge.tap();
-    await expect(row).toHaveCount(0);
-    await expect.poll(() => isConversationPinned(seededPins[0].conversationId)).toBe(false);
+      const row = pinnedConvoRow(page, seededPins[0].title);
+      const badge = row.getByTestId('convo-unpin-button');
+      await expect(badge).toBeVisible();
+      await expect
+        .poll(() => controlState(badge))
+        .toEqual({
+          opacity: '1',
+          pointerEvents: 'auto',
+        });
+
+      await badge.tap();
+      await expect(row).toHaveCount(0);
+      await expect.poll(() => isConversationPinned(seededPins[0].conversationId)).toBe(false);
+    });
   });
 });

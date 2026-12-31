@@ -99,10 +99,7 @@ test.describe('assistant delete confirmation', () => {
     }
   });
 
-  test('Cancel and Escape keep the assistant and return focus @scenario:assistant-delete-dialog-dismiss', async ({
-    page,
-    isMobile,
-  }) => {
+  async function checkDismissal(page: Page, isMobile: boolean) {
     test.setTimeout(60000);
     const assistant = await createAssistant(page);
 
@@ -133,6 +130,25 @@ test.describe('assistant delete confirmation', () => {
     } finally {
       await deleteAssistant(page, assistant.id);
     }
+  }
+
+  test('Cancel and Escape keep the assistant and return focus @scenario:assistant-delete-dialog-dismiss', async ({
+    page,
+    isMobile,
+  }) => {
+    await checkDismissal(page, isMobile);
+  });
+
+  test.describe('mobile drawer', () => {
+    test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+    test('Escape closes only the confirmation @scenario:assistant-delete-dialog-mobile-escape', async ({
+      page,
+      isMobile,
+    }) => {
+      expect(isMobile).toBe(true);
+      await checkDismissal(page, isMobile);
+    });
   });
 
   test('a failed delete keeps the assistant and reports the error @scenario:assistant-delete-dialog-error', async ({

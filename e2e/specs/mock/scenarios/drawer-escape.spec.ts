@@ -3,6 +3,8 @@ import type { Page } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
 import { openSidebar } from './sidebar';
 
+test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
 /**
  * On small screens the sidebar is a drawer that Escape collapses. It only does so when
  * nothing above it took the Escape first (`assistant-delete-dialog-dismiss` covers a dialog
@@ -24,7 +26,7 @@ test('Escape with nothing open above it collapses the mobile drawer @scenario:dr
   page,
   isMobile,
 }) => {
-  test.skip(!isMobile, 'The drawer exists on small screens only');
+  expect(isMobile).toBe(true);
   await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
   await openSidebar(page);
   expect(await drawerOpen(page)).toBe(true);
