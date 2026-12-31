@@ -8,6 +8,7 @@ const {
   createRequiredTwoFactorGate,
   clearCloudFrontCookies,
   tenantContextMiddleware,
+  withJwtAuthTenant,
   getAuthFailureReasonCategory,
   buildSafeAuthLogContext,
   maybeRefreshCloudFrontAuthCookiesMiddleware,
@@ -177,7 +178,7 @@ const requireJwtAuth = (req, res, next) => {
     logger.debug({ message, ...context });
   };
 
-  const authenticateWithStrategy = (index) => {
+  const authenticateWithStrategy = (index, verifyPrincipal) => {
     const strategy = strategies[index];
     passport.authenticate(strategy, { session: false }, (err, user, info, status) => {
       if (err) {
@@ -190,7 +191,7 @@ const requireJwtAuth = (req, res, next) => {
             reasonCategory: getAuthFailureReasonCategory(err, info),
             status: status || 401,
           });
-          return authenticateWithStrategy(index + 1);
+          return authenticateWithStrategy(index + 1, verifyPrincipal);
         }
         logAuthenticationFailure({ strategy, info, status, err });
         return res.status(status || 401).json({
@@ -205,39 +206,44 @@ const requireJwtAuth = (req, res, next) => {
             reasonCategory: 'principal_mismatch',
             status: 401,
           });
-          return authenticateWithStrategy(index + 1);
+          return authenticateWithStrategy(index + 1, verifyPrincipal);
         }
         logAuthenticationFailure({ strategy, info, status: 401, err });
         return res.status(401).json({ message: 'Unauthorized' });
       }
-      req.user = user;
-      req.authStrategy = strategy;
-      logFallbackSuccess(strategy);
-      return hydrateOpenIDFamily(req, res, next, () =>
-        requiredTwoFactorGate(req, res, next, () => {
-          tenantContextMiddleware(req, res, (tenantErr) => {
-            if (tenantErr) {
-              return next(tenantErr);
-            }
-            afterTermsGate(requireJwtTermsAcceptance, refreshCloudFrontCookies)(req, res, () =>
-              enterpriseAccess.runRequest(
-                req,
-                next,
-                createOpenIDSessionTokenProvider({
+      return verifyPrincipal(user, () => {
+        req.user = user;
+        req.authStrategy = strategy;
+        logFallbackSuccess(strategy);
+        // Scope the family lookup to the authenticated principal, including in strict mode.
+        return tenantContextMiddleware(req, res, (tenantErr) => {
+          if (tenantErr) {
+            return next(tenantErr);
+          }
+          return hydrateOpenIDFamily(req, res, next, () =>
+            requiredTwoFactorGate(req, res, next, () => {
+              afterTermsGate(requireJwtTermsAcceptance, refreshCloudFrontCookies)(req, res, () =>
+                enterpriseAccess.runRequest(
                   req,
-                  res,
-                  user: req.user,
-                  tokenPreference: 'access_token',
-                }),
-              ),
-            );
-          });
-        }),
-      );
+                  next,
+                  createOpenIDSessionTokenProvider({
+                    req,
+                    res,
+                    user: req.user,
+                    tokenPreference: 'access_token',
+                  }),
+                ),
+              );
+            }),
+          );
+        });
+      });
     })(req, res, next);
   };
 
-  authenticateWithStrategy(0);
+  return withJwtAuthTenant(req, res, next, strategies[0], (verifyPrincipal) =>
+    authenticateWithStrategy(0, verifyPrincipal),
+  );
 };
 
 const { hydrate: hydrateOpenIDFamily } = createOpenIDRequestSession(requireJwtAuth);

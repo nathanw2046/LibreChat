@@ -1,11 +1,14 @@
 import type { Model } from 'mongoose';
 import type {
   OpenIDFamilyKey,
+  OpenIDFamilyLookup,
   OpenIDFamilyOwner,
   OpenIDFamilyRecord,
   OpenIDFamilyStorage,
 } from '~/types/openidFamily';
+import { currentTenantScope, TenantIsolationError } from '~/tenant/policy';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { getUserId } from '~/config/tenantContext';
 
 /** Single-document activation/retirement CAS; safe on a standalone Mongo deployment. */
 export function createOpenIDFamilyMethods(
@@ -21,26 +24,48 @@ export function createOpenIDFamilyMethods(
     return indexes;
   };
   const options = { new: true, writeConcern: { w: 1, j: true } } as const;
+  // Authentication can precede the request tenant middleware. Preserve the verified
+  // account even on those reads, and never let a plugin stamp change the binding.
+  function lookup({ applicationId, familyId, appUserId, tenantId }: OpenIDFamilyLookup) {
+    const context = currentTenantScope();
+    const user = getUserId();
+    if (
+      !applicationId ||
+      !familyId ||
+      !appUserId ||
+      (user && user !== appUserId) ||
+      (context.kind === 'scoped' && tenantId != null && context.tenantId !== tenantId)
+    ) {
+      throw new TenantIsolationError('OpenID family does not match the active identity');
+    }
+    return { applicationId, familyId, appUserId, ...(tenantId != null ? { tenantId } : {}) };
+  }
+  function scope(data: OpenIDFamilyKey) {
+    // An empty string explicitly denotes the tenantless partition.
+    if (typeof data.tenantId !== 'string') {
+      throw new TenantIsolationError('OpenID family writes require a tenant binding');
+    }
+    return lookup(data);
+  }
   const owner = (data: OpenIDFamilyOwner) => ({
-    applicationId: data.applicationId,
-    familyId: data.familyId,
+    ...scope(data),
     'outstandingRefreshAttempt.ownerId': data.ownerId,
   });
   return {
     async createOpenIDFamily(data) {
+      scope(data);
       await ensure();
       const created = await model().create([data], { writeConcern: options.writeConcern });
       return created[0].toObject();
     },
-    async findOpenIDFamily(key: OpenIDFamilyKey) {
-      return model().findOne(key).read('primary').lean<OpenIDFamilyRecord>().exec();
+    async findOpenIDFamily(key) {
+      return model().findOne(lookup(key)).read('primary').lean<OpenIDFamilyRecord>().exec();
     },
     async beginOpenIDFamilyRefresh(data) {
       return model()
         .findOneAndUpdate(
           {
-            applicationId: data.applicationId,
-            familyId: data.familyId,
+            ...scope(data),
             status: 'live',
             absoluteExpiresAt: { $gt: new Date() },
             recordVersion: data.expectedVersion,
@@ -77,38 +102,34 @@ export function createOpenIDFamilyMethods(
         .exec();
     },
     async storeOpenIDFamilyCandidate(data) {
-      // Also retain a late result under a retired family for scoped cleanup; never activate it.
-      return model()
-        .findOneAndUpdate(
-          {
-            ...owner(data),
-            'outstandingRefreshAttempt.phase': {
-              $in: ['grant_started', 'uncertain', 'awaiting_recovery'],
+      // Retirement is irreversible. If it wins the live write, retain the late
+      // result for cleanup only. A stale cleanup receipt cannot clear this version.
+      const persist = (status: 'live' | 'retired') =>
+        model()
+          .findOneAndUpdate(
+            {
+              ...owner(data),
+              status,
+              'outstandingRefreshAttempt.phase': {
+                $in: ['grant_started', 'uncertain', 'awaiting_recovery'],
+              },
             },
-          },
-          [
             {
               $set: {
                 'outstandingRefreshAttempt.phase': 'result_persisted',
-                'outstandingRefreshAttempt.encryptedCandidate': {
-                  $literal: data.encryptedCandidate,
-                },
+                'outstandingRefreshAttempt.encryptedCandidate': data.encryptedCandidate,
                 updatedAt: new Date(),
-                recordVersion: { $add: ['$recordVersion', 1] },
-                cleanupPending: {
-                  $cond: [
-                    { $eq: ['$status', 'retired'] },
-                    true,
-                    { $ifNull: ['$cleanupPending', false] },
-                  ],
-                },
+                ...(status === 'retired' ? { cleanupPending: true } : {}),
               },
+              // Reserve ownership even for a late result that will only be cleaned up.
+              $addToSet: { refreshTokenHashes: data.refreshTokenHash },
+              $inc: { recordVersion: 1 },
             },
-          ],
-          options,
-        )
-        .lean<OpenIDFamilyRecord>()
-        .exec();
+            options,
+          )
+          .lean<OpenIDFamilyRecord>()
+          .exec();
+      return (await persist('live')) ?? persist('retired');
     },
     async activateOpenIDFamilyCredential(data) {
       const seen = await model()
@@ -138,6 +159,7 @@ export function createOpenIDFamilyMethods(
               acceptedBearers: data.acceptedBearers,
               updatedAt: new Date(),
             },
+            // Existing persisted candidates may predate reservation at write time.
             $addToSet: { refreshTokenHashes: data.refreshTokenHash },
             $unset: { outstandingRefreshAttempt: '' },
             $inc: { recordVersion: 1, currentCredentialGeneration: 1 },
@@ -216,8 +238,7 @@ export function createOpenIDFamilyMethods(
       return model()
         .findOneAndUpdate(
           {
-            applicationId: data.applicationId,
-            familyId: data.familyId,
+            ...scope(data),
             status: 'retired',
             recordVersion: data.expectedVersion,
             cleanupPending: true,
@@ -243,8 +264,7 @@ export function createOpenIDFamilyMethods(
       return model()
         .findOneAndUpdate(
           {
-            applicationId: data.applicationId,
-            familyId: data.familyId,
+            ...scope(data),
             status: 'live',
             recordVersion: data.expectedVersion,
           },

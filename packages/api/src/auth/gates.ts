@@ -93,7 +93,7 @@ export function createRequiredTwoFactorGate(deps: TwoFactorGateDependencies) {
         userId,
         process.env.JWT_SECRET as string,
       );
-      /** Tenant context is established only after this gate, as the JWT strategy's own read is. */
+      /** Recheck the authenticated account's retirement cutoff just before handing off to setup. */
       const retirement = await runAsSystem(() => deps.getUserById(userId, TOKEN_RETIREMENT_FIELDS));
       if ((deps.tokenRetired ?? isTokenRetired)(getAuthorizingCredential(req), retirement)) {
         deps.warn(
