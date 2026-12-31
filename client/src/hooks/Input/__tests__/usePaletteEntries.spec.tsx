@@ -6,6 +6,8 @@ import { pendingManualSkillsByConvoId } from '@librechat/chat/react';
 import { ArtifactModes, PermissionTypes, EModelEndpoint } from 'librechat-data-provider';
 import type { MCPConnectionView } from '~/hooks/MCP/connection';
 import type { McpMode } from '~/store/autoMcp';
+import { personalProjectChoice } from '~/store/personalProject';
+import { chatAttachments } from '~/store/chatAttachments';
 import usePaletteEntries from '../usePaletteEntries';
 
 /**
@@ -679,6 +681,70 @@ describe('usePaletteEntries', () => {
       context.mcpServerManager = { ...context.mcpServerManager, selectableServers: undefined };
       mockContext = context;
       expect(keysOf(entries().result).filter((key) => key.startsWith('mcp:'))).toEqual([]);
+    });
+
+    it('scopes private-input suppression of auto-mcp to matching viewer and conversation', () => {
+      mockMode = 'on-demand';
+      const jotaiStore = createStore();
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <JotaiProvider store={jotaiStore}>
+          <RecoilRoot>{children}</RecoilRoot>
+        </JotaiProvider>
+      );
+      const renderPalette = () =>
+        renderHook(
+          () =>
+            usePaletteEntries({
+              conversationId: 'convo-1',
+              conversation: { endpoint: EModelEndpoint.openAI },
+            }),
+          { wrapper },
+        );
+
+      // Stale project choice for another conversation does not suppress auto-mcp
+      jotaiStore.set(personalProjectChoice, {
+        viewer: 'menu',
+        conversation: 'other-convo',
+        request: { project: 'p1', revision: 'r1', selection: [] },
+      } as never);
+      const { result, rerender } = renderPalette();
+      expect(keysOf(result)).toContain('builtin:auto-mcp');
+
+      // Matching viewer + conversation suppresses auto-mcp
+      act(() => {
+        jotaiStore.set(personalProjectChoice, {
+          viewer: 'menu',
+          conversation: 'convo-1',
+          request: { project: 'p1', revision: 'r1', selection: [] },
+        } as never);
+      });
+      rerender();
+      expect(keysOf(result)).not.toContain('builtin:auto-mcp');
+
+      // Clearing project choice restores auto-mcp; stale attachments from another viewer do not suppress it
+      act(() => {
+        jotaiStore.set(personalProjectChoice, null);
+        jotaiStore.set(chatAttachments, {
+          viewer: 'other-user',
+          conversation: 'convo-1',
+          items: [{ id: 'a1' }],
+          clear: jest.fn(),
+        } as never);
+      });
+      rerender();
+      expect(keysOf(result)).toContain('builtin:auto-mcp');
+
+      // Matching viewer + conversation attachments suppress auto-mcp
+      act(() => {
+        jotaiStore.set(chatAttachments, {
+          viewer: 'menu',
+          conversation: 'convo-1',
+          items: [{ id: 'a1' }],
+          clear: jest.fn(),
+        } as never);
+      });
+      rerender();
+      expect(keysOf(result)).not.toContain('builtin:auto-mcp');
     });
   });
 });

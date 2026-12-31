@@ -12,6 +12,39 @@ import { createStorageAtom } from './jotai-utils';
 
 export type McpMode = 'off' | 'manual' | 'legacy' | 'on-demand';
 
+export interface ScopedPrivateInput {
+  userId?: string | null;
+  convoKey: string;
+  personalProjectChoice?: {
+    viewer?: string | null;
+    conversation?: string | null;
+  } | null;
+  chatAttachments?: {
+    viewer?: string | null;
+    conversation?: string | null;
+    items?: readonly unknown[];
+  } | null;
+}
+
+/** Private project selections and temporary attachments only suppress MCP for the matching viewer and conversation. */
+export function hasScopedPrivateInput({
+  userId,
+  convoKey,
+  personalProjectChoice,
+  chatAttachments,
+}: ScopedPrivateInput): boolean {
+  if (!userId) return false;
+  const projectMatches =
+    !!personalProjectChoice &&
+    personalProjectChoice.viewer === userId &&
+    (personalProjectChoice.conversation ?? Constants.NEW_CONVO) === convoKey;
+  const attachmentsMatch =
+    !!chatAttachments?.items?.length &&
+    chatAttachments.viewer === userId &&
+    (chatAttachments.conversation ?? Constants.NEW_CONVO) === convoKey;
+  return projectMatches || attachmentsMatch;
+}
+
 /** A deployment can use the unified chat entry before it supports MCP. */
 export function chatMcpMode(harness?: boolean): McpMode {
   return harness === false ? 'legacy' : 'off';

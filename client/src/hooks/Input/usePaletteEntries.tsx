@@ -36,6 +36,7 @@ import {
 } from '~/hooks';
 import { getStatusColor, getMCPStatusLabelKey } from '~/components/MCP/mcpServerUtils';
 import { filterSkillsForPopover } from '~/components/Chat/Input/SkillsCommand';
+import { hasScopedPrivateInput, targetMcpMode } from '~/store/autoMcp';
 import { useAgentsMapContext, useBadgeRowContext } from '~/Providers';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { personalProjectChoice } from '~/store/personalProject';
@@ -43,7 +44,6 @@ import { chatAttachments } from '~/store/chatAttachments';
 import { useSkillsInfiniteQuery } from '~/data-provider';
 import { ephemeralAgentByConvoId } from '~/store';
 import { favoriteKey } from './useToolFavorites';
-import { targetMcpMode } from '~/store/autoMcp';
 import useLocalize from '~/hooks/useLocalize';
 import useAutoMcp from './useAutoMcp';
 
@@ -226,7 +226,12 @@ export default function usePaletteEntries({
     index,
     conversation ?? null,
     config.modelSpecs,
-    !!project || !!attachments?.items.length,
+    hasScopedPrivateInput({
+      userId: user?.id,
+      convoKey: conversationId,
+      personalProjectChoice: project,
+      chatAttachments: attachments,
+    }),
   );
   const {
     available,
