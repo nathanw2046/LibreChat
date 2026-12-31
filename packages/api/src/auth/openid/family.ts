@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type {
   OpenIDFamilyBearer,
   OpenIDFamilyIdentity,
+  OpenIDFamilyKey,
   OpenIDFamilyRecord,
   OpenIDFamilyStorage,
 } from '@librechat/data-schemas';
@@ -165,6 +166,15 @@ const jwtExp = (token?: string): number | undefined => {
     return undefined;
   }
 };
+function familyKey({
+  applicationId,
+  familyId,
+  appUserId,
+  tenantId,
+}: OpenIDFamilyKey): OpenIDFamilyKey {
+  return { applicationId, familyId, appUserId, tenantId };
+}
+
 const binding = (row: OpenIDFamilyRecord): OpenIDFamilyBinding => ({
   familyId: row.familyId,
   lifecycleRevision: row.lifecycleRevision,
@@ -190,7 +200,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
   >();
   const retirementReceipts = new WeakMap<
     OpenIDRequest,
-    { applicationId: string; familyId: string; recordVersion: number }
+    OpenIDFamilyKey & { recordVersion: number }
   >();
   const installedReceipts = new WeakMap<OpenIDRequest, IdentityReceipt>();
   const resultReceipts = new WeakMap<
@@ -273,7 +283,15 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
   }
   async function bound(input: Input, applicationId: string, allowRetired = false) {
     const supplied = proof(input.req);
-    const row = await io(db.findOpenIDFamily({ applicationId, familyId: supplied.familyId }));
+    if (input.user && identity(input.user).appUserId !== supplied.userId)
+      throw new OpenIDFamilyError('OPENID_FAMILY_IDENTITY_MISMATCH');
+    const row = await io(
+      db.findOpenIDFamily({
+        applicationId,
+        familyId: supplied.familyId,
+        appUserId: supplied.userId,
+      }),
+    );
     if (!row || row.appUserId !== supplied.userId)
       throw new OpenIDFamilyError('OPENID_FAMILY_REAUTH_REQUIRED');
     matches(row, input.user);
@@ -536,10 +554,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
           // A fresh, IdP-verified login must not be blocked by stale browser cookies whose
           // previous family record no longer exists in storage.
           if (
-            !(
-              error instanceof OpenIDFamilyError &&
-              error.code === 'OPENID_FAMILY_REAUTH_REQUIRED'
-            )
+            !(error instanceof OpenIDFamilyError && error.code === 'OPENID_FAMILY_REAUTH_REQUIRED')
           )
             throw error;
         }
@@ -564,8 +579,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
           const candidate = JSON.parse(await io(decrypt(attempt.encryptedCandidate))) as Snapshot;
           const recovered = await io(
             db.activateOpenIDFamilyCredential({
-              applicationId: settings.applicationId,
-              familyId: row.familyId,
+              ...familyKey(row),
               ownerId: attempt.ownerId,
               expectedVersion: row.recordVersion,
               refreshTokenHash: hash(
@@ -590,8 +604,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
         ) {
           await io(
             db.releaseOpenIDFamilyRefresh({
-              applicationId: settings.applicationId,
-              familyId: row.familyId,
+              ...familyKey(row),
               ownerId: attempt.ownerId,
             }),
           );
@@ -604,8 +617,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
           if (attempt.phase === 'grant_started') {
             await io(
               db.freezeOpenIDFamilyRefresh({
-                applicationId: settings.applicationId,
-                familyId: row.familyId,
+                ...familyKey(row),
                 ownerId: attempt.ownerId,
               }),
             );
@@ -686,24 +698,24 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
       )
         throw new OpenIDFamilyError('OPENID_FAMILY_UNAVAILABLE');
       await assertTokenIdentity(proved, row, true);
+      const refreshTokenHash = hash(
+        settings.applicationId + '\x1f' + row.openidIssuer + '\x1f' + candidate.refreshToken,
+      );
       const stored = await io(
         db.storeOpenIDFamilyCandidate({
-          applicationId: settings.applicationId,
-          familyId: row.familyId,
+          ...familyKey(row),
           ownerId: attempt.ownerId,
+          refreshTokenHash,
           encryptedCandidate: await io(encrypt(JSON.stringify(candidate))),
         }),
       );
       if (!stored) throw new OpenIDFamilyError('OPENID_FAMILY_REVOKED');
       const activated = await io(
         db.activateOpenIDFamilyCredential({
-          applicationId: settings.applicationId,
-          familyId: row.familyId,
+          ...familyKey(row),
           ownerId: attempt.ownerId,
           expectedVersion: stored.recordVersion,
-          refreshTokenHash: hash(
-            settings.applicationId + '\x1f' + row.openidIssuer + '\x1f' + candidate.refreshToken,
-          ),
+          refreshTokenHash,
           acceptedBearers: bearers(candidate, stored.acceptedBearers, stored.absoluteExpiresAt),
         }),
       );
@@ -822,16 +834,14 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
         return false;
       const retired = await io(
         db.retireOpenIDFamily({
-          applicationId: settings.applicationId,
-          familyId: row.familyId,
+          ...familyKey(row),
           expectedVersion: row.recordVersion,
           reason: 'invalid_grant',
         }),
       );
       if (!retired) return false; // Never loop over a concurrently recovered generation.
       retirementReceipts.set(input.req, {
-        applicationId: settings.applicationId,
-        familyId: row.familyId,
+        ...familyKey(row),
         recordVersion: retired.recordVersion,
       });
       return true;
@@ -897,8 +907,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
         return false;
       const retired = await io(
         db.retireOpenIDFamily({
-          applicationId: settings.applicationId,
-          familyId: row.familyId,
+          ...familyKey(row),
           expectedVersion: row.recordVersion,
           reason: 'identity_rejected',
         }),
@@ -906,8 +915,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
       if (!retired) return false; // One CAS only: a different winner is never re-read and retired.
       receipt.identityRetired = true;
       retirementReceipts.set(input.req, {
-        applicationId: settings.applicationId,
-        familyId: row.familyId,
+        ...familyKey(row),
         recordVersion: retired.recordVersion,
       });
       return true;
@@ -926,16 +934,13 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
         throw new OpenIDFamilyError('OPENID_FAMILY_IDENTITY_MISMATCH');
       const cleaned = await io(
         db.completeOpenIDFamilyCleanup({
-          applicationId: receipt.applicationId,
-          familyId: receipt.familyId,
+          ...familyKey(receipt),
           expectedVersion: receipt.recordVersion,
         }),
       );
       // A late candidate changes recordVersion, so the old cleanup cannot erase its pending work.
       if (cleaned) return true;
-      const observed = await io(
-        db.findOpenIDFamily({ applicationId: receipt.applicationId, familyId: receipt.familyId }),
-      );
+      const observed = await io(db.findOpenIDFamily(familyKey(receipt)));
       return observed?.status === 'retired' && observed.cleanupPending === false;
     },
     async retireRequest(input) {
@@ -949,8 +954,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
         if (Date.now() >= deadline) throw new OpenIDFamilyError('OPENID_FAMILY_UNAVAILABLE');
         const retired = await io(
           db.retireOpenIDFamily({
-            applicationId: settings.applicationId,
-            familyId: row.familyId,
+            ...familyKey(row),
             expectedVersion: row.recordVersion,
             reason: input.retirementReason ?? 'local_logout',
           }),
@@ -959,9 +963,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
           row = retired;
           break;
         }
-        const next = await io(
-          db.findOpenIDFamily({ applicationId: settings.applicationId, familyId: row.familyId }),
-        );
+        const next = await io(db.findOpenIDFamily(familyKey(row)));
         if (!next) throw new OpenIDFamilyError('OPENID_FAMILY_REAUTH_REQUIRED');
         row = next;
       }
@@ -986,8 +988,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
         if (late.refreshToken) refreshTokens.add(late.refreshToken);
       }
       retirementReceipts.set(input.req, {
-        applicationId: settings.applicationId,
-        familyId: row.familyId,
+        ...familyKey(row),
         recordVersion: row.recordVersion,
       });
       return {
@@ -1014,15 +1015,14 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
       if (previous.refreshTokenHistory.length >= (settings.maxRefreshHistory ?? 256)) {
         await io(
           db.retireOpenIDFamily({
-            applicationId: settings.applicationId,
-            familyId: row.familyId,
+            ...familyKey(row),
             expectedVersion: row.recordVersion,
             reason: 'refresh_history_limit',
           }),
         );
         throw new OpenIDFamilyError('OPENID_FAMILY_REAUTH_REQUIRED');
       }
-      const key = { applicationId: settings.applicationId, familyId: row.familyId };
+      const key = familyKey(row);
       const ownerId = randomUUID();
       const owned = await io(
         db.beginOpenIDFamilyRefresh({
@@ -1083,8 +1083,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
           if (!awaiting?.outstandingRefreshAttempt)
             throw new OpenIDFamilyError('OPENID_FAMILY_UNAVAILABLE');
           rejectedGrants.set(input.req, {
-            applicationId: settings.applicationId,
-            familyId: row.familyId,
+            ...familyKey(row),
             sourceRefreshToken: previous.refreshToken,
             generation: row.currentCredentialGeneration,
             attemptId: awaiting.outstandingRefreshAttempt.id,
@@ -1098,10 +1097,14 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
       try {
         await assertTokenIdentity(received, row);
         const next = makeSnapshot(received, previous);
+        const refreshTokenHash = hash(
+          settings.applicationId + '\x1f' + row.openidIssuer + '\x1f' + next.refreshToken,
+        );
         const candidate = await io(
           db.storeOpenIDFamilyCandidate({
             ...key,
             ownerId,
+            refreshTokenHash,
             encryptedCandidate: await io(encrypt(JSON.stringify(next))),
           }),
         );
@@ -1112,9 +1115,7 @@ export function createOpenIDFamilyService(deps: Deps): OpenIDFamilyService {
             ...key,
             ownerId,
             expectedVersion: candidate.recordVersion,
-            refreshTokenHash: hash(
-              settings.applicationId + '\x1f' + row.openidIssuer + '\x1f' + next.refreshToken,
-            ),
+            refreshTokenHash,
             acceptedBearers: bearers(next, candidate.acceptedBearers, candidate.absoluteExpiresAt),
           }),
         );

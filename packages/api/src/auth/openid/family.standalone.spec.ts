@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import crypto from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createModels, createMethods } from '@librechat/data-schemas';
+import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
 import type { OpenIDFamilyStorage } from '@librechat/data-schemas';
 import type { OpenIDRequest, OpenIDTokenSet } from './types';
 import { createOpenIDFamilyService } from './family';
@@ -40,6 +40,11 @@ const tokens = (): OpenIDTokenSet => ({
   refresh_token: crypto.randomUUID(),
   expires_in: 3600,
 });
+const grantReference = (value: OpenIDTokenSet) =>
+  crypto
+    .createHash('sha256')
+    .update(['fixture-lc', user.openidIssuer, value.refresh_token].join('\x1f'))
+    .digest('hex');
 const req = (): OpenIDRequest => ({ headers: {}, session: {} });
 const marker = (request: OpenIDRequest, refreshToken?: string) => {
   const session = request.session?.openidTokens;
@@ -127,6 +132,7 @@ describe('application family with real standalone Mongo CAS', () => {
   it('stores encrypted live credentials and forbids rebinding the same grant', async () => {
     const { family, issued, created } = await login();
     const row = await db.findOpenIDFamily({
+      appUserId: user.id,
       applicationId: 'fixture-lc',
       familyId: created.binding.familyId,
     });
@@ -216,6 +222,7 @@ describe('application family with real standalone Mongo CAS', () => {
       }),
     ).rejects.toMatchObject({ code: 'OPENID_FAMILY_IDENTITY_MISMATCH' });
     const row = await db.findOpenIDFamily({
+      appUserId: user.id,
       applicationId: 'fixture-lc',
       familyId: created.binding.familyId,
     });
@@ -237,6 +244,7 @@ describe('application family with real standalone Mongo CAS', () => {
     ).rejects.toMatchObject({ code: 'AUTH_REFRESH_OUTCOME_UNKNOWN' });
     await mongoose.models.OpenIDRefreshFlight.deleteMany({});
     const row = await db.findOpenIDFamily({
+      appUserId: user.id,
       applicationId: 'fixture-lc',
       familyId: created.binding.familyId,
     });
@@ -257,7 +265,7 @@ describe('application family with real standalone Mongo CAS', () => {
   });
 
   it('recovers a durable encrypted candidate after activation acknowledgement failure', async () => {
-    const { family, request, issued } = await login();
+    const { family, request, issued, created } = await login();
     const next = tokens();
     const failure = jest
       .spyOn(db, 'activateOpenIDFamilyCredential')
@@ -271,6 +279,19 @@ describe('application family with real standalone Mongo CAS', () => {
       }),
     ).rejects.toMatchObject({ code: 'OPENID_FAMILY_UNAVAILABLE' });
     failure.mockRestore();
+    const pending = await db.findOpenIDFamily({
+      appUserId: user.id,
+      applicationId: 'fixture-lc',
+      familyId: created.binding.familyId,
+    });
+    expect(pending).toMatchObject({
+      currentCredentialGeneration: 1,
+      outstandingRefreshAttempt: { phase: 'result_persisted' },
+    });
+    expect(pending?.refreshTokenHashes).toHaveLength(2);
+    expect(pending?.refreshTokenHashes).toEqual(
+      expect.arrayContaining([grantReference(issued), grantReference(next)]),
+    );
     expect((await family.hydrateRequest({ req: request, user }))?.tokens.refresh_token).toBe(
       next.refresh_token,
     );
@@ -278,7 +299,12 @@ describe('application family with real standalone Mongo CAS', () => {
 
   it('reclaims only a stale acquired attempt and fences its owner before any grant', async () => {
     const { family, request, created } = await login();
-    const key = { applicationId: 'fixture-lc', familyId: created.binding.familyId };
+    const key = {
+      applicationId: 'fixture-lc',
+      familyId: created.binding.familyId,
+      appUserId: user.id,
+      tenantId: '',
+    };
     const row = await db.findOpenIDFamily(key);
     await db.beginOpenIDFamilyRefresh({
       ...key,
@@ -412,11 +438,23 @@ describe('application family with real standalone Mongo CAS', () => {
     expect(
       (
         await db.findOpenIDFamily({
+          appUserId: user.id,
           applicationId: 'fixture-lc',
           familyId: created.binding.familyId,
         })
       )?.status,
     ).toBe('retired');
+    expect(await family.markRetirementCleaned({ req: logout })).toBe(true);
+    const cleaned = await db.findOpenIDFamily({
+      appUserId: user.id,
+      applicationId: 'fixture-lc',
+      familyId: created.binding.familyId,
+    });
+    expect(cleaned).toMatchObject({ status: 'retired', currentCredentialGeneration: 1 });
+    expect(cleaned?.refreshTokenHashes).toHaveLength(2);
+    expect(cleaned?.refreshTokenHashes).toEqual(
+      expect.arrayContaining([grantReference(issued), grantReference(next)]),
+    );
     await expect(family.hydrateRequest({ req: request, user })).rejects.toBeInstanceOf(
       OpenIDFamilyError,
     );
@@ -430,6 +468,7 @@ describe('application family with real standalone Mongo CAS', () => {
     expect(
       (
         await db.findOpenIDFamily({
+          appUserId: user.id,
           applicationId: 'fixture-lc',
           familyId: created.binding.familyId,
         })
@@ -465,6 +504,134 @@ describe('application family with real standalone Mongo CAS', () => {
     mixed.headers = { cookie: marker(request) };
     await expect(family.hydrateRequest({ req: mixed, user })).rejects.toMatchObject({
       code: 'OPENID_FAMILY_IDENTITY_MISMATCH',
+    });
+  });
+
+  it('keeps tenant and account boundaries through restoration, rotation and logout', async () => {
+    const family = service();
+    const owner = { ...user, tenantId: 'team-a' };
+    const context = { tenantId: owner.tenantId, userId: owner.id };
+    const browser = req();
+    const issued = tokens();
+    const login = await tenantStorage.run(context, () =>
+      family.establishFreshLogin({ req: browser, user: owner, tokens: issued }),
+    );
+    if (!login) throw new Error('fixture feature disabled');
+    const lookup = {
+      applicationId: 'fixture-lc',
+      familyId: login.binding.familyId,
+      appUserId: owner.id,
+    };
+    const key = { ...lookup, tenantId: owner.tenantId };
+    const restore = () => ({ ...req(), headers: { cookie: marker(browser) } });
+
+    await tenantStorage.run({ ...context, tenantId: 'team-b' }, async () => {
+      expect(await db.findOpenIDFamily(lookup)).toBeNull();
+      await expect(family.retireRequest({ req: restore() })).rejects.toMatchObject({
+        code: 'OPENID_FAMILY_REAUTH_REQUIRED',
+      });
+      await expect(
+        db.beginOpenIDFamilyRefresh({
+          ...key,
+          expectedVersion: 1,
+          attempt: { id: 'attempt', ownerId: 'worker', phase: 'acquired' },
+        }),
+      ).rejects.toMatchObject({ name: 'TenantIsolationError' });
+      await expect(
+        family.establishFreshLogin({ req: req(), user: owner, tokens: tokens() }),
+      ).rejects.toMatchObject({ code: 'OPENID_FAMILY_UNAVAILABLE' });
+    });
+    await tenantStorage.run({ ...context, userId: 'other-member' }, async () => {
+      await expect(
+        family.hydrateRequest({ req: restore(), user: { ...owner, id: 'other-member' } }),
+      ).rejects.toMatchObject({ code: 'OPENID_FAMILY_IDENTITY_MISMATCH' });
+      const other = { ...key, appUserId: 'other-member' };
+      expect(await db.findOpenIDFamily(other)).toBeNull();
+      expect(
+        await db.retireOpenIDFamily({ ...other, expectedVersion: 1, reason: 'local_logout' }),
+      ).toBeNull();
+      await expect(db.findOpenIDFamily(key)).rejects.toMatchObject({
+        name: 'TenantIsolationError',
+      });
+    });
+
+    await tenantStorage.run(context, async () => {
+      await expect(
+        // @ts-expect-error A JavaScript caller must supply the tenant on every mutation.
+        db.retireOpenIDFamily({ ...lookup, expectedVersion: 1, reason: 'local_logout' }),
+      ).rejects.toMatchObject({ name: 'TenantIsolationError' });
+      expect(await db.findOpenIDFamily(key)).toMatchObject({ status: 'live', recordVersion: 1 });
+      const restored = restore();
+      const active = await family.hydrateRequest({ req: restored, user: owner });
+      expect(active?.binding).toMatchObject({ tenantId: owner.tenantId, appUserId: owner.id });
+      await family.runRefresh({
+        req: restored,
+        user: owner,
+        refreshToken: issued.refresh_token!,
+        operation: async () => tokens(),
+      });
+      expect(await db.findOpenIDFamily(key)).toMatchObject({ currentCredentialGeneration: 2 });
+      const logout = restore();
+      await family.retireRequest({ req: logout });
+      expect(await family.markRetirementCleaned({ req: logout })).toBe(true);
+      await expect(family.hydrateRequest({ req: restore(), user: owner })).rejects.toMatchObject({
+        code: 'OPENID_FAMILY_REVOKED',
+      });
+    });
+  });
+
+  it('reopens cleanup only for the matching late candidate and never reactivates it', async () => {
+    const { created } = await login();
+    const key = {
+      applicationId: 'fixture-lc',
+      familyId: created.binding.familyId,
+      appUserId: user.id,
+      tenantId: '',
+    };
+    const owner = { ...key, ownerId: 'worker' };
+    await db.beginOpenIDFamilyRefresh({
+      ...key,
+      expectedVersion: 1,
+      attempt: { id: 'attempt', ownerId: owner.ownerId, phase: 'acquired' },
+    });
+    await db.markOpenIDFamilyGrantStarted(owner);
+    await db.awaitOpenIDFamilyRecovery(owner);
+    await db.retireOpenIDFamily({ ...key, expectedVersion: 4, reason: 'local_logout' });
+    expect(await db.completeOpenIDFamilyCleanup({ ...key, expectedVersion: 5 })).toMatchObject({
+      cleanupPending: false,
+      recordVersion: 6,
+    });
+    const candidate = {
+      ...owner,
+      encryptedCandidate: '$literal-fixture',
+      refreshTokenHash: 'fixture-candidate-reference',
+    };
+    expect(await db.storeOpenIDFamilyCandidate({ ...candidate, ownerId: 'other' })).toBeNull();
+    expect(await db.storeOpenIDFamilyCandidate(candidate)).toMatchObject({
+      status: 'retired',
+      cleanupPending: true,
+      recordVersion: 7,
+      refreshTokenHashes: expect.arrayContaining([candidate.refreshTokenHash]),
+      currentCredentialGeneration: 1,
+      outstandingRefreshAttempt: {
+        phase: 'result_persisted',
+        encryptedCandidate: candidate.encryptedCandidate,
+      },
+    });
+    expect(await db.storeOpenIDFamilyCandidate(candidate)).toBeNull();
+    expect(await db.completeOpenIDFamilyCleanup({ ...key, expectedVersion: 5 })).toBeNull();
+    expect(
+      await db.activateOpenIDFamilyCredential({
+        ...owner,
+        expectedVersion: 7,
+        refreshTokenHash: 'unused',
+        acceptedBearers: [],
+      }),
+    ).toBeNull();
+    expect(await db.completeOpenIDFamilyCleanup({ ...key, expectedVersion: 7 })).toMatchObject({
+      status: 'retired',
+      cleanupPending: false,
+      recordVersion: 8,
     });
   });
 
@@ -673,6 +840,7 @@ describe('application family with real standalone Mongo CAS', () => {
     });
     expect(await family.recoverRejectedGrant({ req: request, user, readPublication })).toBeNull();
     const row = await db.findOpenIDFamily({
+      appUserId: user.id,
       applicationId: 'fixture-lc',
       familyId: created.binding.familyId,
     });
@@ -681,6 +849,7 @@ describe('application family with real standalone Mongo CAS', () => {
     expect(
       (
         await db.findOpenIDFamily({
+          appUserId: user.id,
           applicationId: 'fixture-lc',
           familyId: created.binding.familyId,
         })
@@ -720,6 +889,7 @@ describe('application family with real standalone Mongo CAS', () => {
       code: 'OPENID_FAMILY_UNAVAILABLE',
     });
     const row = await db.findOpenIDFamily({
+      appUserId: user.id,
       applicationId: 'fixture-lc',
       familyId: created.binding.familyId,
     });
@@ -762,6 +932,7 @@ describe('application family with real standalone Mongo CAS', () => {
       }),
     ).toBeNull();
     const row = await db.findOpenIDFamily({
+      appUserId: user.id,
       applicationId: 'fixture-lc',
       familyId: created.binding.familyId,
     });
@@ -800,6 +971,7 @@ describe('application family with real standalone Mongo CAS', () => {
     expect(
       (
         await db.findOpenIDFamily({
+          appUserId: user.id,
           applicationId: 'fixture-lc',
           familyId: created.binding.familyId,
         })
@@ -808,6 +980,7 @@ describe('application family with real standalone Mongo CAS', () => {
     expect(
       (
         await db.findOpenIDFamily({
+          appUserId: user.id,
           applicationId: 'fixture-lc',
           familyId: other!.binding.familyId,
         })
@@ -839,6 +1012,7 @@ describe('application family with real standalone Mongo CAS', () => {
       }),
     ).rejects.toMatchObject({ code: 'OPENID_FAMILY_UNAVAILABLE' });
     const row = await db.findOpenIDFamily({
+      appUserId: user.id,
       applicationId: 'fixture-lc',
       familyId: created.binding.familyId,
     });
@@ -864,6 +1038,7 @@ describe('application family with real standalone Mongo CAS', () => {
     expect(await family.retireForIdentityFailure({ req: request, user, tokens: next })).toBe(true);
     expect(await family.retireForIdentityFailure({ req: request, user, tokens: next })).toBe(true);
     const row = await db.findOpenIDFamily({
+      appUserId: user.id,
       applicationId: 'fixture-lc',
       familyId: created.binding.familyId,
     });
@@ -892,6 +1067,7 @@ describe('application family with real standalone Mongo CAS', () => {
     expect(
       (
         await db.findOpenIDFamily({
+          appUserId: user.id,
           applicationId: 'fixture-lc',
           familyId: created.binding.familyId,
         })
@@ -922,6 +1098,7 @@ describe('application family with real standalone Mongo CAS', () => {
     expect(
       (
         await db.findOpenIDFamily({
+          appUserId: user.id,
           applicationId: 'fixture-lc',
           familyId: created.binding.familyId,
         })
@@ -939,6 +1116,7 @@ describe('application family with real standalone Mongo CAS', () => {
     });
     expect(await family.retireForIdentityFailure({ req: request, user, tokens: next })).toBe(false);
     const row = await db.findOpenIDFamily({
+      appUserId: user.id,
       applicationId: 'fixture-lc',
       familyId: created.binding.familyId,
     });
@@ -953,6 +1131,7 @@ describe('application family with real standalone Mongo CAS', () => {
     expect(
       (
         await db.findOpenIDFamily({
+          appUserId: user.id,
           applicationId: 'fixture-lc',
           familyId: created.binding.familyId,
         })
@@ -974,6 +1153,7 @@ describe('application family with real standalone Mongo CAS', () => {
     expect(
       (
         await db.findOpenIDFamily({
+          appUserId: user.id,
           applicationId: 'fixture-lc',
           familyId: created.binding.familyId,
         })
@@ -995,6 +1175,7 @@ describe('application family with real standalone Mongo CAS', () => {
       failure.mockRestore();
     }
     const row = await db.findOpenIDFamily({
+      appUserId: user.id,
       applicationId: 'fixture-lc',
       familyId: created.binding.familyId,
     });

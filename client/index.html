@@ -418,15 +418,21 @@
             var failedPreload =
               el.tagName === 'LINK' && /preload/.test(el.rel || '') && /\.js$/.test(el.href || '');
             if (failedScript || failedPreload) {
-              var isRumBootstrap = el.getAttribute('data-lc-rum-bootstrap') === 'true';
+              /* A CDN failure in the optional editor cannot be repaired by replacing the
+               * app's service worker. Keep the open chat and the next app recovery intact. */
+              var editorAssets =
+                /^https:\/\/cdn\.jsdelivr\.net\/npm\/monaco-editor@[^/?#]+\/min\/vs\//;
+              var isOptionalScript =
+                el.getAttribute('data-lc-rum-bootstrap') === 'true' ||
+                (failedScript && editorAssets.test(el.src));
               window.__lcRumPush('asset-load-error', {
                 tagName: el.tagName,
                 assetUrl: el.src || el.href,
-                optional: isRumBootstrap,
+                optional: isOptionalScript,
               });
               /* Caught optional imports must not reload the app. Required lazy imports
                * recover at their own boundary; preload links only report diagnostics. */
-              if (isRumBootstrap || failedPreload) {
+              if (isOptionalScript || failedPreload) {
                 return;
               }
               window.__lcRecoverStaleAssets();

@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import { ContentTypes } from 'librechat-data-provider';
+import type { Locator, Page, Response } from '@playwright/test';
 import type { TMessage } from 'librechat-data-provider';
-import type { Page, Response } from '@playwright/test';
 
 /** Substring of the reply emitted by the mock LLM server. */
 export const MOCK_REPLY_TEXT = 'E2E mock reply';
@@ -86,6 +86,33 @@ export async function selectModelSpec(page: Page, label: string) {
   await trigger.click();
   await page.getByRole('option', { name: new RegExp(`(^|\\s)${escapeRegExp(label)}\\b`) }).click();
   await expect(trigger).toContainText(label);
+}
+
+/** The palette virtualizes its rows. Search by title so the server actually mounts,
+ * then match its toggle, not a similarly named tool or a secondary action. */
+export async function findMcpServer(palette: Locator, title: string) {
+  await palette
+    .getByRole('combobox', { name: 'Search tools, skills and servers', exact: true })
+    .fill(title);
+  return palette
+    .locator('[data-row-key^="mcp:"]')
+    .getByRole('button', { name: new RegExp(`^${escapeRegExp(title)}\\b`) });
+}
+
+/** Enable the memory fixture for a chat and verify both the toggle and the composer chip. */
+export async function selectEphemeralMCP(page: Page) {
+  const title = 'E2E Memory';
+  await page.getByRole('button', { name: 'Attach and tools', exact: true }).click();
+  const palette = page.getByRole('dialog', { name: 'Attach and tools', exact: true });
+  const server = await findMcpServer(palette, title);
+  await expect(server).toBeVisible();
+  await expect(server).toHaveAttribute('aria-pressed', 'false');
+  await server.click();
+  await expect(server).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  // Let the closing transition finish before a caller installs Playwright's fixed clock.
+  await expect(palette).toHaveCount(0);
+  await expect(page.getByRole('listitem', { name: title, exact: true })).toBeVisible();
 }
 
 /** Toggle a built-in tool row on from the composer palette and wait for its chip. */
@@ -236,6 +263,7 @@ export async function sendMessageAndWaitForCompletion(
   }
 
   let assistantMessages: TMessage[] = [];
+  let failedMessage: TMessage | undefined;
   let newMessages: TMessage[] = [];
   let latestMessages: TMessage[] = [];
   let latestReadError: string | undefined;
@@ -270,6 +298,16 @@ export async function sendMessageAndWaitForCompletion(
               message.parentMessageId != null &&
               userMessageIds.has(message.parentMessageId),
           );
+          // A rejected turn can be persisted as incomplete. Fail on that error
+          // immediately, while still requiring every successful reply to finish.
+          failedMessage = assistantMessages.find(
+            (message) =>
+              message.error === true ||
+              message.content?.some((part) => part?.type === ContentTypes.ERROR) === true,
+          );
+          if (failedMessage) {
+            return true;
+          }
           return (
             userMessageIds.size > 0 &&
             assistantMessages.length > 0 &&
@@ -299,11 +337,6 @@ export async function sendMessageAndWaitForCompletion(
     );
   }
 
-  const failedMessage = assistantMessages.find(
-    (message) =>
-      message.error === true ||
-      message.content?.some((part) => part?.type === ContentTypes.ERROR) === true,
-  );
   if (failedMessage) {
     throw new Error(
       `Persisted assistant response contains an unexpected error: ${formatPersistedMessages([

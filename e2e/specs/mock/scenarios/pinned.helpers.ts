@@ -4,6 +4,7 @@ import type { Locator, Page } from '@playwright/test';
 import { getE2EUser } from '../../../setup/user';
 import { getAccessToken, requestJson } from '../helpers';
 import { deleteConversations, withMongo } from '../db';
+import { openSidebar } from './sidebar';
 
 /** `aria-label` of the Pinned section's region (`com_ui_pinned`). */
 export const PINNED_REGION = 'Pinned';
@@ -272,21 +273,27 @@ export async function waitForReorderReady(page: Page): Promise<void> {
     .toBe(true);
 }
 
-/** Opens a fresh chat route and waits for the Pinned section to be reachable. */
-export async function openWithPinnedSection(page: Page): Promise<void> {
-  await page.goto('/c/new', { timeout: 30_000 });
+async function waitForPinnedSection(page: Page): Promise<void> {
+  // A closed drawer is inert. Its Pinned region has no accessible role until opened.
+  if ((page.viewportSize()?.width ?? 1280) < 768) {
+    await openSidebar(page);
+  }
   await expect(pinnedSection(page)).toBeVisible({ timeout: 30_000 });
   await ensureSidebarOnScreen(page);
   await waitForReorderReady(page);
+}
+
+/** Opens a fresh chat route and waits for the Pinned section to be reachable. */
+export async function openWithPinnedSection(page: Page): Promise<void> {
+  await page.goto('/c/new', { timeout: 30_000 });
+  await waitForPinnedSection(page);
 }
 
 /** Reloads and waits for the Pinned section to be reachable again: a reload
  *  puts a narrow viewport's drawer back off screen. */
 export async function reloadWithPinnedSection(page: Page): Promise<void> {
   await page.reload({ timeout: 30_000 });
-  await expect(pinnedSection(page)).toBeVisible({ timeout: 30_000 });
-  await ensureSidebarOnScreen(page);
-  await waitForReorderReady(page);
+  await waitForPinnedSection(page);
 }
 
 /** The rendered order of the Pinned section as row kinds, for the grouping the

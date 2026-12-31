@@ -2,6 +2,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { spawn } from 'child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { IN_PROCESS_LIBREOFFICE_DISABLED } from './libreoffice.policy';
 
 /**
  * LibreOffice-backed office preview pipeline.
@@ -69,8 +70,6 @@ import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
  * require operators to re-enumerate their env value.
  */
 type LibreOfficeFormatEnablement = 'all' | ReadonlySet<string> | null;
-
-const IN_PROCESS_LIBREOFFICE_DISABLED: boolean = true;
 
 function parseLibreOfficeEnablement(value: string | undefined): LibreOfficeFormatEnablement {
   if (value == null) {

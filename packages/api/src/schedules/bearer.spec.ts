@@ -33,6 +33,7 @@ import { createScheduleMCPExecution, bindScheduledMCPInvocation } from './author
 import { MockKeyv, createOAuthMCPServer } from '~/mcp/__tests__/helpers/oauthTestServer';
 import { getScheduledMCPConfigurationRevision } from './authorization/configuration';
 import { createScheduleMCPConsentService } from './authorization/service';
+import { mockCommercialAdmission } from '~/enterprise/commercial.helper';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { restoreExecutionContext } from '~/agents/authority/context';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
@@ -636,6 +637,10 @@ it('uses the host adapter at scheduled preflight and preserves missing-adapter d
 });
 
 describe('scheduled resource bearer with real MCP SDK and HTTP', () => {
+  beforeEach(() => {
+    mockCommercialAdmission();
+  });
+
   it.each(['consent_revoked', 'rbac_denied'] as const)(
     'preserves the original %s after real session setup and before required catalog reads',
     async (reason) => {

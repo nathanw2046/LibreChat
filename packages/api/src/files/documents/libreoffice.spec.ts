@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { spawnSync } from 'child_process';
+import childProcess, { spawnSync } from 'child_process';
 import {
   _resetLibreOfficeProbeCache,
   buildPdfEmbedDocument,
@@ -216,6 +216,26 @@ describe('libreoffice (env gating + wrapper)', () => {
   });
 
   describe('tryLibreOfficePreview (gating + fallthrough contract)', () => {
+    it.each(['docx', 'pptx'])(
+      'keeps native %s conversion disabled even with the legacy flag on',
+      async (extension) => {
+        process.env.OFFICE_PREVIEW_LIBREOFFICE = 'true';
+        const buf = readFixture(`sample.${extension}`);
+        const spawn = jest.spyOn(childProcess, 'spawn');
+        try {
+          expect(isLibreOfficeEnabledFor(extension)).toBe(true);
+          await expect(convertOfficeToPdf(buf, extension)).rejects.toMatchObject({
+            name: 'LibreOfficeUnavailableError',
+            message: 'In-process LibreOffice conversion is temporarily disabled',
+          });
+          await expect(tryLibreOfficePreview(buf, extension, 512 * 1024)).resolves.toBeNull();
+          expect(spawn).not.toHaveBeenCalled();
+        } finally {
+          spawn.mockRestore();
+        }
+      },
+    );
+
     it('returns null when the env flag is unset (default behavior)', async () => {
       delete process.env.OFFICE_PREVIEW_LIBREOFFICE;
       const buf = readFixture('sample.docx');
@@ -305,8 +325,22 @@ describe('libreoffice integration (skipped unless LibreOffice is on $PATH)', () 
    * level so a printout makes the gating visible. */
   const ORIGINAL_FLAG = process.env.OFFICE_PREVIEW_LIBREOFFICE;
 
+  // Exercise the dormant converter with the checked-in fixtures in a separate Jest registry.
+  // The production imports above always retain the fixed disablement policy.
+  let native: typeof import('./libreoffice');
+  beforeAll(async () => {
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('./libreoffice.policy', () => ({ IN_PROCESS_LIBREOFFICE_DISABLED: false }));
+      try {
+        native = await import('./libreoffice');
+      } finally {
+        jest.dontMock('./libreoffice.policy');
+      }
+    });
+  });
+
   beforeEach(() => {
-    _resetLibreOfficeProbeCache();
+    native._resetLibreOfficeProbeCache();
   });
 
   afterEach(() => {
@@ -318,7 +352,7 @@ describe('libreoffice integration (skipped unless LibreOffice is on $PATH)', () 
   });
 
   itIfLibreOffice('probeLibreOfficeBinary detects the installed binary', async () => {
-    const probe = await probeLibreOfficeBinary();
+    const probe = await native.probeLibreOfficeBinary();
     expect(probe.available).toBe(true);
     expect(probe.binary).toMatch(/^(soffice|libreoffice)$/);
     expect(probe.versionLine).toMatch(/LibreOffice/i);
@@ -328,7 +362,7 @@ describe('libreoffice integration (skipped unless LibreOffice is on $PATH)', () 
     'convertOfficeToPdf converts a DOCX to PDF bytes',
     async () => {
       const buf = readFixture('sample.docx');
-      const pdf = await convertOfficeToPdf(buf, 'docx');
+      const pdf = await native.convertOfficeToPdf(buf, 'docx');
       /* PDF magic bytes: 25 50 44 46 == "%PDF". */
       expect(pdf.subarray(0, 4).toString('ascii')).toBe('%PDF');
       expect(pdf.length).toBeGreaterThan(500);
@@ -340,7 +374,7 @@ describe('libreoffice integration (skipped unless LibreOffice is on $PATH)', () 
     'convertOfficeToPdf converts a PPTX to PDF bytes',
     async () => {
       const buf = readFixture('sample.pptx');
-      const pdf = await convertOfficeToPdf(buf, 'pptx');
+      const pdf = await native.convertOfficeToPdf(buf, 'pptx');
       expect(pdf.subarray(0, 4).toString('ascii')).toBe('%PDF');
     },
     35_000,
@@ -350,9 +384,9 @@ describe('libreoffice integration (skipped unless LibreOffice is on $PATH)', () 
     'tryLibreOfficePreview produces a PDF embed doc when env=true and binary is available',
     async () => {
       process.env.OFFICE_PREVIEW_LIBREOFFICE = 'true';
-      _resetLibreOfficeProbeCache();
+      native._resetLibreOfficeProbeCache();
       const buf = readFixture('sample.docx');
-      const out = await tryLibreOfficePreview(buf, 'docx', 512 * 1024);
+      const out = await native.tryLibreOfficePreview(buf, 'docx', 512 * 1024);
       expect(out).not.toBeNull();
       expect(out!).toMatch(/^<!DOCTYPE html>/);
       /* PDF bytes embedded as a base64 data block; pdf.js renders to
@@ -374,10 +408,23 @@ describe('libreoffice integration (skipped unless LibreOffice is on $PATH)', () 
        * subprocess works) but `tryLibreOfficePreview` declines to
        * emit oversized output and the dispatcher falls through. */
       process.env.OFFICE_PREVIEW_LIBREOFFICE = 'true';
-      _resetLibreOfficeProbeCache();
+      native._resetLibreOfficeProbeCache();
       const buf = readFixture('sample.docx');
-      const out = await tryLibreOfficePreview(buf, 'docx', 100);
-      expect(out).toBeNull();
+      // A disabled or failed conversion also returns null. Verify the real output first.
+      const read = jest.spyOn(fs.promises, 'readFile');
+      try {
+        const out = await native.tryLibreOfficePreview(buf, 'docx', 100);
+        const index = read.mock.calls.findIndex(
+          ([file]) => path.basename(String(file)) === 'input.pdf',
+        );
+        expect(index).toBeGreaterThanOrEqual(0);
+        const pdf = await read.mock.results[index].value;
+        expect(pdf.subarray(0, 4).toString('ascii')).toBe('%PDF');
+        expect(pdf.length).toBeGreaterThan(100);
+        expect(out).toBeNull();
+      } finally {
+        read.mockRestore();
+      }
     },
     35_000,
   );

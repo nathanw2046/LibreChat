@@ -157,6 +157,12 @@ interface CachedResponse {
   fingerprint?: string;
 }
 
+interface InFlightControl {
+  key: string;
+  retryUntil: number;
+  retried: boolean;
+}
+
 interface ReplayCache {
   entries: Map<string, CachedResponse>;
   bytes: number;
@@ -760,6 +766,7 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
   private readonly retryDelayMs: number;
   private readonly registrationHeartbeatMs: number;
   private readonly pending = new Map<string, PendingRequest>();
+  private readonly inFlightControls = new Map<string, InFlightControl>();
   private readonly claimReplays = createReplayCache(
     MAX_CLAIM_REPLAY_ENTRIES,
     MAX_CLAIM_REPLAY_BYTES,
@@ -1024,6 +1031,7 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
       pending.reject(new SubagentTaskOwnerUnavailableError());
     }
     this.pending.clear();
+    this.inFlightControls.clear();
     for (const cache of [this.claimReplays, this.controlReplays]) {
       cache.entries.clear();
       cache.bytes = 0;
@@ -1086,7 +1094,9 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
 
   private async handleRequest(request: RoutedRequest): Promise<void> {
     if (this.destroyed) return;
-    if (Date.now() > request.expiresAt + REQUEST_CLOCK_SKEW_MS) {
+    const now = Date.now();
+    const retryUntil = request.expiresAt + REQUEST_CLOCK_SKEW_MS;
+    if (now > retryUntil) {
       /** The caller stopped waiting for this long ago and has been told it was
        * unavailable, so applying it now would steer a child it believes untouched. */
       logger.warn('[subagentTaskRouting] Dropped a routed command past its deadline');
@@ -1113,6 +1123,7 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
       return;
     }
     let serialized: string;
+    let control: InFlightControl | undefined;
     try {
       let result:
         | SubagentTaskClaim
@@ -1144,6 +1155,39 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
         replayable = consumesResult(claim);
         result = claim;
       } else {
+        /** A retry can arrive while the owner is still persisting a receipt. A
+         * second invocation could then report an ambiguous reservation before the
+         * first replies. Only join the same envelope, never a new caller's attempt. */
+        const key = JSON.stringify([
+          request.requesterId,
+          request.requestId,
+          request.expiresAt,
+          request.scopeId,
+          request.taskId,
+          request.invocationId,
+          replay?.fingerprint,
+        ]);
+        const pending = this.inFlightControls.get(key);
+        if (pending != null) {
+          pending.retried = true;
+          return;
+        }
+        if (this.inFlightControls.size >= MAX_CONTROL_REPLAY_ENTRIES) {
+          // A stalled handler cannot retain a slot beyond the last admissible
+          // retransmission. Never evict a live control or dispatch one untracked.
+          for (const active of this.inFlightControls.values()) {
+            if (now > active.retryUntil) this.inFlightControls.delete(active.key);
+          }
+          if (this.inFlightControls.size >= MAX_CONTROL_REPLAY_ENTRIES) {
+            await this.publish(
+              this.channel(request.requesterId),
+              failureResponse(request.requestId),
+            );
+            return;
+          }
+        }
+        control = { key, retryUntil, retried: false };
+        this.inFlightControls.set(key, control);
         result = boundedControlResult(
           await handler.control(
             request.scopeId,
@@ -1165,8 +1209,20 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
       if (this.destroyed) return;
       logger.error('[subagentTaskRouting] Owner failed to process a routed command', error);
       serialized = failureResponse(request.requestId);
+    } finally {
+      if (control != null && this.inFlightControls.get(control.key) === control) {
+        this.inFlightControls.delete(control.key);
+      }
     }
-    await this.publish(this.channel(request.requesterId), serialized);
+    const channel = this.channel(request.requesterId);
+    const reply = this.publish(channel, serialized);
+    /** The sender retries once. Preserve both delivery attempts even when the
+     * original response is lost. */
+    if (control?.retried) {
+      await Promise.all([reply, this.publish(channel, serialized)]);
+    } else {
+      await reply;
+    }
   }
 
   /**

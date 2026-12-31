@@ -95,8 +95,8 @@ export function computedStyles<K extends string>(
 }
 
 /** Pin the stored appearance so a run's browser colour scheme cannot pick one. */
-export function useStoredTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
-  return page.addInitScript((selected) => {
+export async function useStoredTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
+  await page.addInitScript((selected) => {
     localStorage.setItem('color-theme', selected);
     localStorage.setItem('navVisible', 'true');
     localStorage.removeItem('theme-definition');

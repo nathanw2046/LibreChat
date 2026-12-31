@@ -49,6 +49,12 @@ async function openPalette(page: Page) {
 }
 
 async function openShowAll(page: Page, sectionLabel: string, dialogName: string): Promise<Locator> {
+  // Files follow the tools, skills and servers in the virtualized grid.
+  if (sectionLabel === 'Your files') {
+    const grid = palette(page).getByRole('grid');
+    await grid.hover();
+    await page.mouse.wheel(0, await grid.evaluate((node) => node.scrollHeight));
+  }
   const showAllButton = palette(page).getByRole('button', {
     name: `Show all ${sectionLabel}`,
     exact: true,

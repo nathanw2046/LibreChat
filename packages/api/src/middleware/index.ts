@@ -20,7 +20,7 @@ export {
   restoreTenantContextFromReq,
   resolveRequestTenantId,
 } from './tenant';
-export { preAuthTenantMiddleware } from './preAuthTenant';
+export { preAuthTenantMiddleware, withJwtAuthTenant } from './preAuthTenant';
 export * from './concurrency';
 export * from './checkBalance';
 export * from './remoteAgentAuth';

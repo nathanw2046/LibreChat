@@ -21,6 +21,7 @@ import {
 import { ServerConfigsCacheInMemory } from '~/mcp/registry/cache/ServerConfigsCacheInMemory';
 import { buildHITLRunWiring, buildToolApprovalExecutionConfig } from './runtime';
 import { bindToolApproval, bindToolApprovalIdentity } from '~/tools/approval';
+import { mockCommercialAdmission } from '~/enterprise/commercial.helper';
 import { assertToolApprovalTransportEpoch } from '~/tools/approval';
 import { createResetToolApprovalController } from './controller';
 import { buildMCPToolReviewAuthority } from '~/mcp/approval';
@@ -92,6 +93,7 @@ afterAll(async () => {
   await mongo?.stop();
 });
 beforeEach(async () => {
+  mockCommercialAdmission();
   executions = 0;
   protocolError = false;
   await mongoose.models.ToolApprovalGrant.deleteMany({});

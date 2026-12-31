@@ -158,6 +158,8 @@ const {
   processTextWithTokenLimit,
   logAgentMemorySnapshot,
   createAgentMemoryCallback,
+  attachmentTelemetryIdentity,
+  captureChildContext,
   assertAgentAttachmentLimits,
   assertAgentAttachmentTopology,
   collectHistoricalAttachmentIds,
@@ -494,12 +496,16 @@ class AgentClient extends BaseClient {
     });
   }
 
-  assertTurnAttachmentLimits(sharedAttachments, scopedAttachmentInjections) {
+  assertTurnAttachmentLimits(
+    sharedAttachments,
+    scopedAttachmentInjections,
+    context = this.options,
+  ) {
     assertAgentAttachmentLimits({
       attachments: [...sharedAttachments, ...scopedAttachmentInjections],
-      req: this.options.req,
-      endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
-      endpointType: this.options.endpointType,
+      req: context.req,
+      endpoint: context.agent?.endpoint ?? context.endpoint,
+      endpointType: context.endpointType,
       countRepeatedExtractedText: true,
       enforceAttachmentCount: false,
       useGlobalContextSizeLimit: true,
@@ -2625,7 +2631,7 @@ class AgentClient extends BaseClient {
       ...attachmentContextInjections,
     ];
     this.attachmentMemoryContext = {
-      req: this.options.req,
+      req: attachmentTelemetryIdentity(this.options.req),
       conversationId: this.conversationId,
       messageId: orderedMessages[orderedMessages.length - 1]?.messageId,
       attachments: attachmentTelemetryFiles,
@@ -2988,6 +2994,9 @@ class AgentClient extends BaseClient {
      *  `delete_memory`; everyone else gets the unkeyed values only. */
     /** Partition the loaded memories belong to (the primary agent's). */
     const loadedMemoryAgentId = getMemoryAgentId(this.options.agent);
+    const primaryAgentId = this.options.agent.id;
+    const childContext = captureChildContext(this.options);
+    const { req: childReq } = childContext;
     /** Resolves formatted memories for an agent's own partition. A defined
      *  `memories` means the run-level gates (permission, opt-out, config)
      *  passed; agents on other partitions fetch through the request-scoped
@@ -3002,8 +3011,9 @@ class AgentClient extends BaseClient {
       }
       try {
         return await getRequestMemories({
-          req: this.options.req,
-          userId: this.options.req.user.id + '',
+          // Use the live cache key while inline memory tools can invalidate it.
+          req: this.options?.req ?? childReq,
+          userId: childReq.user.id + '',
           agentId: agentPartition,
           getFormattedMemories: db.getFormattedMemories,
         });
@@ -3014,7 +3024,7 @@ class AgentClient extends BaseClient {
     };
     const canonicalMemoryCache = new Map();
     const getCanonicalAgentMemories = async (agent) => {
-      if (!hasActivePiiPatterns(this.options.req.config?.filters?.memories?.pii)) {
+      if (!hasActivePiiPatterns(childReq.config?.filters?.memories?.pii)) {
         return undefined;
       }
       if (typeof db.getUserMemories !== 'function') {
@@ -3026,7 +3036,7 @@ class AgentClient extends BaseClient {
         canonicalMemoryCache.set(
           cacheKey,
           db.getUserMemories({
-            userId: this.options.req.user.id + '',
+            userId: childReq.user.id + '',
             agentId,
           }),
         );
@@ -3111,7 +3121,7 @@ class AgentClient extends BaseClient {
       const agentRunContextParts = [sharedRunContext];
       const agentMemoryContexts = [];
       const agentHasMemory = agentHasInlineMemoryTools(agent);
-      if (agentId === this.options.agent.id || memoryAgentEnabled || agentHasMemory) {
+      if (agentId === primaryAgentId || memoryAgentEnabled || agentHasMemory) {
         const partitionMemories = await getAgentPartitionMemories(agent);
         const canonicalMemories =
           partitionMemories != null ? await getCanonicalAgentMemories(agent) : undefined;
@@ -3147,15 +3157,15 @@ class AgentClient extends BaseClient {
         logger,
         mcpManager,
         configServers,
-        user: this.options.req.user,
+        user: childReq.user,
         sharedRunContext: agentRunContextParts.filter(Boolean).join('\n\n'),
-        ephemeralAgent: agentId === this.options.agent.id ? ephemeralAgent : undefined,
+        ephemeralAgent: agentId === primaryAgentId ? ephemeralAgent : undefined,
       });
       if (assertLateBoundContent) {
         assertModelBoundContent({
           onTraversalFailure: reportLocatorTraversalFailure,
-          filters: this.options.req.config?.filters,
-          legacyPii: this.options.req.config?.messageFilter?.pii,
+          filters: childReq.config?.filters,
+          legacyPii: childReq.config?.messageFilter?.pii,
           agents: [agent],
           memories: agentMemoryContexts,
           files: scopedContext ? [scopedContext] : [],
@@ -3237,20 +3247,24 @@ class AgentClient extends BaseClient {
               const liveSharedAttachmentIds = collectFileIds(liveSharedAttachmentFiles);
               const lateAttachmentsByAgentId =
                 buildAgentContextAttachmentsByAgentId(unpreparedAgents);
-              const lateScopedAttachmentMap = this.getFilteredScopedAttachmentMap(
-                liveSharedAttachmentIds,
-                lateAttachmentsByAgentId,
-                unpreparedAgents,
+              const lateEndpointsByAgentId = new Map(
+                unpreparedAgents.map((agent) => [agent.id, { endpoint: agent.endpoint }]),
               );
+              const lateContext = {
+                ...childContext,
+                agentIds: unpreparedAgents.map((agent) => agent.id),
+                attachmentsByAgentId: lateAttachmentsByAgentId,
+                sharedRunAttachmentIds: liveSharedAttachmentIds,
+                endpointsByAgentId: lateEndpointsByAgentId,
+              };
+              const lateScopedAttachmentMap = buildAgentScopedAttachmentMap(lateContext);
               const lateAttachmentInjections = [...lateScopedAttachmentMap.values()].flat();
               attachmentContextInjections.push(...lateAttachmentInjections);
               attachmentTelemetryFiles.push(...lateAttachmentInjections);
               this.assertTurnAttachmentLimits(
                 [...liveSharedAttachmentFiles, ...(this.turnAggregateOnlyAttachmentFiles ?? [])],
                 attachmentContextInjections,
-              );
-              const lateEndpointsByAgentId = new Map(
-                unpreparedAgents.map((agent) => [agent.id, { endpoint: agent.endpoint }]),
+                childContext,
               );
               for (const [agentId, attachments] of lateScopedAttachmentMap) {
                 this.turnScopedAttachmentsByAgentId.set(agentId, attachments);
@@ -3259,15 +3273,9 @@ class AgentClient extends BaseClient {
                 this.turnAttachmentEndpointsByAgentId.set(agentId, agentEndpoint);
               }
               const pending = buildAgentScopedContext({
-                agentIds: unpreparedAgents.map((agent) => agent.id),
-                attachmentsByAgentId: lateAttachmentsByAgentId,
-                sharedRunAttachmentIds: liveSharedAttachmentIds,
+                ...lateContext,
                 sharedAttachments: liveSharedAttachmentFiles,
                 historicalFileIds: this.turnHistoricalAttachmentIds,
-                req: this.options.req,
-                endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
-                endpointType: this.options.endpointType,
-                endpointsByAgentId: lateEndpointsByAgentId,
                 tokenCountFn: (text) => countTokens(text),
               }).then((lateScopedContext) =>
                 Promise.all(
@@ -5705,7 +5713,7 @@ class AgentClient extends BaseClient {
       );
       const resumeAttachmentTelemetryFiles = [...resumeSharedFiles, ...resumeScopedAttachments];
       this.attachmentMemoryContext = {
-        req: this.options.req,
+        req: attachmentTelemetryIdentity(this.options.req),
         conversationId: this.conversationId,
         messageId: this.responseMessageId,
         attachments: resumeAttachmentTelemetryFiles,
@@ -5738,6 +5746,7 @@ class AgentClient extends BaseClient {
             });
           }),
       );
+      const childContext = captureChildContext(this.options);
       const wrappedResumeLazyDescriptors = new WeakSet();
       const validatedResumeAgents = new WeakSet(agents.filter((agent) => agent != null));
       const wrapResumeLazyAttachmentValidation = (configs) => {
@@ -5782,15 +5791,14 @@ class AgentClient extends BaseClient {
                   .filter((agent) => agent?.id)
                   .map((agent) => [agent.id, { endpoint: agent.endpoint }]),
               );
-              const lateScopedAttachmentMap = buildAgentScopedAttachmentMap({
+              const lateContext = {
+                ...childContext,
                 agentIds: unvalidatedAgents.map((agent) => agent?.id).filter(Boolean),
                 attachmentsByAgentId: lateAttachmentsByAgentId,
                 sharedRunAttachmentIds: liveResumeSharedFileIds,
-                req: this.options.req,
-                endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
-                endpointType: this.options.endpointType,
                 endpointsByAgentId: lateEndpointsByAgentId,
-              });
+              };
+              const lateScopedAttachmentMap = buildAgentScopedAttachmentMap(lateContext);
               for (const [agentId, attachments] of lateScopedAttachmentMap) {
                 this.turnScopedAttachmentsByAgentId.set(agentId, attachments);
               }
@@ -5798,15 +5806,9 @@ class AgentClient extends BaseClient {
                 this.turnAttachmentEndpointsByAgentId.set(agentId, agentEndpoint);
               }
               const lateScopedContext = await buildAgentScopedContext({
-                agentIds: unvalidatedAgents.map((agent) => agent?.id).filter(Boolean),
-                attachmentsByAgentId: lateAttachmentsByAgentId,
-                sharedRunAttachmentIds: liveResumeSharedFileIds,
+                ...lateContext,
                 sharedAttachments: liveResumeSharedFiles,
                 historicalFileIds: this.turnHistoricalAttachmentIds,
-                req: this.options.req,
-                endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
-                endpointType: this.options.endpointType,
-                endpointsByAgentId: lateEndpointsByAgentId,
                 tokenCountFn: (text) => countTokens(text),
               });
               const lateScopedAttachments = [...lateScopedAttachmentMap.values()].flat();
@@ -5816,6 +5818,7 @@ class AgentClient extends BaseClient {
                 this,
                 liveResumeSharedFiles,
                 resumeScopedAttachments,
+                childContext,
               );
               for (const agent of unvalidatedAgents) {
                 agent.instructions = agent.instructions?.trim() || undefined;
@@ -5827,13 +5830,13 @@ class AgentClient extends BaseClient {
                   logger,
                   mcpManager: resumeMcpManager,
                   configServers: resumeConfigServers,
-                  user: this.options.req.user,
+                  user: childContext.req.user,
                   sharedRunContext: scopedContext ?? '',
                 });
                 assertModelBoundContent({
                   onTraversalFailure: reportLocatorTraversalFailure,
-                  filters: this.options.req.config?.filters,
-                  legacyPii: this.options.req.config?.messageFilter?.pii,
+                  filters: childContext.req.config?.filters,
+                  legacyPii: childContext.req.config?.messageFilter?.pii,
                   agents: [agent],
                   files: scopedContext ? [scopedContext] : [],
                 });

@@ -213,7 +213,12 @@ export function createEmployeeSessions({
 
   async function expires(b: Identity): Promise<number> {
     if (b.applicationId !== (await application())) return 0;
-    const row = await find({ applicationId: b.applicationId, familyId: b.familyId });
+    const row = await find({
+      applicationId: b.applicationId,
+      familyId: b.familyId,
+      appUserId: b.appUserId,
+      tenantId: b.tenantId,
+    });
     if (!row || row.status !== 'live' || !isDeepStrictEqual(principal(row), principal(b))) return 0;
     if (row.outstandingRefreshAttempt) {
       throw new OpenIDFamilyError('AUTH_REFRESH_OUTCOME_UNKNOWN');

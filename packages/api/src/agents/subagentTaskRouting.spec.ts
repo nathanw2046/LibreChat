@@ -391,6 +391,151 @@ describe('RedisSubagentTaskControlTransport', () => {
     await Promise.all([owner.destroy(), requester.destroy()]);
   });
 
+  it.each(['accepted', 'unavailable'])(
+    'shares the in-flight control outcome (%s) with its retry when the first reply is lost',
+    async (outcome) => {
+      jest.useFakeTimers({ doNotFake: ['queueMicrotask'] });
+      const bus = new FakeRedisBus();
+      const publisher = bus.createClient();
+      const responder = bus.createClient();
+      const owner = new RedisSubagentTaskControlTransport(
+        asRedis(responder),
+        asRedis(bus.createClient()),
+        { instanceId: 'owner' },
+      );
+      const requester = new RedisSubagentTaskControlTransport(
+        asRedis(publisher),
+        asRedis(bus.createClient()),
+        { instanceId: 'requester', requestTimeoutMs: 200, retryDelayMs: 10 },
+      );
+      const first = Promise.withResolvers<SubagentTaskControlResult>();
+      const accepted = { status: 'accepted' as const, task: snapshot(), controlId: 'control-1' };
+      const control = jest
+        .fn(() => Promise.resolve<SubagentTaskControlResult>(accepted))
+        .mockImplementationOnce(() => first.promise);
+      const queue = () =>
+        requester.control('scope-1', 'task-1', { action: 'queue', message: 'First' }, 'call-1');
+      try {
+        await owner.bind(taskHandler({ control, cancelScope: () => 1 }));
+        await requester.bind(taskHandler());
+        await owner.registerTask('scope-1', 'task-1', 60_000);
+        const publish = jest.spyOn(publisher, 'publish');
+        const result = queue().catch((error: unknown) => error);
+        await jest.advanceTimersByTimeAsync(11);
+        expect(publish).toHaveBeenCalledTimes(2);
+        expect(publish.mock.calls[1]).toEqual(publish.mock.calls[0]);
+        expect(control).toHaveBeenCalledTimes(1);
+
+        await expect(requester.cancelScope('scope-1', ['thread-2'])).resolves.toBe(1);
+        const reply = jest.spyOn(responder, 'publish');
+        bus.dropResponses = 1;
+        if (outcome === 'accepted') {
+          first.resolve(accepted);
+        } else {
+          first.reject(new SubagentTaskOwnerUnavailableError());
+        }
+        await jest.advanceTimersByTimeAsync(1);
+        expect(reply).toHaveBeenCalledTimes(2);
+        expect(reply.mock.calls[1]).toEqual(reply.mock.calls[0]);
+        expect(bus.dropResponses).toBe(0);
+        if (outcome === 'accepted') {
+          await expect(result).resolves.toMatchObject(accepted);
+        } else {
+          await expect(result).resolves.toBeInstanceOf(SubagentTaskOwnerUnavailableError);
+          await expect(queue()).resolves.toMatchObject(accepted);
+          expect(control).toHaveBeenCalledTimes(2);
+        }
+      } finally {
+        first.resolve(accepted);
+        await Promise.all([owner.destroy(), requester.destroy()]);
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it('keeps retries joined at capacity and reclaims only settled or expired controls', async () => {
+    const bus = new FakeRedisBus();
+    const publisher = bus.createClient();
+    const subscriber = bus.createClient();
+    const owner = new RedisSubagentTaskControlTransport(asRedis(publisher), asRedis(subscriber));
+    const first = Promise.withResolvers<SubagentTaskControlResult>();
+    const rest = Promise.withResolvers<SubagentTaskControlResult>();
+    const control = jest.fn(() => rest.promise).mockImplementationOnce(() => first.promise);
+    const start = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      await owner.bind(taskHandler({ control }));
+      const replies = jest.spyOn(publisher, 'publish');
+      const channel = [...subscriber.channels][0];
+      const capacity = 2_000;
+      const send = (index: number) =>
+        bus.publish(
+          channel,
+          JSON.stringify({
+            version: 1,
+            kind: 'request',
+            operation: 'control',
+            requesterId: `requester-${index % 3}`,
+            requestId: `request-${index}`,
+            scopeId: 'scope-1',
+            taskId: 'task-1',
+            invocationId: `call-${index}`,
+            command: { action: 'queue', message: 'Check one more source.' },
+            expiresAt: start + (index === 3 ? 100 : 60_000),
+          }),
+        );
+      for (let i = 0; i < capacity; i++) send(i);
+      await Promise.resolve();
+      expect(control).toHaveBeenCalledTimes(capacity);
+
+      // The short-lived request is still eligible at the inclusive clock-skew boundary.
+      clock.mockReturnValue(start + 100 + 30_000);
+      send(0);
+      send(capacity);
+      send(capacity);
+      await Promise.resolve();
+      expect(control).toHaveBeenCalledTimes(capacity);
+      expect(replies).toHaveBeenCalledTimes(2);
+      for (const [, message] of replies.mock.calls) {
+        expect(JSON.parse(message)).toMatchObject({ requestId: `request-${capacity}`, ok: false });
+      }
+
+      first.resolve({ status: 'not_found' });
+      await Promise.resolve();
+      expect(replies).toHaveBeenCalledTimes(4);
+      expect(replies.mock.calls[2]).toEqual(replies.mock.calls[3]);
+      expect(JSON.parse(replies.mock.calls[2][1])).toMatchObject({
+        requestId: 'request-0',
+        ok: true,
+      });
+      send(capacity + 1);
+      send(capacity + 2);
+      await Promise.resolve();
+      expect(control).toHaveBeenCalledTimes(capacity + 1);
+      expect(replies).toHaveBeenCalledTimes(5);
+
+      // Only request 3 has expired. The oldest live control must still accept retries.
+      clock.mockReturnValue(start + 100 + 30_001);
+      send(2);
+      send(capacity + 3);
+      send(1);
+      send(capacity + 3);
+      send(capacity + 4);
+      await Promise.resolve();
+      expect(control).toHaveBeenCalledTimes(capacity + 2);
+      expect(replies).toHaveBeenCalledTimes(6);
+      expect(JSON.parse(replies.mock.calls[5][1])).toMatchObject({
+        requestId: `request-${capacity + 4}`,
+        ok: false,
+      });
+    } finally {
+      clock.mockRestore();
+      await owner.destroy();
+      first.resolve({ status: 'not_found' });
+      rest.resolve({ status: 'not_found' });
+    }
+  });
+
   it('recomputes an idempotent list when its first response is lost', async () => {
     const bus = new FakeRedisBus();
     const owner = new RedisSubagentTaskControlTransport(

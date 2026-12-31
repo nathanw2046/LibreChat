@@ -8,6 +8,7 @@ import type { ToolApprovalDecisionMap } from '@librechat/agents';
 import type { ScheduleMCPExecution } from './execution';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from '~/agents/hitl/modes';
 import { buildHITLRunWiring, buildToolApprovalExecutionConfig } from '~/agents/hitl/runtime';
+import { mockCommercialAdmission } from '~/enterprise/commercial.helper';
 import { getToolApprovalTransportCallId } from '~/tools/approval';
 import { resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { executionFixture, readTool } from './execution.helper';
@@ -34,6 +35,10 @@ const config = {
   streamMode: 'values' as const,
   version: 'v2' as const,
 };
+
+beforeEach(() => {
+  mockCommercialAdmission();
+});
 
 async function scenario(choice: Parameters<typeof executionFixture>[3] = { ask: ['query'] }) {
   const fixture = await executionFixture('invoke', readTool, undefined, choice);

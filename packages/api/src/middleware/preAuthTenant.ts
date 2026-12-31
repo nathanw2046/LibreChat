@@ -1,6 +1,12 @@
-import { logger } from '@librechat/data-schemas';
+import { getTenantId, logger } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction } from 'express';
-import { buildRequestContext, runWithTenantContext } from './tenant';
+import type { ServerRequest } from '~/types/http';
+import {
+  buildRequestContext,
+  requirePreAuthTenantContext,
+  restoreTenantContextFromReq,
+  runWithTenantContext,
+} from './tenant';
 import { rejectTenantHeader } from './tenantHeader';
 import { isEnabled } from '~/utils';
 
@@ -80,4 +86,40 @@ export function preAuthTenantMiddleware(req: Request, res: Response, next: NextF
   }
 
   runWithTenantContext({ ...requestContext, tenantId }, next);
+}
+
+type VerifyPrincipal = (user: { tenantId?: string }, accept: () => void) => void;
+
+/**
+ * Strict OpenID reuse needs a tenant before Passport's first user lookup.
+ * Pin that tenant across the entire strategy chain, including a JWT fallback.
+ * Native JWT and non-strict requests still derive their scope after authentication.
+ */
+export function withJwtAuthTenant(
+  req: Request & { tenantId?: string },
+  res: Response,
+  next: NextFunction,
+  primaryStrategy: string,
+  authenticate: (verify: VerifyPrincipal) => void,
+): void | Promise<void> {
+  if (primaryStrategy !== 'openidJwt' || process.env.TENANT_ISOLATION_STRICT !== 'true') {
+    return authenticate((_user, accept) => accept());
+  }
+
+  const start = (error?: unknown) => {
+    if (error) return next(error);
+    requirePreAuthTenantContext(req, res, () => {
+      const tenantId = getTenantId();
+      authenticate((user, accept) => {
+        if (user.tenantId !== tenantId || (req.tenantId != null && req.tenantId !== tenantId)) {
+          res.status(401).json({ message: 'Unauthorized', code: 'TENANT_MISMATCH' });
+          return;
+        }
+        accept();
+      });
+    });
+  };
+  if (getTenantId()) return start();
+  if (req.tenantId) return restoreTenantContextFromReq(req as ServerRequest, res, start);
+  return preAuthTenantMiddleware(req, res, start);
 }

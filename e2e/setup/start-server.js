@@ -210,6 +210,15 @@ process.once('SIGTERM', async () => {
 
 function startServer() {
   return maybeStartMemoryMongo()
+    .then(async () => {
+      if (
+        process.env.NODE_ENV === 'CI' &&
+        process.env.LIBRECHAT_TEST_RUN_HOOK === path.resolve(__dirname, 'fake-model.js')
+      ) {
+        const { startCommercialFixture } = require('./fake-commercial-server');
+        Object.assign(process.env, await startCommercialFixture());
+      }
+    })
     .then(requireRedisStreams)
     .then(async () => {
       require(path.resolve(__dirname, '../../api/server/index.js'));

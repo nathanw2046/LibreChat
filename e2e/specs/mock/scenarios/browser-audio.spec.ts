@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
+import type { TMessage } from 'librechat-data-provider';
 import type { Page } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
+  fetchJson,
+  getAccessToken,
   replyPrompt,
   replyText,
   thinkPrompt,
   messagesView,
   selectMockEndpoint,
+  sendMessage,
   sendMessageAndWaitForCompletion,
 } from '../helpers';
 import { deleteConversations, deleteMessagesByConversation } from '../db';
@@ -247,19 +251,44 @@ test.describe('browser speech autoplay', () => {
     expect((await speech(page)).spoken).toEqual([answer]);
   });
 
-  test('does not speak an empty completed answer @scenario:browser-audio-ineligible-message', async ({
+  test('does not speak a missing-answer notice when generation ends @scenario:browser-audio-ineligible-message', async ({
     page,
   }) => {
     await openChat(page);
-    const response = await sendMessageAndWaitForCompletion(
-      page,
-      `E2E_EMPTY_REPLY:browser-audio-${randomUUID().slice(0, 8)}`,
-    );
+    const token = await getAccessToken(page);
+    const prompt = `E2E_EMPTY_REPLY:browser-audio-${randomUUID().slice(0, 8)}`;
+    // The run ends, but an empty provider reply must not become a successful answer.
+    const response = await sendMessage(page, prompt);
     const { conversationId } = (await response.json()) as { conversationId: string };
     createdConversationIds.push(conversationId);
+    const notice = 'the model did not produce a final answer';
+    await expect(page).toHaveURL(new RegExp(`/c/${conversationId}$`));
+    await expect(messagesView(page).getByText(notice)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toBeEnabled();
+    const messages = await fetchJson<TMessage[]>(page, `/api/messages/${conversationId}`, token);
+    const user = messages.find((message) => message.isCreatedByUser && message.text === prompt);
+    expect(user?.messageId).toBeTruthy();
+    expect(messages.filter((message) => message.isCreatedByUser === false)).toMatchObject([
+      {
+        parentMessageId: user?.messageId,
+        unfinished: true,
+        finish_reason: 'missing_final_answer',
+        error: false,
+        text: '',
+        content: [{ type: 'text', text: expect.stringContaining(notice) }],
+      },
+    ]);
     await refreshVoices(page);
     expect((await speech(page)).spoken).toEqual([]);
     expect((await speech(page)).activeText).toBeNull();
+
+    const answer = await reply(page);
+    await expect.poll(async () => (await speech(page)).spoken).toEqual([answer]);
+    await page.reload();
+    await expect(messagesView(page).getByText(notice)).toBeVisible();
+    await expect(messagesView(page).getByText(answer, { exact: true })).toBeVisible();
+    await refreshVoices(page);
+    expect((await speech(page)).spoken).toEqual([]);
   });
 });

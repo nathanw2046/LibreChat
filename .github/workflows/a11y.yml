@@ -1,10 +1,7 @@
 name: Lint for accessibility issues
 
+# The hosted Deque scan requires separate service access. Keep it opt-in.
 on:
-  pull_request:
-    paths:
-      - 'client/src/**'
-      - '!**.md'
   workflow_dispatch:
     inputs:
       run_workflow:
@@ -14,22 +11,22 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
+  pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   axe-linter:
     runs-on: ubuntu-latest
-    if: >
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event_name == 'workflow_dispatch' && github.event.inputs.run_workflow == 'true')
-    
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_workflow == 'true'
+
     steps:
       - uses: actions/checkout@v5
-      - uses: dequelabs/axe-linter-action@v2
+        with:
+          persist-credentials: false
+      - uses: dequelabs/axe-linter-action@67f0f5c49a4171cb9171213a2e2ae877386b9a80 # v2.0.0
         with:
           api_key: ${{ secrets.AXE_LINTER_API_KEY }}
           github_token: ${{ secrets.GITHUB_TOKEN }}

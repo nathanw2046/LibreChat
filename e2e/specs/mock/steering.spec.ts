@@ -1,6 +1,7 @@
 import type { Page, Response } from '@playwright/test';
 import type { CancelSteerParams } from '../../../client/src/data-provider/SSE/mutations';
 import {
+  selectEphemeralMCP,
   MOCK_ENDPOINTS,
   MOCK_REPLY_TEXT,
   NEW_CHAT_PATH,
@@ -17,7 +18,6 @@ import { expect, test, unroute } from './fixtures';
 /** Non-spec endpoint from e2e/config/librechat.e2e.yaml — the ephemeral MCP
  *  selection rides the no-spec path, mirroring mcp-ephemeral.spec.ts. */
 const PROVIDER_C = { label: 'Mock Provider C', model: 'mock-model-c' };
-const MCP_SERVER_TITLE = 'E2E Memory';
 /** Last chunk streamed by the fake model's slow replies (160 chunks, 0-indexed). */
 const SLOW_REPLY_LAST_CHUNK = 'chunk-159';
 const SLOW_REPLY_CONTINUATION_TEXT = 'E2E slow reply continued';
@@ -65,19 +65,6 @@ function isSteerRequest(response: Response) {
     response.request().method() === 'POST' &&
     new URL(response.url()).pathname === '/api/agents/chat/steer'
   );
-}
-
-/** Select the MCP server from the composer palette. */
-async function selectEphemeralMCP(page: Page) {
-  await page.getByRole('button', { name: 'Attach and tools' }).click();
-  const serverItem = page
-    .getByRole('dialog', { name: 'Attach and tools' })
-    .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) });
-  await expect(serverItem).toBeVisible();
-  await serverItem.click();
-  await expect(serverItem).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('listitem', { name: MCP_SERVER_TITLE, exact: true })).toBeVisible();
 }
 
 /** Establish a real conversation with a fast first turn so during-run actions

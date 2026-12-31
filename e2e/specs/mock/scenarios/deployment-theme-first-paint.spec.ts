@@ -68,6 +68,7 @@ type Frame = {
 declare global {
   interface Window {
     __themeFrames?: Frame[];
+    __themeFrameCutoff?: number;
   }
 }
 
@@ -76,9 +77,8 @@ const CACHE_KEY = 'deployment-theme';
 
 /**
  * Serves `theme` as `interface.theme` (`null` removes it), holding the answer until the
- * app has painted while `held()`. Returns when each signed-in answer was sent: that
- * answer is the one carrying the signed-in theme, so the frames before it are the ones
- * under test. Without `signedInOnly`, every answer counts, signed out ones included.
+ * app has painted while `held()`. The first signed-in answer carries the signed-in theme.
+ * Without `signedInOnly`, every answer counts, signed out ones included.
  */
 async function serveTheme(
   page: Page,
@@ -86,7 +86,6 @@ async function serveTheme(
   held: () => boolean,
   signedInOnly = true,
 ) {
-  const answeredAt: number[] = [];
   await page.route(
     (url) => url.pathname === '/api/config',
     async (route) => {
@@ -104,14 +103,17 @@ async function serveTheme(
             timeout: APP_PAINT_TIMEOUT_MS,
           })
           .catch(() => undefined);
-      }
-      if (!signedInOnly || route.request().headers()['authorization']) {
-        answeredAt.push(Date.now());
+        if (!signedInOnly || route.request().headers()['authorization']) {
+          // Count frames in the document immediately before releasing its first
+          // eligible response. Host clock adjustments cannot reorder these frames.
+          await page.evaluate(() => {
+            window.__themeFrameCutoff ??= window.__themeFrames?.length;
+          });
+        }
       }
       await route.fulfill({ response, json: { ...body, interface: served } });
     },
   );
-  return answeredAt;
 }
 
 /** Records every frame from the first one the document can paint. */
@@ -123,7 +125,7 @@ async function sampleFrames(page: Page) {
         const root = document.documentElement;
         const shell = document.getElementById('loading-container');
         window.__themeFrames?.push({
-          at: performance.timeOrigin + performance.now(),
+          at: performance.now(),
           theme: root.getAttribute('data-theme'),
           surface: getComputedStyle(root).getPropertyValue('--surface-primary').trim(),
           shell: shell ? getComputedStyle(shell).backgroundColor : null,
@@ -148,17 +150,18 @@ async function throttle(page: Page) {
   await session.send('Emulation.setCPUThrottlingRate', { rate: 4 });
 }
 
+async function sampledBeforeAnswer(page: Page) {
+  await expect.poll(() => page.evaluate(() => window.__themeFrameCutoff)).toBeDefined();
+  return page.evaluate(() => (window.__themeFrames ?? []).slice(0, window.__themeFrameCutoff ?? 0));
+}
+
 /**
  * Frames sampled before the signed-in answer, checked to cover both surfaces: the first
  * frame showing content is the loading shell (a frame sampled before `#root` is parsed
  * shows neither), and the app painted too.
  */
-async function framesBeforeAnswer(page: Page, answeredAt: number[], reloadedAt: number) {
-  await expect.poll(() => answeredAt.some((at) => at > reloadedAt)).toBe(true);
-  const answered = Math.min(...answeredAt.filter((at) => at > reloadedAt));
-  const frames = (await page.evaluate(() => window.__themeFrames ?? [])).filter(
-    (frame) => frame.at < answered,
-  );
+async function framesBeforeAnswer(page: Page) {
+  const frames = await sampledBeforeAnswer(page);
   await test.info().attach('cached-theme-frames', {
     body: Buffer.from(JSON.stringify(frames, null, 2)),
     contentType: 'application/json',
@@ -200,7 +203,7 @@ const rgb = (channels?: string) => `rgb(${(channels ?? '').split(' ').join(', ')
 /** Reloads throttled with the config held, and checks every frame before the answer. */
 async function expectFirstPaint(page: Page, mode: Mode) {
   let held = false;
-  const answeredAt = await serveTheme(
+  await serveTheme(
     page,
     () => 'clickhouse',
     () => held,
@@ -222,10 +225,9 @@ async function expectFirstPaint(page: Page, mode: Mode) {
   await sampleFrames(page);
   await throttle(page);
   held = true;
-  const reloadedAt = Date.now();
   await page.reload();
   await expect(page.getByTestId('composer-surface')).toBeVisible({ timeout: 60000 });
-  const frames = await framesBeforeAnswer(page, answeredAt, reloadedAt);
+  const frames = await framesBeforeAnswer(page);
 
   for (const frame of frames) {
     expect(frame.theme).toBe('clickhouse');
@@ -293,7 +295,7 @@ test('a deployment theme removed since the last visit wins once the config answe
  */
 async function expectNoCachedPaint(page: Page, open: (page: Page) => Promise<void>) {
   let held = false;
-  const answeredAt = await serveTheme(
+  await serveTheme(
     page,
     () => 'clickhouse',
     () => held,
@@ -308,10 +310,9 @@ async function expectNoCachedPaint(page: Page, open: (page: Page) => Promise<voi
   await sampleFrames(page);
   await throttle(page);
   held = true;
-  const reloadedAt = Date.now();
   await page.reload();
   await expect(page.getByTestId('composer-surface')).toBeVisible({ timeout: 60000 });
-  const frames = await framesBeforeAnswer(page, answeredAt, reloadedAt);
+  const frames = await framesBeforeAnswer(page);
   for (const frame of frames) {
     expect(frame.theme).toBeNull();
   }
@@ -333,16 +334,20 @@ const cacheForSomeoneElse = (page: Page) =>
 /** A fresh tab: the session cookies are shared, the tab's own session storage is not. */
 const forgetTabOwner = (page: Page) => page.evaluate(() => sessionStorage.clear());
 
-/** A tab that outlived its session: the owner marker and the cache still match, the hint has expired. */
+async function expectThemeCleared(page: Page) {
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), CACHE_KEY)).toBeNull();
+  expect(await page.evaluate(() => sessionStorage.getItem('deployment-theme-owner'))).toBeNull();
+}
+
 /**
  * A reload of a tab whose session ended. The refresh is refused the way the server refuses an
- * expired session, so the app lands on the login page, and the signed-out config answers with
+ * expired session. The visitor chooses to sign in again, and the signed-out config answers with
  * the deployment theme too: no frame before the first answer of any kind may wear the cached
  * theme, and the session end drops the cache and the tab owner.
  */
 async function expectEndedSessionPaint(page: Page, open: (page: Page) => Promise<void>) {
   let held = false;
-  const answeredAt = await serveTheme(
+  await serveTheme(
     page,
     () => 'clickhouse',
     () => held,
@@ -362,17 +367,23 @@ async function expectEndedSessionPaint(page: Page, open: (page: Page) => Promise
   await sampleFrames(page);
   await throttle(page);
   held = true;
-  const reloadedAt = Date.now();
   await page.reload();
-  await expect(page).toHaveURL(/\/login/, { timeout: 60000 });
-  const frames = await framesBeforeAnswer(page, answeredAt, reloadedAt);
+  const recovery = page.getByRole('alert').filter({ hasText: 'Sign in again to continue.' });
+  await expect(recovery).toBeVisible({ timeout: 60000 });
+  await expect(page).toHaveURL('/c/new');
+  await expect(page.getByTestId('nav-user')).toHaveCount(0);
+  await expectThemeCleared(page);
+  await recovery.getByRole('button', { name: 'Login' }).click();
+  await expect(page).toHaveURL(/\/login\?.*\breauth=required\b/);
+  await expect(page.getByTestId('login-button')).toBeVisible();
+  const frames = await framesBeforeAnswer(page);
   for (const frame of frames) {
     expect(frame.theme).toBeNull();
   }
-  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), CACHE_KEY)).toBeNull();
-  expect(await page.evaluate(() => sessionStorage.getItem('deployment-theme-owner'))).toBeNull();
+  await expectThemeCleared(page);
 }
 
+/** A tab that outlived its session: the owner marker and the cache still match, the hint has expired. */
 const endSession = (page: Page) =>
   rewriteSessionHint(page, (hint) => ({ ...hint, expires: Date.now() - 1000 }));
 
@@ -518,17 +529,12 @@ async function firstVisitFrames(
     sessionStorage.clear();
   }, CACHE_KEY);
   await serveThemedShell(page, source);
-  const answeredAt = await holdConfig(page, source);
+  await holdConfig(page, source);
   await sampleFrames(page);
   await throttle(page);
   await page.goto(path);
   await ready();
-  await expect.poll(() => answeredAt.length).toBeGreaterThan(0);
-
-  const answered = Math.min(...answeredAt);
-  const frames = (await page.evaluate(() => window.__themeFrames ?? [])).filter(
-    (frame) => frame.at < answered,
-  );
+  const frames = await sampledBeforeAnswer(page);
   await test.info().attach('first-visit-theme-frames', {
     body: Buffer.from(JSON.stringify(frames, null, 2)),
     contentType: 'application/json',

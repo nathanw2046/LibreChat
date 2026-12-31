@@ -1,6 +1,7 @@
 import { getTenantId, getUserId, getRequestId, logger } from '@librechat/data-schemas';
 import type { Request, Response, NextFunction } from 'express';
-import { preAuthTenantMiddleware } from './preAuthTenant';
+import { preAuthTenantMiddleware, withJwtAuthTenant } from './preAuthTenant';
+import { _resetTenantMiddlewareStrictCache } from './tenant';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -182,6 +183,51 @@ describe('preAuthTenantMiddleware', () => {
       expect.stringContaining('malformed'),
       expect.objectContaining({ ip: '192.168.1.1', length: 200, path: '/api/share/abc' }),
     );
+  });
+});
+
+describe('withJwtAuthTenant', () => {
+  beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      TENANT_ISOLATION_STRICT: 'true',
+      TRUST_TENANT_HEADER: 'true',
+    });
+    _resetTenantMiddlewareStrictCache();
+  });
+  afterEach(_resetTenantMiddlewareStrictCache);
+
+  it('pins the lookup tenant until Passport returns, even outside its original context', () => {
+    const req = { headers: { 'x-tenant-id': 'team-a' } } as unknown as Request & {
+      tenantId?: string;
+    };
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const lookup = jest.fn();
+    const accept = jest.fn();
+    withJwtAuthTenant(req, res as unknown as Response, jest.fn(), 'openidJwt', (verify) =>
+      lookup(getTenantId(), verify),
+    );
+    expect(lookup).toHaveBeenCalledWith('team-a', expect.any(Function));
+    expect(getTenantId()).toBeUndefined();
+    const [, verify] = lookup.mock.calls[0];
+    req.tenantId = 'team-b';
+    verify({ tenantId: 'team-a' }, accept);
+    expect(accept).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({ message: 'Unauthorized', code: 'TENANT_MISMATCH' });
+  });
+
+  it.each([
+    ['jwt', 'true'],
+    ['openidJwt', 'false'],
+  ])('leaves %s (strict=%s) to the authenticated tenant middleware', (strategy, strict) => {
+    process.env.TENANT_ISOLATION_STRICT = strict;
+    const req = { headers: { 'x-tenant-id': 'team-b' } } as unknown as Request;
+    const accepted = jest.fn();
+    withJwtAuthTenant(req, {} as Response, jest.fn(), strategy, (verify) =>
+      verify({ tenantId: 'team-a' }, () => accepted(getTenantId())),
+    );
+    expect(accepted).toHaveBeenCalledWith(undefined);
   });
 });
 

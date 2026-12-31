@@ -1,23 +1,24 @@
-import * as Menu from '@radix-ui/react-dropdown-menu';
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { employeeAppService, QueryKeys } from 'librechat-data-provider';
-import type { AppEmployee, EmployeeConversation } from 'librechat-data-provider';
-import { BookOpen, ChevronDown, Search, SquarePen } from 'lucide-react';
 import { Button } from '@librechat/client';
+import * as Menu from '@radix-ui/react-dropdown-menu';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { employeeAppService, QueryKeys } from 'librechat-data-provider';
+import { BookOpen, ChevronDown, Search, SquarePen } from 'lucide-react';
+import type { AppEmployee, EmployeeConversation } from 'librechat-data-provider';
 import { employeeChatPath } from '~/hooks/useEmployeeApp';
+import { useLocalize } from '~/hooks';
 
 const inputClass =
   'border-border-medium bg-surface-primary w-full rounded-lg border px-2 py-1.5 text-sm';
 
 function dayGroup(updated?: string) {
-  if (!updated) return '更早';
+  if (!updated) return 'com_mt_employee_earlier';
   const day = new Date(updated).toDateString();
   const today = new Date();
-  if (day === today.toDateString()) return '今天';
+  if (day === today.toDateString()) return 'com_ui_date_today';
   today.setDate(today.getDate() - 1);
-  return day === today.toDateString() ? '昨天' : '更早';
+  return day === today.toDateString() ? 'com_ui_date_yesterday' : 'com_mt_employee_earlier';
 }
 
 export default function EmployeeWorkspace({
@@ -30,6 +31,7 @@ export default function EmployeeWorkspace({
   onSelect?: () => void;
 }) {
   const path = employeeChatPath(employee.id);
+  const localize = useLocalize();
   const navigate = useNavigate();
   const cache = useQueryClient();
   const [params] = useSearchParams();
@@ -44,6 +46,12 @@ export default function EmployeeWorkspace({
     null,
   );
   const [busy, setBusy] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const pendingRename = useRef<string | null>(null);
+  useEffect(() => {
+    if (finding && recent) searchInput.current?.focus();
+  }, [finding, recent]);
   const lock = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -78,9 +86,7 @@ export default function EmployeeWorkspace({
       const status = (cause as { response?: { status?: number } })?.response?.status;
 
       setError(
-        status === 409
-          ? '已被其他会话修改。请复制需要保留的草稿，再重新读取。'
-          : '操作未完成，请刷新后重试。',
+        localize(status === 409 ? 'com_mt_employee_chat_conflict' : 'com_mt_employee_chat_failed'),
       );
     } finally {
       lock.current = false;
@@ -114,15 +120,21 @@ export default function EmployeeWorkspace({
     return (
       <>
         {list.isSuccess && !list.data.items.length && (archived || search) && (
-          <p className="emp-quiet">{archived ? '暂无已归档会话' : '没有匹配的会话'}</p>
+          <p className="emp-quiet">
+            {localize(archived ? 'com_mt_employee_no_archives' : 'com_mt_employee_no_matches')}
+          </p>
         )}
-        {list.isError && <button onClick={() => void list.refetch()}>重新加载会话</button>}
+        {list.isError && (
+          <button onClick={() => void list.refetch()}>
+            {localize('com_mt_employee_retry_chats')}
+          </button>
+        )}
         {list.data?.items.map((t, i, items) => (
           <Fragment key={t.id}>
             {!archived &&
               (i === 0 || dayGroup(t.updated_at) !== dayGroup(items[i - 1].updated_at)) && (
                 <h3 className="text-text-secondary px-1 pt-2 text-xs font-normal">
-                  {dayGroup(t.updated_at)}
+                  {localize(dayGroup(t.updated_at))}
                 </h3>
               )}
             <div
@@ -145,7 +157,7 @@ export default function EmployeeWorkspace({
                 <Menu.Trigger asChild>
                   <button
                     type="button"
-                    aria-label={t.title + '的操作'}
+                    aria-label={localize('com_mt_employee_chat_actions', { title: t.title })}
                     className="emp-more hover:bg-surface-nav-hover rounded px-2 py-1"
                   >
                     ···
@@ -156,21 +168,32 @@ export default function EmployeeWorkspace({
                     align="end"
                     sideOffset={4}
                     collisionPadding={8}
+                    onCloseAutoFocus={(event) => {
+                      if (pendingRename.current !== t.id) return;
+                      pendingRename.current = null;
+                      if (nameInput.current) {
+                        event.preventDefault();
+                        nameInput.current.focus();
+                      }
+                    }}
                     className="border-border-light bg-surface-primary text-text-primary z-50 min-w-28 rounded-lg border p-1 whitespace-nowrap shadow-lg"
                   >
                     <Menu.Item
                       disabled={busy}
                       className="data-[highlighted]:bg-surface-nav-hover cursor-pointer rounded px-3 py-2 text-sm outline-none"
-                      onSelect={() => setEditor({ id: t.id, title: t.title })}
+                      onSelect={() => {
+                        pendingRename.current = t.id;
+                        setEditor({ id: t.id, title: t.title });
+                      }}
                     >
-                      重命名
+                      {localize('com_ui_rename')}
                     </Menu.Item>
                     <Menu.Item
                       disabled={busy}
                       className="data-[highlighted]:bg-surface-nav-hover cursor-pointer rounded px-3 py-2 text-sm outline-none"
                       onSelect={() => void run(() => change({ id: t.id, archived: !archived }))}
                     >
-                      {archived ? '恢复' : '归档'}
+                      {localize(archived ? 'com_mt_employee_restore_chat' : 'com_ui_archive')}
                     </Menu.Item>
                   </Menu.Content>
                 </Menu.Portal>
@@ -178,29 +201,36 @@ export default function EmployeeWorkspace({
             </div>
           </Fragment>
         ))}
-        {offset > 0 && <button onClick={() => setOffset(Math.max(0, offset - 20))}>上一页</button>}
+        {offset > 0 && (
+          <button onClick={() => setOffset(Math.max(0, offset - 20))}>
+            {localize('com_ui_prev')}
+          </button>
+        )}
         {list.data && offset + 20 < list.data.total && (
-          <button onClick={() => setOffset(offset + 20)}>下一页</button>
+          <button onClick={() => setOffset(offset + 20)}>{localize('com_ui_next')}</button>
         )}
       </>
     );
   }
   return (
-    <section aria-label="会话和个人记忆" className="px-1 py-2 text-sm">
+    <section aria-label={localize('com_mt_employee_workspace')} className="px-1 py-2 text-sm">
       <div className="mb-3 grid">
         <Button
           variant="nav"
-          className="emp-action justify-start gap-2"
+          className="min-h-9 justify-start"
           disabled={busy}
           onClick={() =>
             void run(() => change({ title: '新会话', request_id: crypto.randomUUID() }))
           }
         >
-          <SquarePen size={16} /> 新会话
+          <span className="emp-action contents">
+            <SquarePen size={16} />
+            {localize('com_mt_employee_new_chat')}
+          </span>
         </Button>
         <Button
           variant="nav"
-          className="emp-action justify-start gap-2"
+          className="min-h-9 justify-start"
           disabled={busy}
           onClick={() => {
             const next = new URLSearchParams(params);
@@ -209,8 +239,10 @@ export default function EmployeeWorkspace({
             onSelect?.();
           }}
         >
-          <BookOpen size={16} />
-          个人记忆
+          <span className="emp-action contents">
+            <BookOpen size={16} />
+            {localize('com_mt_employee_memory')}
+          </span>
         </Button>
       </div>
       {editor && (
@@ -223,20 +255,20 @@ export default function EmployeeWorkspace({
           }}
         >
           <input
-            autoFocus
+            ref={nameInput}
             required
             maxLength={160}
-            aria-label="会话名称"
-            placeholder="会话名称"
+            aria-label={localize('com_mt_employee_chat_name')}
+            placeholder={localize('com_mt_employee_chat_name')}
             className={inputClass}
             value={editor.title}
             onChange={(e) => setEditor({ ...editor, title: e.target.value })}
           />
           <Button type="submit" variant="outline" disabled={busy || !editor.title.trim()}>
-            {editor.id ? '保存名称' : '创建'}
+            {localize(editor.id ? 'com_mt_employee_save_name' : 'com_ui_create')}
           </Button>
           <Button type="button" variant="nav" onClick={() => setEditor(null)}>
-            取消
+            {localize('com_ui_cancel')}
           </Button>
         </form>
       )}
@@ -247,12 +279,12 @@ export default function EmployeeWorkspace({
           aria-expanded={recent}
           onClick={() => setRecent(!recent)}
         >
-          历史会话
+          {localize('com_mt_employee_history')}
           <ChevronDown />
         </button>
         <button
           className="emp-search"
-          aria-label="搜索会话"
+          aria-label={localize('com_mt_employee_search_chats')}
           aria-expanded={finding && recent}
           onClick={() => {
             setRecent(true);
@@ -271,10 +303,10 @@ export default function EmployeeWorkspace({
         <div id="emp-history">
           {finding && (
             <input
-              autoFocus
+              ref={searchInput}
               type="search"
-              aria-label="搜索会话"
-              placeholder="搜索会话"
+              aria-label={localize('com_mt_employee_search_chats')}
+              placeholder={localize('com_mt_employee_search_chats')}
               className={inputClass}
               value={search}
               onChange={(e) => {
@@ -291,7 +323,7 @@ export default function EmployeeWorkspace({
               onClick={onSelect}
               aria-current={!current && params.get('view') !== 'plans' ? 'page' : undefined}
             >
-              默认会话（含旧版记录）
+              {localize('com_mt_employee_default_chat')}
             </Link>
           )}
         </div>
@@ -303,7 +335,7 @@ export default function EmployeeWorkspace({
           aria-expanded={archived}
           onClick={() => setArchived(!archived)}
         >
-          已归档
+          {localize('com_mt_employee_archived_chats')}
           <ChevronDown />
         </button>
       </div>

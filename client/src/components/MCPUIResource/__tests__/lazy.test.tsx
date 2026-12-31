@@ -1,6 +1,6 @@
 import { Component } from 'react';
 import { Tools } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { TAttachment, TStartupConfig, UIResource } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
@@ -102,7 +102,11 @@ describe('on-demand MCP UI chunks', () => {
     );
 
     expect(screen.getByText('Loading interactive view...')).toBeInTheDocument();
+    // Flush the pending lazy import and React's error boundary before querying the
+    // result. On a cold Jest run the import also transforms the whole SDK graph.
+    await act(async () => undefined);
     expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText('Loading interactive view...')).not.toBeInTheDocument();
     expect(mockEvaluated).toHaveBeenCalledWith('@mcp-ui/client');
     expect(recover).toHaveBeenCalledTimes(1);
   });
@@ -121,7 +125,9 @@ describe('on-demand MCP UI chunks', () => {
     expect(screen.getByText('Loading interactive view...')).toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
 
+    await act(async () => undefined);
     expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText('Loading interactive view...')).not.toBeInTheDocument();
     expect(mockEvaluated).toHaveBeenCalledWith('@modelcontextprotocol/ext-apps/app-bridge');
     expect(recover).toHaveBeenCalledTimes(1);
   });

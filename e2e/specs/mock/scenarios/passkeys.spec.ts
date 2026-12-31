@@ -140,24 +140,13 @@ async function logOut(page: Page) {
   await closeDialogs(page);
   await page.getByTestId('nav-user').click();
   await page.getByRole('menuitem', { name: 'Log out' }).click();
-  await expect(page).toHaveURL(/\/login/);
+  await expect(page).toHaveURL(/\/login\?.*\blogout=complete\b/);
+  await expect(page.getByTestId('nav-user')).toHaveCount(0);
 }
 
-/**
- * The login page starts a conditional-mediation (autofill) ceremony on load, and
- * Chromium's virtual authenticator answers it without a prompt, so sign-in can finish
- * before the button is pressed. Pressing it otherwise starts the modal ceremony. The
- * outcome the user sees is the same either way, and that is what the scenarios assert.
- */
+/** After logout even an available credential must wait for an explicit sign-in. */
 async function signInWithPasskey(page: Page) {
-  const leftLogin = page
-    .waitForURL((url) => !url.pathname.endsWith('/login'), { timeout: 15000 })
-    .catch(() => undefined);
-  const pressed = page
-    .getByRole('button', { name: 'Sign in with a passkey' })
-    .click({ timeout: 15000 })
-    .catch(() => undefined);
-  await Promise.race([leftLogin, pressed]);
+  await page.getByRole('button', { name: 'Sign in with a passkey' }).click({ timeout: 15000 });
 }
 
 test.describe('passkeys', () => {
@@ -194,11 +183,20 @@ test.describe('passkeys', () => {
     expect(await authenticator.credentialCount()).toBe(1);
     expect(await countUserPasskeys(user.id)).toBe(1);
 
+    let ceremonies = 0;
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/auth/passkey/login/options') {
+        ceremonies++;
+      }
+    });
     await logOut(page);
+    await expect(page.getByRole('button', { name: 'Sign in with a passkey' })).toBeVisible();
+    expect(ceremonies).toBe(0);
     await signInWithPasskey(page);
 
     await expect(page).toHaveURL(/\/c\//, { timeout: 15000 });
     await expect(page.getByTestId('nav-user')).toBeVisible();
+    expect(ceremonies).toBe(1);
   });
 
   test('a wrong password refuses to add a passkey @scenario:passkey-add-refused-with-wrong-password', async ({
@@ -250,9 +248,11 @@ test.describe('passkeys', () => {
     await logOut(page);
     await signInWithPasskey(page);
 
-    /** Both the autofill and the button ceremony are refused, so the toast can appear twice. */
-    await expect(page.getByText('Passkey sign-in failed. Please try again.').first()).toBeVisible();
-    await expect(page).toHaveURL(/\/login/);
+    await expect(
+      page.getByText('Passkey sign-in failed. Please try again.', { exact: true }),
+    ).toBeVisible();
+    await expect(page).toHaveURL(/\/login\?.*\blogout=complete\b/);
+    await expect(page.getByTestId('nav-user')).toHaveCount(0);
   });
 
   test('a renamed passkey keeps its name after a reload @scenario:renamed-passkey-keeps-its-name-after-reload', async ({

@@ -195,43 +195,57 @@ describe('createToolExecuteHandler — background tasks at shutdown', () => {
 
   it('stores a finished code result durably when its harvest is still waiting', async () => {
     const { createToolExecuteHandler, registry } = loadModules();
-    const adapter = completionAdapter();
-    const codeTool = {
-      name: 'execute_code',
-      description: 'run code',
-      schema: z.object({ lang: z.string(), code: z.string() }),
-      invoke: jest.fn(async () => ({ content: 'stdout:\nhello' })),
-    } as unknown as StructuredToolInterface;
-    const handler = createToolExecuteHandler({
-      loadTools: async () => ({ loadedTools: [codeTool] }),
-      backgroundToolCompletion: adapter.backgroundToolCompletion,
-      persistBackgroundCodeResult: () => new Promise(() => undefined),
-    });
+    // Keep the flush boundary deterministic while the harvest promise stays pending.
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    try {
+      const adapter = completionAdapter();
+      const codeTool = {
+        name: 'execute_code',
+        description: 'run code',
+        schema: z.object({ lang: z.string(), code: z.string() }),
+        invoke: jest.fn(async () => ({ content: 'stdout:\nhello' })),
+      } as unknown as StructuredToolInterface;
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({ loadedTools: [codeTool] }),
+        backgroundToolCompletion: adapter.backgroundToolCompletion,
+        persistBackgroundCodeResult: () => new Promise(() => undefined),
+      });
 
-    await runBatch(handler, {
-      toolCalls: [
-        {
-          id: 'call-code-harvest',
-          name: 'execute_code',
-          args: { lang: 'py', code: 'print(1)', run_in_background: true },
-          stepId: 'step-code-harvest',
-          turn: 1,
-        },
-      ],
-      configurable: buildConfig(['execute_code']),
-      metadata: { thread_id: 'shutdown_convo', run_id: 'response-code-harvest' },
-    });
-    await flushMicrotasks();
-    await flushMicrotasks();
-    expect(adapter.persistResult).not.toHaveBeenCalled();
+      await runBatch(handler, {
+        toolCalls: [
+          {
+            id: 'call-code-harvest',
+            name: 'execute_code',
+            args: { lang: 'py', code: 'print(1)', run_in_background: true },
+            stepId: 'step-code-harvest',
+            turn: 1,
+          },
+        ],
+        configurable: buildConfig(['execute_code']),
+        metadata: { thread_id: 'shutdown_convo', run_id: 'response-code-harvest' },
+      });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      expect(adapter.persistResult).not.toHaveBeenCalled();
 
-    const summary = await registry.drainForShutdown(drainOptions());
+      const options = drainOptions();
+      const draining = registry.drainForShutdown(options);
+      const untilFlush = options.deadlineAt - options.flushReserveMs - Date.now();
+      await jest.advanceTimersByTimeAsync(untilFlush - 1);
+      expect(adapter.persistResult).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(adapter.persistResult).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(options.flushReserveMs);
+      const summary = await draining;
 
-    expect(summary).toEqual({ tracked: 1, interrupted: 0, flushed: 1, unsettled: 0 });
-    expect(adapter.persistResult).toHaveBeenCalledTimes(1);
-    expect(adapter.persistResult).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'completed', output: expect.stringContaining('hello') }),
-    );
+      expect(summary).toEqual({ tracked: 1, interrupted: 0, flushed: 1, unsettled: 0 });
+      expect(adapter.persistResult).toHaveBeenCalledTimes(1);
+      expect(adapter.persistResult).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'completed', output: expect.stringContaining('hello') }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('waits for a legacy pre-admitted completion projection before declaring shutdown durable', async () => {

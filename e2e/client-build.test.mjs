@@ -230,6 +230,29 @@ test(
       await page.getByLabel('Draft').fill('Keep my unsent text');
       await page.evaluate(() => window.optional());
       assert.equal(await page.evaluate(() => window.optionalFailed), true);
+      const editorLoader = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/min/vs/loader.js';
+      await page.route(editorLoader, (route) => route.abort('internetdisconnected'));
+      await page.evaluate(
+        (src) =>
+          new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = src;
+            script.onload = () => reject(new Error('Expected the editor loader to fail'));
+            script.onerror = () => resolve();
+            document.head.append(script);
+          }),
+        editorLoader,
+      );
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('lc-asset-recovery-at')), null);
+      assert.equal(
+        await page.evaluate((src) => {
+          return window.__lcRumQueue.some(
+            ({ type, attributes }) =>
+              type === 'asset-load-error' && attributes.assetUrl === src && attributes.optional,
+          );
+        }, editorLoader),
+        true,
+      );
       assert.equal(await page.getByLabel('Draft').inputValue(), 'Keep my unsent text');
       assert.equal(await page.evaluate(() => sessionStorage.getItem('lc-asset-recovery-at')), null);
       const reloaded = page.waitForEvent('load');

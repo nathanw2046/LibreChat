@@ -34,10 +34,10 @@ import {
   chatSortAtom,
   resetChatFilterSessionAtom,
 } from '~/components/Conversations/chatFilters';
+import { clearLogoutIntent, isLogoutSuppressed, publishLogoutIntent } from '~/utils/logout';
 import { mcpConnectResultsAtom, mcpServerInitStatesAtom } from '~/store/mcp';
 import { AuthContextProvider, useAuthContext } from '../AuthContext';
 import { useGetRole as useRoleQuery } from '~/data-provider/roles';
-import { clearLogoutIntent } from '~/utils/logout';
 import store from '~/store';
 
 beforeEach(() => {
@@ -1781,11 +1781,14 @@ describe('AuthContextProvider: bounded recovery and explicit exit', () => {
   it('receives another tab logout intent and ignores its own in-flight refresh response', () => {
     const view = renderProviderLive();
     const late = refreshOptions();
+    const passkey = mockCapturedAuthContext!.beginPasskeySignIn('manual')!;
     act(() =>
       window.dispatchEvent(
         new StorageEvent('storage', { key: 'lc:auth:logout-intent', newValue: 'exit-event' }),
       ),
     );
+    expect(passkey.isCurrent()).toBe(false);
+    expect(passkey.accept()).toBe(false);
     act(() => late.onSuccess({ token: 'late', user: { id: 'old' } }));
     act(() =>
       mockCapturedAuthContext?.completeAuthentication('stale-completion', { id: 'old' } as never),
@@ -1822,6 +1825,79 @@ describe('AuthContextProvider: bounded recovery and explicit exit', () => {
     expect(mockCapturedAuthContext?.token).toBe('token-b');
     expect(mockNavigate).toHaveBeenCalledTimes(afterFreshLogin);
     expect(tokenHeader).not.toHaveBeenCalledWith('old-completion');
+  });
+
+  it('allows the current passkey login to continue through a second factor after logout', () => {
+    publishLogoutIntent();
+    const view = renderProviderLive();
+    const passkey = mockCapturedAuthContext!.beginPasskeySignIn('manual')!;
+    expect(isLogoutSuppressed()).toBe(true);
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(passkey.isCurrent()).toBe(true);
+    expect(passkey.accept()).toBe(true);
+    expect(passkey.isCurrent()).toBe(false);
+    expect(passkey.accept()).toBe(false);
+    expect(isLogoutSuppressed()).toBe(false);
+    expect(view.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+    act(() => mockCapturedAuthContext!.completeAuthentication('fresh', { id: 'new' } as TUser));
+    expect(mockCapturedAuthContext?.user?.id).toBe('new');
+    expect(view.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
+  });
+
+  it('rejects passkey results overtaken by another login or a later logout', () => {
+    renderProvider();
+    const earlier = mockCapturedAuthContext!.beginPasskeySignIn('autofill')!;
+    act(() => mockCapturedAuthContext?.login({ email: 'second@example.com', password: 'example' }));
+    expect(earlier.isCurrent()).toBe(false);
+    expect(earlier.accept()).toBe(false);
+    const next = mockCapturedAuthContext!.beginPasskeySignIn('manual')!;
+    act(() => mockCapturedAuthContext?.logout());
+    expect(next.isCurrent()).toBe(false);
+    expect(next.accept()).toBe(false);
+    expect(isLogoutSuppressed()).toBe(true);
+    expect(mockCapturedAuthContext?.isAuthenticated).toBe(false);
+  });
+
+  it('keeps a password challenge current when passkey autofill mounts or returns late', () => {
+    renderProvider();
+    const old = mockCapturedAuthContext!.beginPasskeySignIn('autofill')!;
+    act(() => mockCapturedAuthContext?.login({ email: 'new@example.com', password: 'example' }));
+    expect(mockCapturedAuthContext!.beginPasskeySignIn('autofill')).toBeNull();
+    expect(old.isCurrent()).toBe(false);
+    const password = mockLoginAttempts.at(-1)!;
+    act(() => password.onSuccess({ twoFAPending: true, tempToken: 'challenge' }));
+    expect(old.accept()).toBe(false);
+    expect(mockNavigate).toHaveBeenLastCalledWith('/login/2fa?tempToken=challenge', {
+      replace: true,
+    });
+  });
+
+  it.each([
+    { setup: false, path: '/login/2fa?tempToken=challenge' },
+    { setup: true, path: '/login/2fa/setup' },
+  ])('allows fresh autofill when returning from $path', ({ setup, path }) => {
+    const view = renderProvider();
+    act(() => mockCapturedAuthContext?.login({ email: 'new@example.com', password: 'example' }));
+    const password = mockLoginAttempts.at(-1)!;
+    expect(mockCapturedAuthContext!.beginPasskeySignIn('autofill')).toBeNull();
+    act(() =>
+      password.onSuccess({ twoFAPending: true, twoFASetupRequired: setup, tempToken: 'challenge' }),
+    );
+    expect(mockNavigate).toHaveBeenCalledWith(path, { replace: true });
+    if (setup) expect(readTwoFactorSetupToken()).toBe('challenge');
+
+    // Cancelling returns to the login form under the same AuthContextProvider.
+    clearTwoFactorSetupToken();
+    window.history.replaceState({}, '', '/login');
+    view.rerenderProvider();
+    const fresh = mockCapturedAuthContext!.beginPasskeySignIn('autofill');
+    expect(fresh?.isCurrent()).toBe(true);
+    act(() => password.onSuccess({ twoFASetupRequired: true, tempToken: 'stale' }));
+    act(() => password.onError(response(401)));
+    expect(readTwoFactorSetupToken()).toBeFalsy();
+    expect(mockNavigate).toHaveBeenCalledTimes(1);
+    expect(fresh?.accept()).toBe(true);
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
   });
 
   it('does not bootstrap authentication after reload of a failed exit', () => {

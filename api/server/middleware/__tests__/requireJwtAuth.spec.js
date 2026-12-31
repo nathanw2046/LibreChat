@@ -13,6 +13,7 @@ const jwt = require('jsonwebtoken');
 // ── Mocks ──────────────────────────────────────────────────────────────
 
 let mockPassportError = null;
+const mockPassportLookup = jest.fn();
 let mockRegisteredStrategies = new Set(['jwt']);
 /** The post-mint retirement read; defaults to an account no recovery has touched. */
 let mockGetUserById = jest.fn(async () => ({}));
@@ -31,6 +32,7 @@ jest.mock('passport', () => ({
   _strategy: jest.fn((strategy) => (mockRegisteredStrategies.has(strategy) ? {} : undefined)),
   authenticate: jest.fn((strategy, _options, callback) => {
     return (req, _res, _done) => {
+      mockPassportLookup(strategy, require('@librechat/data-schemas').getTenantId());
       if (mockPassportError) {
         return callback(mockPassportError);
       }
@@ -52,6 +54,8 @@ jest.mock('@librechat/data-schemas', () => {
   const { AsyncLocalStorage } = require('async_hooks');
   const tenantStorage = new AsyncLocalStorage();
   return {
+    SYSTEM_TENANT_ID: '__SYSTEM__',
+    isReservedTenantId: (value) => value === '_',
     getTenantId: () => tenantStorage.getStore()?.tenantId,
     getUserId: () => tenantStorage.getStore()?.userId,
     getRequestId: () => tenantStorage.getStore()?.requestId,
@@ -81,9 +85,9 @@ jest.mock('@librechat/api', () => {
     normalizeContextValue(req.headers?.['x-correlation-id']);
   return {
     isEnabled: jest.fn(() => false),
+    withJwtAuthTenant: actualApi.withJwtAuthTenant,
     enterpriseAccess: actualApi.enterpriseAccess,
     createRequiredTwoFactorGate: actualApi.createRequiredTwoFactorGate,
-    enterpriseAccess: actualApi.enterpriseAccess,
     createTermsAcceptanceGate: actualApi.createTermsAcceptanceGate,
     createTermsRouteGate: actualApi.createTermsRouteGate,
     afterTermsGate: actualApi.afterTermsGate,
@@ -131,7 +135,7 @@ jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
 }));
 jest.mock('~/server/services/OpenIDRequestSession', () =>
   jest.fn(() => ({
-    hydrate: (_req, _res, _next, onSuccess) => onSuccess(),
+    hydrate: jest.fn((_req, _res, _next, onSuccess) => onSuccess()),
   })),
 );
 
@@ -140,8 +144,9 @@ jest.mock('~/server/services/OpenIDRequestSession', () =>
 const requireJwtAuth = require('../requireJwtAuth');
 const createOpenIDRequestSession = require('~/server/services/OpenIDRequestSession');
 const injectedNativeAuth = createOpenIDRequestSession.mock.calls[0][0];
+const hydrate = createOpenIDRequestSession.mock.results[0].value.hydrate;
 const { requireRumProxyAuth } = requireJwtAuth;
-const { getTenantId, getUserId, logger } = require('@librechat/data-schemas');
+const { getTenantId, getUserId, logger, tenantStorage } = require('@librechat/data-schemas');
 const {
   isEnabled,
   clearCloudFrontCookies,
@@ -230,6 +235,135 @@ describe('requireJwtAuth tenant context chaining', () => {
     expect(err).toBeInstanceOf(Error);
     expect(err.message).toBe('JWT signature invalid');
     expect(getTenantId()).toBeUndefined();
+  });
+
+  it('binds the authenticated tenant and account before hydrating an OpenID family', async () => {
+    let actual;
+    hydrate.mockImplementationOnce((_req, _res, _next, onSuccess) => {
+      actual = [getTenantId(), getUserId()];
+      return onSuccess();
+    });
+    await runAuth({ id: 'member-a', tenantId: 'tenant-a', role: 'user' });
+    expect(actual).toEqual(['tenant-a', 'member-a']);
+  });
+
+  describe('strict OpenID tenant resolution', () => {
+    const originalEnv = process.env;
+    const request = (header) =>
+      mockReq(
+        { id: 'user-openid', provider: 'openid', tenantId: 'tenant-a' },
+        {
+          headers: {
+            cookie: `token_provider=openid; openid_user_id=${signedOpenIdUserCookie()}`,
+            'x-tenant-id': header,
+          },
+        },
+      );
+
+    beforeEach(() => {
+      process.env = {
+        ...originalEnv,
+        TENANT_ISOLATION_STRICT: 'true',
+        TRUST_TENANT_HEADER: 'true',
+      };
+      isEnabled.mockReturnValue(true);
+      mockRegisteredStrategies.add('openidJwt');
+    });
+
+    afterEach(() => {
+      process.env = originalEnv;
+    });
+
+    it('scopes the initial user lookup, then binds the verified account for family hydration', () => {
+      const next = jest.fn();
+      hydrate.mockImplementationOnce((_req, _res, _next, onSuccess) => {
+        expect([getTenantId(), getUserId()]).toEqual(['tenant-a', 'user-openid']);
+        return onSuccess();
+      });
+      requireJwtAuth(request(' tenant-a '), mockRes(), next);
+      expect(mockPassportLookup).toHaveBeenCalledWith('openidJwt', 'tenant-a');
+      expect(hydrate).toHaveBeenCalledTimes(1);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(getTenantId()).toBeUndefined();
+    });
+
+    it.each(['context', 'request'])('preserves a tenant resolved by the %s', (source) => {
+      const req = request('tenant-b');
+      const next = jest.fn();
+      if (source === 'context') {
+        tenantStorage.run({ tenantId: 'tenant-a' }, () => requireJwtAuth(req, mockRes(), next));
+      } else {
+        req.tenantId = 'tenant-a';
+        requireJwtAuth(req, mockRes(), next);
+      }
+      expect(mockPassportLookup).toHaveBeenCalledWith('openidJwt', 'tenant-a');
+      expect(next).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      [undefined, true, 403],
+      ['tenant-a', false, 403],
+      ['not a tenant', true, 403],
+      ['__SYSTEM__', true, 403],
+      ['_', true, 400],
+    ])('refuses an unresolved tenant (%s, trusted=%s) before lookup', (header, trust, status) => {
+      if (!trust) delete process.env.TRUST_TENANT_HEADER;
+      const res = mockRes();
+      const next = jest.fn();
+      requireJwtAuth(request(header), res, next);
+      expect(res.status).toHaveBeenCalledWith(status);
+      expect(mockPassportLookup).not.toHaveBeenCalled();
+      expect(hydrate).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('rejects a principal outside the resolved tenant before family hydration', () => {
+      const res = mockRes();
+      const next = jest.fn();
+      requireJwtAuth(request('tenant-b'), res, next);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.json).toHaveBeenCalledWith({ message: 'Unauthorized', code: 'TENANT_MISMATCH' });
+      expect(hydrate).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('keeps the native JWT lookup independent of the OpenID tenant header', () => {
+      const next = jest.fn();
+      requireJwtAuth(mockReq({ id: 'local', tenantId: 'tenant-a' }), mockRes(), next);
+      expect(mockPassportLookup).toHaveBeenCalledWith('jwt', undefined);
+      expect(next).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['tenant-a', 'tenant-b'])(
+      'checks a fallback JWT against the original tenant (%s)',
+      (tenantId) => {
+        const req = request('tenant-a');
+        req._mockStrategies = {
+          openidJwt: { user: false },
+          jwt: { user: { id: 'local', provider: 'local', tenantId } },
+        };
+        const res = mockRes();
+        const next = jest.fn();
+        requireJwtAuth(req, res, next);
+        expect(mockPassportLookup.mock.calls).toEqual([
+          ['openidJwt', 'tenant-a'],
+          ['jwt', 'tenant-a'],
+        ]);
+        if (tenantId === 'tenant-a') {
+          expect(req.authStrategy).toBe('jwt');
+          expect(hydrate).toHaveBeenCalledTimes(1);
+          expect(next).toHaveBeenCalledTimes(1);
+        } else {
+          expect(res.status).toHaveBeenCalledWith(401);
+          expect(res.json).toHaveBeenCalledWith({
+            message: 'Unauthorized',
+            code: 'TENANT_MISMATCH',
+          });
+          expect(hydrate).not.toHaveBeenCalled();
+          expect(next).not.toHaveBeenCalled();
+        }
+      },
+    );
   });
 
   it('sets ALS tenant context after passport auth succeeds', async () => {
