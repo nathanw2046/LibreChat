@@ -164,6 +164,49 @@ test('PR and nightly matrices preserve both registered-email change modes on one
   );
 });
 
+function selectedLanes(step, matrix) {
+  return matrix.include.filter((lane) =>
+    condition(
+      step.if,
+      { matrix: lane },
+      {
+        cancelled: () => false,
+        startsWith: (value, prefix) => value.startsWith(prefix),
+      },
+    ),
+  );
+}
+
+test('Redis collection checks run once per transport matrix', () => {
+  const check = shards.steps.find((step) =>
+    step.run?.includes('node --test e2e/mock-config.test.mjs'),
+  );
+  assert.ok(check);
+  assert.equal(shards.env.E2E_STREAM_STORE, '${{ matrix.stream_store }}');
+  const transport = shards.steps.find((step) => step.if === "matrix.suite == 'transport'");
+  assert.match(transport.run, /--config=e2e\/playwright\.config\.redis\.ts/);
+  for (const matrix of [prMatrix, ...defaults]) {
+    assert.deepEqual(
+      selectedLanes(check, matrix),
+      matrix.include.filter((lane) => lane.suite === 'transport' && lane.shard === '1/2'),
+    );
+  }
+});
+
+test('enforced model checks run on one memory shard without changing the base profile', () => {
+  const steps = shards.steps.filter((step) => step.env?.E2E_MODEL_SPECS_ENFORCE === 'true');
+  assert.equal(steps.length, 1);
+  const [step] = steps;
+  assert.equal(shards.env.E2E_MODEL_SPECS_ENFORCE, undefined);
+  assert.match(step.run, /enforced-model-specs\.spec\.ts/);
+  for (const matrix of [prMatrix, ...defaults]) {
+    assert.deepEqual(
+      selectedLanes(step, matrix).map((lane) => lane.name),
+      ['memory, shard 1/15'],
+    );
+  }
+});
+
 test('manual PR coverage opts into the PR fallback matrix without bypassing the PR author gate', () => {
   assert.deepEqual(workflow.on.workflow_dispatch.inputs.coverage.options, ['full', 'pr']);
   assert.deepEqual(resolve(manual, { inputs: { coverage: 'pr' } }).matrix, prMatrix);

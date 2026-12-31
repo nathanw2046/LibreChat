@@ -46,3 +46,27 @@ test('mock config keeps the HTTP MCP URL aligned with its fixture port', () => {
     );
   }
 });
+
+test('the Redis transport lane collects both account cache invalidation scenarios', () => {
+  const result = spawnSync(
+    process.execPath,
+    [
+      require.resolve('@playwright/test/cli'),
+      'test',
+      '--config=e2e/playwright.config.redis.ts',
+      '--list',
+      '--reporter=list',
+      'delete-user-cli.spec.ts',
+      'reset-password.spec.ts',
+    ],
+    {
+      cwd: root,
+      env: { ...process.env, E2E_STREAM_STORE: 'redis' },
+      encoding: 'utf8',
+      timeout: 30000,
+    },
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /@scenario:cli-reset-fences-stale-cache-writes\b/);
+  assert.match(result.stdout, /@scenario:cli-delete-user-evicts-favorite-holders\b/);
+});

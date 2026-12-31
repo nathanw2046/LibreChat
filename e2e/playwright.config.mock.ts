@@ -538,6 +538,11 @@ Object.assign(process.env, baseEnv);
 neutralizeDotenvSecrets(path.resolve(rootPath, '.env'), preservedCredentialEnvKeys);
 
 export default defineConfig({
+  // Workspace links resolve outside node_modules. Let Node load the compiled
+  // backend bundles during cleanup without transpiling them in every worker.
+  build: {
+    external: ['**/packages/api/dist/index.cjs', '**/packages/data-schemas/dist/index.cjs'],
+  },
   globalSetup: require.resolve('./setup/global-setup'),
   globalTeardown: require.resolve('./setup/global-teardown.mock'),
   testDir: 'specs/mock/',
