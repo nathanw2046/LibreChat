@@ -424,10 +424,9 @@ jobs:
         env:
           CI: 'true'
           E2E_SKIP: ${{ needs.codegraph_select.outputs.e2e_skip }}
-          # Seconds of work memory shard 1 does after its suite (both registered-email profiles
-          # and the title ownership regressions), so the plan hands it that much less of the
-          # suite. Every lane of one store plans with the same value, so they agree.
-          E2E_SHARD_RESERVE: ${{ matrix.stream_store == 'memory' && '1:130' || '' }}
+          # Reserve time for both email profiles, title ownership and enforced model specs on
+          # memory shard 1. Every shard must use the same plan to cover every file once.
+          E2E_SHARD_RESERVE: ${{ matrix.stream_store == 'memory' && '1:195' || '' }}
           # The run's one copy of the recorded timings; empty when `shard_timings` found none.
           E2E_SHARD_TIMINGS: ${{ needs.shard_timings.outputs.timings }}
         # Shards are planned by recorded duration, not test count: Playwright lists the suite,
@@ -458,6 +457,10 @@ jobs:
             --skip "$E2E_SKIP" \
             --out e2e/.generated/shard-tests.txt
           npx playwright test --config=e2e/playwright.config.mock.ts --test-list=e2e/.generated/shard-tests.txt
+
+      - name: Verify Redis transport collects shared cache checks
+        if: matrix.suite == 'transport' && startsWith(matrix.shard, '1/')
+        run: node --test e2e/mock-config.test.mjs
 
       - name: Run Redis stream transport e2e
         if: matrix.suite == 'transport'
@@ -508,25 +511,39 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-      - name: Run first-turn title ownership regressions
+      - name: Run first-turn title ownership and sidebar regressions
         if: ${{ !cancelled() && matrix.stream_store == 'memory' && startsWith(matrix.shard, '1/') }}
         env:
           CI: 'true'
           E2E_TITLE_CONVO: 'true'
         run: >-
           npx playwright test --config=e2e/playwright.config.mock.ts
-          conversation-management.spec.ts --grep 'first-turn|final-title polling'
+          conversation-management.spec.ts scenarios/stream-events.spec.ts
+          --grep 'first-turn|final-title polling|@scenario:generated-title-names-new-conversation'
           --reporter=line,e2e/reporters/retried.mjs
           --output=e2e/specs/.test-results/title-ownership
 
-      - name: Upload title ownership diagnostics
+      - name: Run enforced model spec regressions
+        if: ${{ !cancelled() && matrix.stream_store == 'memory' && startsWith(matrix.shard, '1/') }}
+        env:
+          CI: 'true'
+          E2E_MODEL_SPECS_ENFORCE: 'true'
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/enforced-model-specs.json
+        run: |
+          npx playwright test --config=e2e/playwright.config.mock.ts enforced-model-specs.spec.ts \
+            --reporter=line,json,e2e/reporters/retried.mjs --output=e2e/specs/.test-results/enforced-model-specs
+          jq -e '.stats | .expected >= 2 and .skipped == 0 and .flaky == 0 and .unexpected == 0' "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+
+      - name: Upload title ownership and enforced model diagnostics
         if: ${{ always() && matrix.stream_store == 'memory' && startsWith(matrix.shard, '1/') }}
         timeout-minutes: 3
         continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
           name: playwright-title-ownership-${{ matrix.artifact }}
-          path: e2e/specs/.test-results/title-ownership/**
+          path: |
+            e2e/specs/.test-results/title-ownership/**
+            e2e/specs/.test-results/enforced-model-specs/**
           retention-days: 7
           if-no-files-found: ignore
 

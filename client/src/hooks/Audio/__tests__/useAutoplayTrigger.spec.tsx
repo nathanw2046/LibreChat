@@ -56,6 +56,28 @@ describe('useAutoplayTrigger', () => {
     expect(renderTrigger(assistantMessage).current.shouldPlay).toBe(true);
   });
 
+  it('keeps a length-limited answer eligible for playback', () => {
+    const result = renderTrigger({
+      ...assistantMessage,
+      unfinished: true,
+      finish_reason: String(Constants.OUTPUT_LENGTH_FINISH_REASON),
+    });
+
+    expect(result.current.shouldPlay).toBe(true);
+  });
+
+  it('does not automatically play a request rejection notice', () => {
+    const result = renderTrigger({
+      ...assistantMessage,
+      text: '',
+      content: [{ type: ContentTypes.TEXT, text: 'The attachment could not be processed.' }],
+      unfinished: true,
+      finish_reason: 'request_rejected',
+    });
+
+    expect(result.current.shouldPlay).toBe(false);
+  });
+
   /** A turn stopped mid-reasoning persists its reasoning as `text` beside the parts; playing
    *  it would open a server stream with nothing to speak. */
   it('does not play a stopped turn that only reasoned', () => {

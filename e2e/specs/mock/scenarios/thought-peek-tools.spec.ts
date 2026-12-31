@@ -1,22 +1,15 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { NEW_CHAT_PATH, messagesView, selectMockEndpoint, sendMessage } from '../helpers';
+import {
+  selectEphemeralMCP,
+  NEW_CHAT_PATH,
+  messagesView,
+  selectMockEndpoint,
+  sendMessage,
+} from '../helpers';
 
 const ENDPOINT = { label: 'Mock Provider F', model: 'mock-model-f' };
-const MCP_SERVER_TITLE = 'E2E Memory';
 const uniqueLabel = () => `peek-${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
-
-async function enableMemoryServer(page: Page) {
-  await page.getByRole('button', { name: 'Attach and tools' }).click();
-  const item = page
-    .getByRole('dialog', { name: 'Attach and tools' })
-    .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) });
-  await expect(item).toBeVisible();
-  await item.click();
-  await expect(item).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('listitem', { name: MCP_SERVER_TITLE, exact: true })).toBeVisible();
-}
 
 /**
  * Counts every time the peek comes on screen in the conversation from now on, read back through
@@ -87,7 +80,7 @@ test.describe('streaming thought peek', () => {
     if (!(await trigger.textContent())?.includes(ENDPOINT.model)) {
       await selectMockEndpoint(page, ENDPOINT);
     }
-    await enableMemoryServer(page);
+    await selectEphemeralMCP(page);
     const toolRun = await countPeeks(page);
     const second = await sendMessage(page, `E2E_TOOL_THEN_THINK_REPLY:${afterTool}`);
     expect(second.ok()).toBeTruthy();

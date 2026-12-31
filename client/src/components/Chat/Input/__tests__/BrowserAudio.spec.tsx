@@ -197,6 +197,32 @@ describe('BrowserAudio autoplay', () => {
     expect(spoken).toEqual([]);
   });
 
+  it('does not speak or acknowledge an empty completed answer', async () => {
+    renderBrowserAudio({ messages: [{ ...assistantMessage, text: '', unfinished: false }] });
+    await settle();
+
+    expect(spoken).toEqual([]);
+    expect(screen.getByTestId('played-run')).toHaveTextContent('none');
+  });
+
+  it('does not speak the notice attached to a missing final answer', async () => {
+    renderBrowserAudio({
+      messages: [
+        {
+          ...assistantMessage,
+          text: '',
+          unfinished: true,
+          finish_reason: 'missing_final_answer',
+          content: [{ type: ContentTypes.TEXT, text: 'The model did not produce a final answer.' }],
+        },
+      ],
+    });
+    await settle();
+
+    expect(spoken).toEqual([]);
+    expect(screen.getByTestId('played-run')).toHaveTextContent('none');
+  });
+
   /** A turn stopped mid-reasoning persists its reasoning as `text` beside the parts. */
   it('does not autoplay a stopped turn that only reasoned', async () => {
     renderBrowserAudio({

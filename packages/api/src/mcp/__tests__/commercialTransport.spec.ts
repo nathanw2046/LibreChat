@@ -5,7 +5,8 @@ import type { AddressInfo } from 'node:net';
 import { MCPConnection } from '../connection';
 
 test('checks the current MT license before every MCP call on the same connection', async () => {
-  let licensed = true;
+  const allow = { status: 200, body: { commercial: true, allowed: true } };
+  let decision: { status: number; body: { commercial?: boolean; allowed: boolean } } = allow;
   const admissionRequests: Array<{ authorization: string | undefined; payload: unknown }> = [];
   const upstreamCalls: unknown[] = [];
   const summary = { content: [{ type: 'text', text: 'isolated summary' }] };
@@ -21,8 +22,8 @@ test('checks the current MT license before every MCP call on the same connection
     const body: unknown = JSON.parse(Buffer.concat(chunks).toString());
     if (request.url === '/admission') {
       admissionRequests.push({ authorization: request.headers.authorization, payload: body });
-      response.writeHead(licensed ? 200 : 403, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ commercial: true, allowed: licensed }));
+      response.writeHead(decision.status, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(decision.body));
       return;
     }
     if (request.url === '/mcp') {
@@ -66,7 +67,7 @@ test('checks the current MT license before every MCP call on the same connection
     expect(upstreamCalls).toEqual([call]);
     expect(onMessage).toHaveBeenCalledWith({ jsonrpc: '2.0', id: call.id, result: summary });
 
-    licensed = false;
+    decision = { status: 403, body: { commercial: true, allowed: false } };
     await expect(transport.send({ ...call, id: 2 })).rejects.toMatchObject({
       status: 403,
       statusCode: 403,
@@ -79,6 +80,38 @@ test('checks the current MT license before every MCP call on the same connection
         payload: { subject: 'librechat', commercial: true },
       })),
     );
+
+    // A previous grant must never bridge an outage or an incomplete decision.
+    for (const [index, invalid] of [
+      { status: 503, body: allow.body },
+      { status: 200, body: { allowed: true } },
+      { status: 200, body: { commercial: true, allowed: false } },
+    ].entries()) {
+      decision = invalid;
+      await expect(transport.send({ ...call, id: 3 + index })).rejects.toMatchObject({
+        status: 503,
+        statusCode: 503,
+      });
+      expect(upstreamCalls).toEqual([call]);
+      expect(onMessage).toHaveBeenCalledTimes(1);
+    }
+
+    decision = allow;
+    const retry = { ...call, id: 6 };
+    await transport.send(retry);
+    expect(admissionRequests).toHaveLength(6);
+    expect(upstreamCalls).toEqual([call, retry]);
+    expect(onMessage).toHaveBeenCalledTimes(2);
+    expect(onMessage).toHaveBeenLastCalledWith({ jsonrpc: '2.0', id: retry.id, result: summary });
+
+    delete process.env.MT_ADMISSION_TOKEN;
+    await expect(transport.send({ ...call, id: 7 })).rejects.toMatchObject({
+      status: 503,
+      statusCode: 503,
+    });
+    expect(admissionRequests).toHaveLength(6);
+    expect(upstreamCalls).toEqual([call, retry]);
+    expect(onMessage).toHaveBeenCalledTimes(2);
   } finally {
     await transport.close();
     await new Promise<void>((resolve, reject) =>

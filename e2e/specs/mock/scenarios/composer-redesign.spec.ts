@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import { openAgentBuilder } from '../agents.helpers';
 import {
   messagesView,
@@ -33,6 +34,21 @@ async function openComposer(page: Page) {
 }
 
 test.describe('composer redesign contracts', () => {
+  for (const mode of ['light', 'dark'] as const) {
+    test(`the selected thinking option is accessible in ${mode} mode @scenario:thinking-option-contrast-${mode}`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: mode });
+      await openComposer(page);
+      await page.getByRole('button', { name: /^Thinking: / }).press('Enter');
+      const dialog = page.getByRole('dialog', { name: /^Thinking: / });
+      await expect(dialog.getByRole('button', { pressed: true })).toBeVisible();
+      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${mode}\\b`));
+      const scan = await new AxeBuilder({ page }).analyze();
+      expect(scan.violations).toEqual([]);
+    });
+  }
+
   test('Composer hint names the interrupt default @scenario:composer-hint-names-the-interrupt-default', async ({
     page,
   }) => {

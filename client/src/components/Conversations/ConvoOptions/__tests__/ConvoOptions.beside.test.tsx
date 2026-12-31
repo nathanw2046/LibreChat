@@ -39,12 +39,14 @@ function setup({
   conversationId = 'conversation-2',
   isActiveConvo = false,
   isArchived = false,
+  isUnseen = false,
   toggleNav,
 }: {
   available?: boolean;
   conversationId?: string;
   isActiveConvo?: boolean;
   isArchived?: boolean;
+  isUnseen?: boolean;
   toggleNav?: (afterSlide?: () => void) => void;
 } = {}) {
   const store = createStore();
@@ -52,8 +54,9 @@ function setup({
   store.set(sideChatBesideAtom, available ? { conversationId: 'conversation-1' } : null);
   const showToast = jest.fn();
   const setIsPopoverActive = jest.fn();
+  const renameHandler = jest.fn();
   const chat = { index: 0, conversation: null, setConversation: jest.fn() };
-  render(
+  const menu = (unseen: boolean, open = true) => (
     <Provider store={store}>
       <ToastContext.Provider value={{ showToast }}>
         <ChatContext.Provider value={chat as never}>
@@ -61,18 +64,21 @@ function setup({
             conversationId={conversationId}
             title="An earlier chat"
             isArchived={isArchived}
+            isUnseen={unseen}
             retainView={jest.fn()}
             toggleNav={toggleNav}
-            renameHandler={jest.fn()}
-            isPopoverActive={true}
+            renameHandler={renameHandler}
+            isPopoverActive={open}
             setIsPopoverActive={setIsPopoverActive}
             isActiveConvo={isActiveConvo}
           />
         </ChatContext.Provider>
       </ToastContext.Provider>
-    </Provider>,
+    </Provider>
   );
-  return { store, showToast, setIsPopoverActive };
+  const { rerender } = render(menu(isUnseen));
+  const updateMenu = (unseen: boolean, open = true) => rerender(menu(unseen, open));
+  return { store, showToast, setIsPopoverActive, renameHandler, updateMenu };
 }
 
 const openBeside = () => screen.findByRole('menuitem', { name: OPEN_BESIDE });
@@ -93,6 +99,43 @@ describe('ConvoOptions open beside', () => {
     expect(mockGetConversation).toHaveBeenCalledWith('conversation-2');
     expect(setIsPopoverActive).toHaveBeenCalledWith(false);
     expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it('keeps the focused action under the pointer when a background reply becomes unread', async () => {
+    mockGetConversation.mockResolvedValue(record);
+    const { store, renameHandler, updateMenu } = setup();
+    const item = await openBeside();
+    const actions = screen.getAllByRole('menuitem');
+    const mark = screen.getByRole('menuitem', { name: 'Mark as unread' });
+    act(() => item.focus());
+    expect(item).toHaveFocus();
+
+    updateMenu(true);
+
+    expect(screen.getByRole('menuitem', { name: OPEN_BESIDE })).toBe(item);
+    expect(screen.getAllByRole('menuitem')[actions.indexOf(item)]).toBe(item);
+    expect(item).toHaveFocus();
+    expect(mark).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(item);
+    await waitFor(() => expect(store.get(sideChatAtom)).toEqual({ conversation: record }));
+    expect(renameHandler).not.toHaveBeenCalled();
+    expect(mockGetConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the next opening to insert a newly available mark-as-unread action', async () => {
+    const { updateMenu } = setup({ isUnseen: true });
+    const item = await openBeside();
+    const mark = () => screen.queryByRole('menuitem', { name: 'Mark as unread' });
+    expect(mark()).toBeNull();
+
+    updateMenu(false);
+    expect(mark()).toBeNull();
+    expect(screen.getByRole('menuitem', { name: OPEN_BESIDE })).toBe(item);
+
+    updateMenu(false, false);
+    await waitFor(() => expect(item).not.toBeInTheDocument());
+    updateMenu(false);
+    expect(await screen.findByRole('menuitem', { name: 'Mark as unread' })).toBeEnabled();
   });
 
   it.each([

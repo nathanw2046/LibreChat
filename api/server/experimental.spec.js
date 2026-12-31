@@ -139,9 +139,10 @@ describe('Experimental server configuration', () => {
 
   it('boots from librechat.yaml only, like the standard entry, so `__base__` overrides never reach worker-wide state', () => {
     const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+    const baseRead = 'await getAppConfig({ baseOnly: true })';
     for (const entrypoint of [source, standard]) {
       const reads = entrypoint.match(/await getAppConfig\([^)]*\)/g);
-      expect(reads).toEqual(['await getAppConfig({ baseOnly: true })']);
+      expect(reads).toEqual(entrypoint === standard ? [baseRead, baseRead] : [baseRead]);
       const readIndex = entrypoint.indexOf(
         'const appConfig = await getAppConfig({ baseOnly: true });',
       );
@@ -160,6 +161,12 @@ describe('Experimental server configuration', () => {
       'expiredFileSweep.configure({ appConfig, loadAppConfig: getAppConfig });',
     );
     expect(source).not.toContain('baseAppConfig');
+    const reload = standard.indexOf('onReloadSuccess: () =>');
+    expect(reload).toBeGreaterThan(standard.indexOf('const server = app.listen'));
+    expect(standard.lastIndexOf(baseRead)).toBeGreaterThan(reload);
+    expect(standard.slice(reload)).toMatch(
+      /const freshAppConfig = await getAppConfig\(\{ baseOnly: true \}\);\s+await updateInterfacePermissions\(\{\s+appConfig: freshAppConfig,/,
+    );
   });
 
   it('matches the standard server pre-authentication tenant routes', () => {

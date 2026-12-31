@@ -1,24 +1,31 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { clearTwoFactorSetupToken, readTwoFactorSetupToken } from 'librechat-data-provider';
+import { clearLogoutIntent, publishLogoutIntent } from '~/utils/logout';
 import { usePasskeySignIn } from '../usePasskey';
 
 type Deferred = {
   promise: Promise<unknown>;
+  resolve: (value: unknown) => void;
   reject: (error: unknown) => void;
 };
 
 function deferred(): Deferred {
+  let resolve: (value: unknown) => void = () => undefined;
   let reject: (error: unknown) => void = () => undefined;
-  const promise = new Promise((_resolve, rejectPromise) => {
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
     reject = rejectPromise;
   });
-  return { promise, reject };
+  return { promise, resolve, reject };
 }
 
 let mockWebAuthnImportError: Error | undefined;
 const mockStartAuthentication = jest.fn();
 const mockGetPasskeyLoginOptions = jest.fn();
 const mockVerifyPasskeyLogin = jest.fn();
+const mockBegin = jest.fn();
+const mockIsCurrent = jest.fn();
+const mockAccept = jest.fn();
 const mockShowToast = jest.fn();
 const mockNavigate = jest.fn();
 const mockLocalize = (key: string) => key;
@@ -61,14 +68,24 @@ jest.mock('~/data-provider', () => ({
   useRegisterPasskeyMutation: () => ({ mutateAsync: jest.fn() }),
 }));
 
+jest.mock('~/hooks/AuthContext', () => ({
+  AuthContext: jest
+    .requireActual('react')
+    .createContext({ beginPasskeySignIn: (mode: string) => mockBegin(mode) }),
+}));
+
 describe('usePasskeySignIn', () => {
   afterEach(() => {
+    clearLogoutIntent();
     mockWebAuthnImportError = undefined;
     delete window.__lcRecoverStaleAssets;
     delete window.__lcStaleAssetRecoveryPending;
   });
   beforeEach(() => {
     jest.clearAllMocks();
+    mockIsCurrent.mockReturnValue(true);
+    mockBegin.mockReturnValue({ isCurrent: mockIsCurrent, accept: mockAccept });
+    mockAccept.mockReturnValue(true);
     Object.defineProperty(window, 'PublicKeyCredential', {
       configurable: true,
       value: function PublicKeyCredential() {},
@@ -105,11 +122,13 @@ describe('usePasskeySignIn', () => {
 
     const { result } = renderHook(() => usePasskeySignIn({ enabled: true }));
     await waitFor(() => expect(mockStartAuthentication).toHaveBeenCalledTimes(1));
+    expect(mockBegin).toHaveBeenCalledTimes(1);
 
     act(() => {
       void result.current.signIn();
     });
     await waitFor(() => expect(mockStartAuthentication).toHaveBeenCalledTimes(2));
+    expect(mockBegin).toHaveBeenCalledTimes(2);
     expect(result.current.isSigningIn).toBe(true);
 
     await act(async () => {
@@ -123,6 +142,51 @@ describe('usePasskeySignIn', () => {
     });
     expect(mockGetPasskeyLoginOptions).toHaveBeenCalledTimes(2);
     expect(mockStartAuthentication).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['manual', 'autofill'])(
+    'does not verify a %s credential returned after another login or logout',
+    async (mode) => {
+      const ceremony = deferred();
+      mockStartAuthentication.mockImplementation(({ useBrowserAutofill }) =>
+        useBrowserAutofill && mode === 'manual' ? deferred().promise : ceremony.promise,
+      );
+      const { result } = renderHook(() => usePasskeySignIn({ enabled: true }));
+      await waitFor(() => expect(mockStartAuthentication).toHaveBeenCalledTimes(1));
+      if (mode === 'manual') {
+        act(() => {
+          void result.current.signIn();
+        });
+        await waitFor(() => expect(mockStartAuthentication).toHaveBeenCalledTimes(2));
+      }
+      expect(mockBegin).toHaveBeenLastCalledWith(mode);
+      mockIsCurrent.mockReturnValue(false);
+      await act(async () => {
+        ceremony.resolve({ id: 'superseded' });
+        await ceremony.promise;
+      });
+      expect(mockVerifyPasskeyLogin).not.toHaveBeenCalled();
+      expect(mockAccept).not.toHaveBeenCalled();
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(mockShowToast).not.toHaveBeenCalled();
+      expect(result.current.isSigningIn).toBe(false);
+    },
+  );
+
+  it('ignores an autofill verification error after another sign-in takes over', async () => {
+    const verification = deferred();
+    mockStartAuthentication.mockResolvedValue({ id: 'autofill' });
+    mockVerifyPasskeyLogin.mockReturnValue(verification.promise);
+    const { result } = renderHook(() => usePasskeySignIn({ enabled: true }));
+    await waitFor(() => expect(mockVerifyPasskeyLogin).toHaveBeenCalledTimes(1));
+    mockIsCurrent.mockReturnValue(false);
+    await act(async () => {
+      verification.reject(new Error('late rejection'));
+      await verification.promise.catch(() => undefined);
+    });
+    expect(mockShowToast).not.toHaveBeenCalled();
+    expect(mockAccept).not.toHaveBeenCalled();
+    expect(result.current.isSigningIn).toBe(false);
   });
 
   describe('after the ceremony', () => {
@@ -139,6 +203,34 @@ describe('usePasskeySignIn', () => {
 
     afterEach(() => {
       clearTwoFactorSetupToken();
+    });
+
+    it('requires an explicit gesture for a fresh login after logout', async () => {
+      publishLogoutIntent();
+      await signInWith({ user: { id: 'new' }, token: 'verified' });
+      expect(mockBegin).toHaveBeenCalledTimes(1);
+      expect(mockStartAuthentication).toHaveBeenCalledTimes(1);
+      expect(mockStartAuthentication.mock.calls[0][0].useBrowserAutofill).toBeUndefined();
+      expect(mockAccept).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not stage a challenge from a superseded sign-in', async () => {
+      mockAccept.mockReturnValue(false);
+      await signInWith({ twoFASetupRequired: true, tempToken: 'stale' });
+      expect(mockVerifyPasskeyLogin).toHaveBeenCalledTimes(1);
+      expect(mockAccept).toHaveBeenCalledTimes(1);
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(readTwoFactorSetupToken()).toBeFalsy();
+    });
+
+    it.each([{}, { twoFAPending: true }])('rejects an incomplete response (%p)', async (body) => {
+      await signInWith(body);
+      expect(mockAccept).not.toHaveBeenCalled();
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(mockShowToast).toHaveBeenCalledWith({
+        message: 'com_auth_passkey_error',
+        status: 'error',
+      });
     });
 
     it('sends an account that must enroll to two-factor setup with its credential', async () => {

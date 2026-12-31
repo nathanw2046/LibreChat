@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
 import {
+  selectEphemeralMCP,
   NEW_CHAT_PATH,
   fetchJson,
   getAccessToken,
@@ -12,7 +13,6 @@ import {
 const PHASE_ENDPOINT = { label: 'Mock Provider F', model: 'mock-model-f' };
 const CHILD_LABEL_MODEL = 'mock-label-model';
 const PHASE_LABEL_MODEL = 'mock-phase-label-model';
-const MCP_SERVER_TITLE = 'E2E Memory';
 const LABEL_SERVER = `http://127.0.0.1:${process.env.E2E_LABEL_PORT || '8889'}`;
 const PARENT_LABEL = 'Verified both memory facts across the sequential research phase';
 const FIRST_CHILD_LABEL = 'Recorded the first phase fact in memory';
@@ -81,18 +81,6 @@ async function getLabelRequestsFor(
   label: string,
 ): Promise<LabelRequest[]> {
   return (await getLabelRequests(request)).filter((entry) => entry.prompt.includes(label));
-}
-
-async function selectEphemeralMCP(page: Page) {
-  await page.getByRole('button', { name: 'Attach and tools' }).click();
-  const serverItem = page
-    .getByRole('dialog', { name: 'Attach and tools' })
-    .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) });
-  await expect(serverItem).toBeVisible();
-  await serverItem.click();
-  await expect(serverItem).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('listitem', { name: MCP_SERVER_TITLE, exact: true })).toBeVisible();
 }
 
 function contentPartText(part: PersistedContentPart | null): string {

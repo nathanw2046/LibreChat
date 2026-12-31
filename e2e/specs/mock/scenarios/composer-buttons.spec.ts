@@ -12,9 +12,7 @@ import { expect, test } from '../fixtures';
 /**
  * The composer's own controls (the Thinking pill and its effort rail, the palette rows and
  * their mode chips, the numeric reasoning trigger and the pending steer actions) are drawn by
- * the shared Button. Each keeps the box, ink and fill it had as a local recipe, so these
- * assertions hold on the base as well as on the change; the colors resolve through probes
- * of the semantic utilities, which keeps them true in light and dark mode.
+ * the shared Button. Check the box, ink and fill against semantic utilities in either theme.
  */
 test.describe.configure({ timeout: 120_000 });
 
@@ -100,11 +98,16 @@ test.describe('composer controls on the shared Button', () => {
       fontSize: '12px',
       fontWeight: '400',
     });
+    // Primary ink keeps the small label readable on the selected accent tint.
     await expectPressedPaint(
       page,
       auto,
-      'aria-pressed:bg-accent-primary/15 aria-pressed:text-accent-primary',
+      'aria-pressed:bg-accent-primary/15 aria-pressed:text-text-primary',
     );
+    const selected = await paint(auto);
+    expect(selected.color).toBe(await probeStyle(page, 'text-text-primary', 'color'));
+    await auto.hover();
+    await expect.poll(() => paint(auto)).toEqual(selected);
 
     await auto.click();
     await expect(auto).toHaveAttribute('aria-pressed', 'false');

@@ -3286,7 +3286,8 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       // initializeAgent scopes thread files off req.body.parentMessageId, seeded
       // from the paused user message's parent before initializeClient runs.
       expect(capturedInit.parentMessageId).toBe(THREAD_PARENT_ID);
-      expect(capturedInit.requestBody).toEqual({
+      expect(capturedInit.requestBody).toStrictEqual({
+        text: 'please run the tool',
         messageId: RESPONSE_MSG_ID,
         conversationId: CONVO_ID,
         parentMessageId: USER_MSG_ID,
@@ -3365,7 +3366,36 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       await settled;
       await flush();
 
-      expect(capturedInit.requestBody).toBe(persistedMCPRequestBody);
+      expect(capturedInit.requestBody).not.toBe(persistedMCPRequestBody);
+      expect(capturedInit.requestBody).toStrictEqual({
+        ...persistedMCPRequestBody,
+        text: 'please run the tool',
+      });
+      expect(persistedMCPRequestBody).toStrictEqual({
+        messageId: RESPONSE_MSG_ID,
+        conversationId: 'overridden-conversation',
+        parentMessageId: RESPONSE_MSG_ID,
+      });
+    });
+
+    it('preserves the original text and tool selection when already captured at pause', async () => {
+      const body = Object.freeze({
+        messageId: RESPONSE_MSG_ID,
+        conversationId: CONVO_ID,
+        parentMessageId: USER_MSG_ID,
+        ephemeralAgent: { mcp: ['fixture'] },
+        text: 'captured at pause',
+      });
+      mockGenerationJobManager.getJob.mockResolvedValue(
+        makeToolApprovalJob({ metadata: { mcpRequestBody: body } }),
+      );
+
+      await post(approveBody());
+      await settled;
+      await flush();
+
+      expect(capturedInit.requestBody).toStrictEqual(body);
+      expect(capturedInit.requestBody).not.toBe(body);
     });
 
     it('reuses the persisted generation checkpoint namespace and keeps legacy fallback explicit', async () => {

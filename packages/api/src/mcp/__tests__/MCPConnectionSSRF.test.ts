@@ -24,6 +24,7 @@ import type {
 } from 'undici';
 import type { Socket } from 'net';
 import { createSSRFSafeUndiciConnect, resolveHostnameSSRF } from '~/auth';
+import { mockCommercialAdmission } from '~/enterprise/commercial.helper';
 import { ScheduledMCPBearerError } from '~/mcp/errors';
 import { MCPConnection } from '~/mcp/connection';
 
@@ -838,6 +839,7 @@ describe('SDK transports defer redirects to the connection fetch', () => {
   it.each([307, 308] as const)(
     'does not let the streamable-http transport repeat a tools/call answered with %s',
     async (status) => {
+      mockCommercialAdmission();
       const sessions = new Map<string, StreamableHTTPServerTransport>();
       const toolCallPaths: string[] = [];
       server = await createRawResponseServer(async (req, res) => {
@@ -2792,6 +2794,7 @@ describe('MCP SSRF protection – customFetch input shapes', () => {
   });
 
   it('should fail an actual streamable HTTP tool call promptly with a clear oversized SSE line error', async () => {
+    mockCommercialAdmission();
     process.env.MCP_STREAMABLE_HTTP_MAX_LINE_BYTES = '512';
     target = await createOversizedToolResultStreamableServer(2048);
     conn = new MCPConnection({

@@ -78,6 +78,11 @@ async function mockChallengeAuth(page: Page) {
       await json(route, []);
       return;
     }
+    // Discovery shares the models prefix but serves a list of available apps.
+    if (new URL(url).pathname === '/api/models/lc-apps/me') {
+      await json(route, { apps: [] });
+      return;
+    }
     if (url.includes('/api/models')) {
       await json(route, {});
       return;

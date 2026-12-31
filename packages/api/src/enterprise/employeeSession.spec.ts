@@ -28,7 +28,12 @@ const identity = {
   openidIssuer: 'https://cd.invalid',
   tenantId: 'team',
 };
-const key = { applicationId: identity.applicationId, familyId: identity.familyId };
+const key = {
+  appUserId: identity.appUserId,
+  tenantId: identity.tenantId,
+  applicationId: identity.applicationId,
+  familyId: identity.familyId,
+};
 const token = 'fixture-access';
 const id = '10000000-0000-4000-8000-000000000000';
 const hash = (pathname: string, body: string) =>
@@ -37,17 +42,17 @@ const nonce = () => randomBytes(32).toString('base64url');
 const rejected = { status: 200, data: { ok: false } };
 const unavailable = { status: 503, data: { ok: false } };
 
-function context() {
+function context(principal = identity) {
   const req = Object.assign(new EventEmitter(), {
     method: 'POST',
     headers: { 'x-mt-employee-receipt': 'browser-forgery' },
     params: { id, ticketId: 'approval-fixture' },
-    session: { openidTokens: { ...identity } },
+    session: { openidTokens: { ...principal } },
     user: {
-      id: identity.appUserId,
-      openidId: identity.openidSubject,
-      openidIssuer: identity.openidIssuer,
-      tenantId: identity.tenantId,
+      id: principal.appUserId,
+      openidId: principal.openidSubject,
+      openidIssuer: principal.openidIssuer,
+      tenantId: principal.tenantId,
       provider: 'openid',
     },
     body: {},
@@ -122,15 +127,9 @@ describe('employee session proofs over the private publisher socket', () => {
     await mongoose.disconnect();
     await mongo?.stop();
   });
-  beforeEach(async () => {
-    config.enabled = true;
-    config.applicationId = identity.applicationId;
-    find.mockReset().mockImplementation(db.findOpenIDFamily);
-    sessions = service();
-    await mongoose.models.OpenIDFamily.deleteMany({});
-    lifetime = new Date(Date.now() + 120000);
-    await db.createOpenIDFamily({
-      ...identity,
+  function seed(principal: typeof identity) {
+    return db.createOpenIDFamily({
+      ...principal,
       credentialGrantRef: 'grant',
       refreshTokenHashes: ['hash'],
       status: 'live',
@@ -142,6 +141,16 @@ describe('employee session proofs over the private publisher socket', () => {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+  }
+
+  beforeEach(async () => {
+    config.enabled = true;
+    config.applicationId = identity.applicationId;
+    find.mockReset().mockImplementation(db.findOpenIDFamily);
+    sessions = service();
+    await mongoose.models.OpenIDFamily.deleteMany({});
+    lifetime = new Date(Date.now() + 120000);
+    await seed(identity);
     jest
       .spyOn(enterpriseAccess, 'employeeAppContext')
       .mockReturnValue({ origin: 'https://mt.invalid', token });
@@ -655,18 +664,20 @@ describe('employee session proofs over the private publisher socket', () => {
   });
 
   it('never sends a claim reply exceeding the publisher UTF-8 byte limit', async () => {
-    const { req } = context();
     const openidIssuer = 'https://id.invalid/' + '甲'.repeat(2000);
     const openidSubject = '乙'.repeat(512);
     const tenantId = '丙'.repeat(512);
-    await mongoose.models.OpenIDFamily.updateOne(key, { openidIssuer, openidSubject, tenantId });
-    Object.assign(req.user ?? {}, { openidIssuer, openidId: openidSubject, tenantId });
+    // A tenant is immutable once the family is created.
+    await mongoose.models.OpenIDFamily.deleteOne(key);
+    const principal = { ...identity, openidIssuer, openidSubject, tenantId };
+    await seed(principal);
+    const { req } = context(principal);
     const abort = new AbortController();
     const proof = await sessions.open(req, '/turn', token, '{}', abort.signal);
     try {
       const claim = { op: 'claim', receipt: proof.receipt, requestHash: hash('/turn', '{}') };
       expect(await post(claim)).toEqual(rejected);
-      expect(find).toHaveBeenCalledWith(key);
+      expect(find).toHaveBeenCalledWith({ ...key, tenantId });
     } finally {
       abort.abort();
     }

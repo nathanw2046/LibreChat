@@ -2314,6 +2314,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       await client?.options?.knowledge?.seal(responseMessage, delivery);
       missingFinalAnswer ||= applyFinalAnswerGuard(responseMessage, {
         ...delivery,
+        manualCompaction: isCompaction,
         automaticLimit: enterpriseAccess?.automaticLimit(),
       });
       return terminalClaim != null;

@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page, Response } from '@playwright/test';
 import {
+  selectEphemeralMCP,
   NEW_CHAT_PATH,
   messagesView,
   replyPrompt,
@@ -9,7 +10,6 @@ import {
   sendMessage,
 } from '../helpers';
 
-const MCP_SERVER_TITLE = 'E2E Memory';
 const PROVIDER_C = { label: 'Mock Provider C', model: 'mock-model-c' };
 
 const messageInput = (page: Page) => page.getByRole('textbox', { name: 'Message input' });
@@ -22,18 +22,6 @@ function isSteerRequest(response: Response) {
     response.request().method() === 'POST' &&
     new URL(response.url()).pathname === '/api/agents/chat/steer'
   );
-}
-
-async function selectEphemeralMCP(page: Page) {
-  await page.getByRole('button', { name: 'Attach and tools' }).click();
-  const serverItem = page
-    .getByRole('dialog', { name: 'Attach and tools' })
-    .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) });
-  await expect(serverItem).toBeVisible();
-  await serverItem.click();
-  await expect(serverItem).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('listitem', { name: MCP_SERVER_TITLE, exact: true })).toBeVisible();
 }
 
 async function establishConversation(page: Page, label: string) {

@@ -41,6 +41,8 @@ beforeAll(async () => {
 
   // Initialize all models
   createModels(mongoose);
+  // Let the fresh database finish indexing before the first bounded lease request.
+  await mongoose.models.ResourceLock.init();
 
   AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
 

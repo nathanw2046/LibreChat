@@ -85,6 +85,7 @@ async function continueBeside(
   const cards = page.locator('[data-subagent-tool-call^="call_e2e_subagent_activity_"]');
   await expect(cards).toHaveCount(2, { timeout: 30_000 });
   await expect(cards.first()).toContainText('Completed', { timeout: 60_000 });
+  await expect(cards.nth(1)).toContainText('Completed', { timeout: 60_000 });
   await cards.first().click();
   const panel = page.getByRole('region', { name: 'Child agent activity' });
   await expect(panel).toContainText(`E2E detached child 1 complete ${label}`, { timeout: 30_000 });

@@ -28,6 +28,7 @@ export default defineConfig({
     /thread-fold\.spec\.ts/,
     /tool-approvals\.spec\.ts/,
     /usage\.spec\.ts/,
+    /scenarios\/delete-user-cli\.spec\.ts$/,
     /scenarios\/redis-stream\.spec\.ts/,
     /scenarios\/reset-password\.spec\.ts/,
   ],

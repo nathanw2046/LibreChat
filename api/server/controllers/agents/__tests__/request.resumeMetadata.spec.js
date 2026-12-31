@@ -7375,6 +7375,7 @@ describe('ResumableAgentController resume metadata', () => {
       clientOverrides,
       databaseResult,
       question = 'First message',
+      compact = false,
       responseContent = [{ type: 'text', text: 'Truncated answer' }],
     } = {}) => {
       let signalFinished;
@@ -7426,8 +7427,9 @@ describe('ResumableAgentController resume metadata', () => {
         body: {
           text: question,
           messageId: 'user-msg',
-          parentMessageId: Constants.NO_PARENT,
-          conversationId: 'new',
+          parentMessageId: compact ? 'user-msg' : Constants.NO_PARENT,
+          conversationId: compact ? 'existing-conversation' : 'new',
+          ...(compact && { compact: true }),
           endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
         },
         config: {},
@@ -7662,6 +7664,45 @@ describe('ResumableAgentController resume metadata', () => {
       expect(event.responseMessage.content).toEqual(saved.content);
       expect(JSON.stringify(event)).not.toContain('unverified');
       expect(knowledge.publicParts).toEqual([]);
+    });
+
+    it.each([
+      {
+        type: 'summary',
+        initiatedBy: 'user',
+        boundary: { messageId: 'step_summary', contentIndex: 0 },
+        content: [{ type: 'text', text: 'Summary' }],
+      },
+      { type: 'error', initiatedBy: 'user', error: 'No summary produced' },
+    ])('preserves the manual compaction $type without appending an answer', async (part) => {
+      await runFirstTurn({ compact: true, question: '', responseContent: [structuredClone(part)] });
+      const saved = savedResponseRow();
+      const [, event] = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1);
+      for (const message of [saved, event.responseMessage]) {
+        expect(message.content).toEqual([part]);
+        expect(message.finish_reason).not.toBe('missing_final_answer');
+      }
+      expect(saved.unfinished).toBe(false);
+      expect([undefined, false]).toContain(event.responseMessage.unfinished);
+    });
+
+    it('does not accept an automatic summary as the answer to a normal turn', async () => {
+      await runFirstTurn({
+        responseContent: [
+          {
+            type: 'summary',
+            boundary: { messageId: 'step_summary', contentIndex: 0 },
+            content: [{ type: 'text', text: 'Summary' }],
+          },
+        ],
+      });
+      const saved = savedResponseRow();
+      expect(saved.unfinished).toBe(true);
+      expect(saved.finish_reason).toBe('missing_final_answer');
+      const [, event] = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1);
+      expect(event.responseMessage.unfinished).toBe(true);
+      expect(event.responseMessage.finish_reason).toBe('missing_final_answer');
+      expect(event.responseMessage.content).toEqual(saved.content);
     });
 
     it('saves and publishes a tool-only answer as incomplete with a visible notice', async () => {

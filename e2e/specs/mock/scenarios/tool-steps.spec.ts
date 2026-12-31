@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import {
+  selectEphemeralMCP,
   sendMessageAndWaitForCompletion,
   enableCodeInterpreter,
   selectMockEndpoint,
@@ -130,13 +131,7 @@ test.describe('tool call groups', () => {
     await page.goto(NEW_CHAT_PATH, { timeout: 10_000 });
     /** No `activityLabel` here, so the group keeps its generic "Ran 2 actions" header. */
     await selectMockEndpoint(page, { label: 'Mock Provider D', model: 'mock-model-d' });
-    await page.getByRole('button', { name: 'Attach and tools' }).click();
-    const server = page
-      .getByRole('dialog', { name: 'Attach and tools' })
-      .getByRole('button', { name: /^E2E Memory\b/ });
-    await server.click();
-    await expect(server).toHaveAttribute('aria-pressed', 'true');
-    await page.keyboard.press('Escape');
+    await selectEphemeralMCP(page);
 
     const response = await sendMessageAndWaitForCompletion(page, `E2E_ACTIVITY_REPLY:${label}`, {
       timeout: 60_000,

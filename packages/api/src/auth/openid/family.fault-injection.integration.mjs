@@ -5,12 +5,12 @@
  * Uses only disposable, loopback HTTP issuers/resources and an explicitly supplied private Mongo.
  * The baseline is the unchanged enterprise.run call path, not a historical deployed LC container.
  */
-import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
 import crypto from 'node:crypto';
-import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { after, before, test } from 'node:test';
 import { startFaultInjectionFixture } from './faultInjection.fixture.mjs';
 
@@ -435,7 +435,8 @@ async function startHarness(mode = 'success', options = {}) {
       familyId,
       originalError: () => firstObservedError,
       providerError: () => observedProviderError,
-      state: () => db.findOpenIDFamily({ applicationId: 'fault-injection-lc', familyId }),
+      state: () =>
+        db.findOpenIDFamily({ applicationId: 'fault-injection-lc', familyId, appUserId: user.id }),
       close: async () => {
         server.closeAllConnections();
         await new Promise((resolve, reject) =>

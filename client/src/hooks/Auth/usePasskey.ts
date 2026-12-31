@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
 import {
@@ -17,6 +17,7 @@ import type {
   PublicKeyCredentialRequestOptionsJSON,
 } from '@simplewebauthn/browser';
 import type { TranslationKeys } from '~/hooks/useLocalize';
+import type { TPasskeyAttempt } from '~/common';
 import {
   SESSION_KEY,
   withBasePath,
@@ -26,6 +27,8 @@ import {
 } from '~/utils/redirect';
 import { useRegisterPasskeyMutation } from '~/data-provider';
 import { importWithRecovery } from '~/lib/assets/lazy';
+import { isLogoutSuppressed } from '~/utils/logout';
+import { AuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
 
 async function loadWebAuthn() {
@@ -116,6 +119,7 @@ function resolvePostLoginHref(): string {
  * router, matching the password flow in `AuthContext`.
  */
 export function usePasskeySignIn({ enabled }: { enabled: boolean }) {
+  const beginSignIn = useContext(AuthContext)?.beginPasskeySignIn;
   const localize = useLocalize();
   const navigate = useNavigate();
   const { showToast } = useToastContext();
@@ -126,8 +130,21 @@ export function usePasskeySignIn({ enabled }: { enabled: boolean }) {
   const inFlightRef = useRef(false);
 
   const complete = useCallback(
-    async (credential: TPasskeyAuthenticationResponse, sessionId: string) => {
+    async (
+      credential: TPasskeyAuthenticationResponse,
+      sessionId: string,
+      attempt: TPasskeyAttempt,
+    ) => {
+      // Verification can set a session cookie before JavaScript sees the response.
+      if (!attempt.isCurrent()) return false;
       const result = await dataService.verifyPasskeyLogin({ credential, sessionId });
+      const needsFactor = result.twoFASetupRequired === true || result.twoFAPending === true;
+      if (needsFactor ? !result.tempToken : !result.token || !result.user?.id) {
+        throw new Error('Incomplete passkey login response');
+      }
+      if (!attempt.accept()) {
+        return false;
+      }
       clearTwoFactorSetupToken();
       if (result.twoFASetupRequired === true && result.tempToken != null) {
         const redirectTo = new URLSearchParams(window.location.search).get(REDIRECT_PARAM);
@@ -136,19 +153,20 @@ export function usePasskeySignIn({ enabled }: { enabled: boolean }) {
         }
         persistTwoFactorSetupToken(result.tempToken);
         navigate('/login/2fa/setup', { replace: true });
-        return;
+        return true;
       }
       if (result.twoFAPending === true && result.tempToken != null) {
         navigate(`/login/2fa?tempToken=${encodeURIComponent(result.tempToken)}`, { replace: true });
-        return;
+        return true;
       }
       window.location.href = resolvePostLoginHref();
+      return true;
     },
     [navigate],
   );
 
   const signIn = useCallback(async () => {
-    if (!enabled || inFlightRef.current) {
+    if (!enabled || !beginSignIn || inFlightRef.current) {
       return;
     }
     if (!passkeysSupported()) {
@@ -156,24 +174,27 @@ export function usePasskeySignIn({ enabled }: { enabled: boolean }) {
       return;
     }
 
+    const attempt = beginSignIn('manual');
+    if (!attempt) return;
     inFlightRef.current = true;
     setIsSigningIn(true);
     let navigated = false;
     try {
       const { startAuthentication, browserSupportsWebAuthn } = await loadWebAuthn();
+      if (!attempt.isCurrent()) return;
       if (!browserSupportsWebAuthn()) {
         showToast({ message: localize('com_auth_passkey_not_supported'), status: 'error' });
         return;
       }
       const { options, sessionId } = await dataService.getPasskeyLoginOptions();
+      if (!attempt.isCurrent()) return;
       const credential = (await startAuthentication({
         optionsJSON: options as PublicKeyCredentialRequestOptionsJSON,
       })) as TPasskeyAuthenticationResponse;
-      await complete(credential, sessionId);
-      navigated = true;
+      navigated = await complete(credential, sessionId, attempt);
       // On success we navigate away; keep busy state until unload.
     } catch (error) {
-      if (!isDismissal(error)) {
+      if (attempt.isCurrent() && !isDismissal(error)) {
         showToast({ message: localize(ceremonyErrorKey(error)), status: 'error' });
       }
     } finally {
@@ -182,41 +203,47 @@ export function usePasskeySignIn({ enabled }: { enabled: boolean }) {
         setIsSigningIn(false);
       }
     }
-  }, [enabled, complete, localize, showToast]);
+  }, [enabled, beginSignIn, complete, localize, showToast]);
 
   useEffect(() => {
-    if (!enabled || autofillStarted.current) {
+    if (!enabled || !beginSignIn || autofillStarted.current || isLogoutSuppressed()) {
       return;
     }
     autofillStarted.current = true;
+    // Capture before waiting for the browser so a later password login wins.
+    const attempt = beginSignIn('autofill');
+    if (!attempt) return;
 
     let cancelled = false;
     const startAutofill = async () => {
       try {
         const { startAuthentication, browserSupportsWebAuthnAutofill } = await loadWebAuthn();
-        if (!(await browserSupportsWebAuthnAutofill())) {
+        if (!(await browserSupportsWebAuthnAutofill()) || cancelled || !attempt.isCurrent()) {
           return;
         }
         const { options, sessionId } = await dataService.getPasskeyLoginOptions();
+        if (cancelled || !attempt.isCurrent()) return;
         const credential = (await startAuthentication({
           optionsJSON: options as PublicKeyCredentialRequestOptionsJSON,
           useBrowserAutofill: true,
         })) as TPasskeyAuthenticationResponse;
-        if (cancelled || inFlightRef.current) {
+        if (cancelled || inFlightRef.current || isLogoutSuppressed()) {
           return;
         }
         inFlightRef.current = true;
         setIsSigningIn(true);
         try {
-          await complete(credential, sessionId);
           // On success we navigate away; keep busy state until unload.
+          if (await complete(credential, sessionId, attempt)) {
+            return;
+          }
         } catch (error) {
-          if (!isDismissal(error)) {
+          if (attempt.isCurrent() && !isDismissal(error)) {
             showToast({ message: localize(ceremonyErrorKey(error)), status: 'error' });
           }
-          inFlightRef.current = false;
-          setIsSigningIn(false);
         }
+        inFlightRef.current = false;
+        setIsSigningIn(false);
       } catch {
         /**
          * Autofill is a progressive enhancement: a failure leaves the form usable.
@@ -230,7 +257,7 @@ export function usePasskeySignIn({ enabled }: { enabled: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [enabled, complete, localize, showToast]);
+  }, [enabled, beginSignIn, complete, localize, showToast]);
 
   return { signIn, isSigningIn };
 }

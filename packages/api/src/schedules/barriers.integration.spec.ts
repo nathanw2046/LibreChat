@@ -36,6 +36,7 @@ import { getScheduledMCPConfigurationRevision } from './authorization/configurat
 import { createOAuthMCPServer } from '~/mcp/__tests__/helpers/oauthTestServer';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createScheduleMCPConsentService } from './authorization/service';
+import { mockCommercialAdmission } from '~/enterprise/commercial.helper';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
@@ -44,6 +45,10 @@ import { MCP_APPS_CAPABILITY_PROFILE } from '~/mcp/capabilities';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
+
+beforeEach(() => {
+  mockCommercialAdmission();
+});
 
 async function fixture(
   store: IJobStoreV2 = new InMemoryJobStore({ ttlAfterComplete: 0 }),

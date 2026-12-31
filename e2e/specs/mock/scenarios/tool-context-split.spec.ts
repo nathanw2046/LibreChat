@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import {
+  selectEphemeralMCP,
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
   escapeRegExp,
@@ -9,7 +10,6 @@ import {
   sendMessageAndWaitForCompletion,
 } from '../helpers';
 
-const MCP_SERVER_TITLE = 'E2E Memory';
 const TOOL_FINAL_TEXT = 'E2E steer tool reply done';
 
 const uniqueLabel = (prefix: string) =>
@@ -21,20 +21,6 @@ const gaugeMeter = (page: Page) => gauge(page).getByRole('meter');
 async function expectGaugeAboveZero(page: Page) {
   await expect(gauge(page)).toBeVisible({ timeout: 20000 });
   await expect(gaugeMeter(page)).toHaveAttribute('aria-valuenow', /[1-9]/, { timeout: 20000 });
-}
-
-/** Select the ephemeral MCP server whose real remember_fact tool creates the
- * tool boundary and causes the fake model to take its tool-response path. */
-async function selectEphemeralMCP(page: Page) {
-  await page.getByRole('button', { name: 'Attach and tools' }).click();
-  const serverItem = page
-    .getByRole('dialog', { name: 'Attach and tools' })
-    .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) });
-  await expect(serverItem).toBeVisible();
-  await serverItem.click();
-  await expect(serverItem).toHaveAttribute('aria-pressed', 'true');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('listitem', { name: MCP_SERVER_TITLE, exact: true })).toBeVisible();
 }
 
 /** The popover opens with only the meter visible; its detail is a remembered

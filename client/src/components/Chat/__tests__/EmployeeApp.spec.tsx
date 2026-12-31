@@ -1,11 +1,17 @@
 import React from 'react';
+import { createInstance } from 'i18next';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { dataService, employeeAppService, request } from 'librechat-data-provider';
+import type { TOptions } from 'i18next';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import EmployeeDirectoryPanel from '~/components/Nav/EmployeeDirectoryPanel';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import EmployeeAppButton from '~/components/Nav/EmployeeAppButton';
+import zhHans from '~/locales/zh-Hans/translation.json';
+import en from '~/locales/en/translation.json';
 import EmployeeApp from '../EmployeeApp';
 import WorkInbox from '../WorkInbox';
 
@@ -16,13 +22,28 @@ jest.mock('librechat-data-provider', () => {
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: 'one' } }) }));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => () => false);
 jest.mock('../Menus/OpenSidebar', () => () => null);
-jest.mock('~/hooks', () => {
-  const labels = jest.requireActual('~/locales/zh-Hans/translation.json');
-  return {
-    useLocalize: () => (key: string) =>
-      key.startsWith('com_mt_employee_') ? (labels[key] ?? key) : key,
-  };
+const labels = createInstance();
+beforeAll(async () => {
+  await labels.init({
+    lng: 'zh-Hans',
+    fallbackLng: 'en',
+    resources: { 'zh-Hans': { translation: zhHans }, en: { translation: en } },
+    interpolation: { escapeValue: false },
+  });
 });
+// Keep the chat harness's existing key assertions while exercising the real
+// workspace labels, including Chinese fallback and interpolated values.
+const chatKeys = new Set([
+  'com_ui_message_input',
+  'com_endpoint_message_new',
+  'com_nav_send_message',
+  'com_ui_conversation_not_found',
+  'com_ui_refresh',
+]);
+const mockLocalize = jest.fn((key: TranslationKeys, options?: TOptions) =>
+  chatKeys.has(key) ? key : labels.t(key, options),
+);
+jest.mock('~/hooks', () => ({ useLocalize: () => mockLocalize }));
 jest.mock('~/store', () => ({
   __esModule: true,
   default: { maximizeChatSpace: 'wide', enterToSend: 'enter' },
@@ -36,17 +57,12 @@ jest.mock('~/hooks/Input/useComposerBindings', () => () => ({
   yieldedChords: new Set(),
 }));
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
   useToastContext: () => ({ showToast: jest.fn() }),
   OGDialog: ({ children }: any) => <>{children}</>,
   OGDialogContent: ({ children }: any) => <div role="dialog">{children}</div>,
   OGDialogHeader: ({ children }: any) => <>{children}</>,
   OGDialogTitle: ({ children }: any) => <h2>{children}</h2>,
-  Tabs: ({ children }: any) => <>{children}</>,
-  TabsList: ({ children }: any) => <div>{children}</div>,
-  TabsTrigger: ({ children }: any) => <span>{children}</span>,
-  TabsContent: ({ children, value }: any) => (value === 'reports' ? <>{children}</> : null),
-  Button: ({ children, variant: _variant, asChild, size: _size, ...props }: any) =>
-    asChild ? children : <button {...props}>{children}</button>,
 }));
 jest.mock('@librechat/chat/components', () => ({
   ChatPane: ({ heading, header, messages, composer }: any) => (
@@ -127,9 +143,11 @@ test('opens an employee, sends a private turn, and reads back its answer', async
   setup();
   fireEvent.click(await screen.findByRole('link', { name: '总经理助理(ai-gm)' }));
   await screen.findByRole('heading', { name: '总经理助理(ai-gm)' });
-  expect(
-    screen.getByRole('link', { name: 'com_mt_employee_app', current: 'page' }),
-  ).toHaveAttribute('href', '/employees/' + employee.id);
+  expect(mockLocalize).toHaveBeenCalledWith('com_mt_employee_app');
+  expect(screen.getByRole('link', { name: '找 AI 员工', current: 'page' })).toHaveAttribute(
+    'href',
+    '/employees/' + employee.id,
+  );
   const composer = screen.getByRole('textbox', { name: 'com_ui_message_input' });
   const submit = screen.getByRole('button', { name: 'com_nav_send_message' });
   expect(composer).toBeEnabled();
@@ -447,6 +465,40 @@ test('a conflict keeps the unsaved memory draft until the user explicitly reload
   await screen.findByText('其他窗口已更新');
 });
 
+test('keyboard actions move focus to the requested search and rename fields', async () => {
+  const user = userEvent.setup();
+  const thread = {
+    id: 'aaaabbbb-0000-4000-8000-000000000001',
+    title: '预算 & 成本',
+    archived: false,
+  };
+  jest.spyOn(employeeAppService, 'discover').mockResolvedValue({ apps: ['find-ai-employees'] });
+  jest.spyOn(employeeAppService, 'directory').mockResolvedValue({ items: [employee], total: 1 });
+  jest.spyOn(employeeAppService, 'history').mockResolvedValue({ employee, items: [] });
+  jest.spyOn(employeeAppService, 'conversations').mockResolvedValue({ items: [thread], total: 1 });
+  setup();
+  await user.click(await screen.findByRole('link', { name: '总经理助理(ai-gm)' }));
+  const search = await screen.findByRole('button', { name: '搜索会话' });
+  expect(screen.queryByRole('searchbox')).toBeNull();
+  search.focus();
+  await user.keyboard('{Enter}');
+  expect(screen.getByRole('searchbox', { name: '搜索会话' })).toHaveFocus();
+  await user.tab({ shift: true });
+  expect(search).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(screen.queryByRole('searchbox')).toBeNull();
+
+  const actions = await screen.findByRole('button', { name: '预算 & 成本的操作' });
+  actions.focus();
+  await user.keyboard('{Enter}');
+  const rename = await screen.findByRole('menuitem', { name: '重命名' });
+  await waitFor(() => expect(rename).toHaveFocus());
+  await user.keyboard('{Enter}');
+  const editor = await screen.findByRole('textbox', { name: '会话名称' });
+  await waitFor(() => expect(editor).toHaveFocus());
+  expect(editor).toHaveValue(thread.title);
+});
+
 test('each conversation restores its own unsent draft when returning from another thread', async () => {
   const one = { id: 'aaaabbbb-0000-4000-8000-000000000001', title: '预算事项', archived: false };
   const two = { id: 'aaaabbbb-0000-4000-8000-000000000002', title: '项目进展', archived: false };
@@ -474,6 +526,37 @@ test('each conversation restores its own unsent draft when returning from anothe
   await waitFor(() => expect(input()).toHaveValue('预算草稿'));
 });
 
+test.each([true, false])(
+  'keeps inbox tabs keyboard accessible with app grant %s',
+  async (granted) => {
+    const user = userEvent.setup();
+    jest
+      .spyOn(employeeAppService, 'discover')
+      .mockResolvedValue({ apps: granted ? ['find-ai-employees'] : [] });
+    const get = jest.spyOn(request, 'get').mockResolvedValue({ items: [], more: false, unread: 0 });
+    setup('/employees/inbox');
+    const reports = screen.getByRole('tab', { name: '报告', selected: true });
+    const plans = screen.getByRole('tab', { name: '我的定时计划', selected: false });
+    expect(screen.getByRole('tablist', { name: '工作收件箱视图' })).toContainElement(reports);
+    await screen.findByText(granted ? '暂无工作报告' : '没有应用使用权');
+    reports.focus();
+    await user.keyboard('{ArrowRight}');
+    await waitFor(() => expect(plans).toHaveFocus());
+    expect(plans).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel', { name: '我的定时计划' })).toBeVisible();
+    await screen.findByText(granted ? '暂无定时计划' : '没有应用使用权');
+    await user.keyboard('{ArrowLeft}');
+    await waitFor(() => expect(reports).toHaveFocus());
+    expect(reports).toHaveAttribute('aria-selected', 'true');
+    if (granted) {
+      expect(get).toHaveBeenCalledWith('/api/models/lc-apps/inbox?offset=0');
+      expect(get).toHaveBeenCalledWith('/api/models/lc-apps/plans?offset=0');
+    } else {
+      expect(get).not.toHaveBeenCalled();
+    }
+  },
+);
+
 test.each([
   ['production', null],
   ['scheduled_query', 'aaaabbbb-0000-4000-8000-000000000001'],
@@ -498,6 +581,12 @@ test.each([
   setup('/employees/inbox');
   fireEvent.click(await screen.findByRole('button', { name: /生产进度有变化|恢复报告/ }));
   const link = await screen.findByRole('link', { name: '打开委派会话' });
+  if (kind === 'scheduled_query') {
+    expect(screen.getByText('恢复报告 · 第 1 份报告')).toBeVisible();
+    expect(screen.getByText('数据源 test')).toBeVisible();
+  } else {
+    expect(screen.getByText('查询凭据 sample')).toBeVisible();
+  }
   const url = new URL(link.getAttribute('href')!, 'https://fixture.invalid');
   expect(url.pathname).toBe('/employees/' + employee.id);
   expect(url.searchParams.get('chat')).toBe(thread);

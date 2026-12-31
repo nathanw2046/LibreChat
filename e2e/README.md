@@ -24,7 +24,8 @@ The standard mock profile disables automatic titles. CI runs the title-enabled c
 
 ```sh
 E2E_TITLE_CONVO=true npx playwright test --config=e2e/playwright.config.mock.ts \
-  conversation-management.spec.ts --grep 'first-turn|final-title polling'
+  conversation-management.spec.ts scenarios/stream-events.spec.ts \
+  --grep 'first-turn|final-title polling|@scenario:generated-title-names-new-conversation'
 ```
 
 ## Deployed-instance smoke test
@@ -90,12 +91,17 @@ Memory mode explicitly disables Redis. Redis mode defaults to database 15 with a
 
 Pull request CI runs the complete mock suite in memory mode across fifteen shards, plus a
 focused Redis transport suite across two. The Redis suite covers streaming fidelity, steering,
-interrupts, resumptions, HITL approvals, completion, thread folding, model icons, and usage:
+interrupts, resumptions, HITL approvals, completion, thread folding, model icons, usage, and
+shared cache invalidation after password resets and account deletion.
 
 ```sh
 npx playwright test --config=e2e/playwright.config.mock.ts --shard=1/15
 npm run e2e:mock:redis:transport
 ```
+
+The first memory shard also runs `enforced-model-specs.spec.ts` with model enforcement
+enabled in a separate server process. It checks both the stale request and project chat
+scenarios. Run this profile locally with `npm run e2e:mock:enforce`.
 
 The nightly schedule and manual workflow dispatch run the complete mock suite in both stream
 modes, across fifteen memory shards and ten Redis shards. Every shard keeps one worker so tests do not contend for its

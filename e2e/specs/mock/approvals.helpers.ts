@@ -133,9 +133,12 @@ export async function createApprovalAgent(page: Page): Promise<AgentDetail> {
 
 export async function createAndSelectApprovalAgent(page: Page): Promise<string> {
   const agent = await createApprovalAgent(page);
+  if (!agent.name) {
+    throw new Error('Expected the created approval agent to have a name');
+  }
   const form = await openAgentBuilder(page);
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
-  await page.getByRole('option', { name: agent.name }).click();
+  await page.getByRole('option', { name: agent.name, exact: true }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(agent.name);
   await form.getByRole('button', { name: 'Select Agent' }).click();
   return agent.id;

@@ -99,9 +99,14 @@ test.describe('password reset failure', () => {
           response.url().endsWith('/api/auth/refresh'),
         );
         await page.getByRole('button', { name: 'Sign in' }).click();
-        expect((await refreshed).ok()).toBe(false);
+        expect((await refreshed).status()).toBe(401);
+        // A retired session requires an explicit fresh sign-in, even on the login route.
+        const recovery = page.getByRole('alert').filter({ hasText: 'Sign in again to continue.' });
+        await expect(recovery).toBeVisible();
+        await expect(page.getByTestId('nav-user')).toHaveCount(0);
+        await recovery.getByRole('button', { name: 'Login' }).click();
         await expect(page.getByLabel('Email')).toBeVisible();
-        await expect(page).toHaveURL(/\/login/);
+        await expect(page).toHaveURL(/\/login\?.*\breauth=required\b/);
       } finally {
         await deleteUserByEmail(email);
       }

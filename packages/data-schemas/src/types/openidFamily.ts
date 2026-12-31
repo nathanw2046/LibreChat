@@ -37,15 +37,20 @@ export interface OpenIDFamilyRecord extends OpenIDFamilyIdentity {
   updatedAt: Date;
 }
 export interface OpenIDFamilyKey {
+  appUserId: string;
+  tenantId: string;
   applicationId: string;
   familyId: string;
 }
+/** Before hydration, a signed browser marker supplies the account and family.
+ * Tenant-scoped requests still receive the tenant predicate from the plugin. */
+export type OpenIDFamilyLookup = Omit<OpenIDFamilyKey, 'tenantId'> & { tenantId?: string };
 export interface OpenIDFamilyOwner extends OpenIDFamilyKey {
   ownerId: string;
 }
 export interface OpenIDFamilyStorage {
   createOpenIDFamily(data: OpenIDFamilyRecord): Promise<OpenIDFamilyRecord>;
-  findOpenIDFamily(key: OpenIDFamilyKey): Promise<OpenIDFamilyRecord | null>;
+  findOpenIDFamily(key: OpenIDFamilyLookup): Promise<OpenIDFamilyRecord | null>;
   beginOpenIDFamilyRefresh(
     data: OpenIDFamilyKey & {
       expectedVersion: number;
@@ -56,6 +61,7 @@ export interface OpenIDFamilyStorage {
   storeOpenIDFamilyCandidate(
     data: OpenIDFamilyOwner & {
       encryptedCandidate: string;
+      refreshTokenHash: string;
     },
   ): Promise<OpenIDFamilyRecord | null>;
   activateOpenIDFamilyCredential(

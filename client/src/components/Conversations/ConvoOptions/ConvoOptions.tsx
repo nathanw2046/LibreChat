@@ -82,6 +82,19 @@ function ConvoOptions({
   if (!armed && (isPopoverActive || showDeleteDialog || showQuickActions)) {
     setArmed(true);
   }
+  // A background reply can change the read state between aiming at a menu item
+  // and clicking it. Keep the row in place until close, but never offer a stale action.
+  const [unreadSlot, setUnreadSlot] = useState<{
+    conversationId: string | null;
+    visible: boolean;
+  } | null>(null);
+  if (isPopoverActive && unreadSlot?.conversationId !== conversationId) {
+    setUnreadSlot({ conversationId, visible: !isUnseen });
+  } else if (!isPopoverActive && unreadSlot !== null) {
+    setUnreadSlot(null);
+  }
+  const showMarkUnread = !isActiveConvo && (unreadSlot?.visible ?? !isUnseen);
+
   const handlersRef = useRef<ConvoMenuHandlers | null>(null);
   const [loading, setLoading] = useState<ConvoMenuLoading>(IDLE);
 
@@ -115,6 +128,7 @@ function ConvoOptions({
   const dropdownItems = useMemo(
     () => [
       {
+        id: `${menuId}-pin`,
         label: localize(isPinned ? 'com_ui_unpin' : 'com_ui_pin'),
         onClick: handlePinClick,
         hideOnClick: false,
@@ -125,14 +139,17 @@ function ConvoOptions({
         ),
       },
       {
+        id: `${menuId}-mark-unread`,
         label: localize('com_ui_mark_unread'),
-        onClick: handleMarkUnreadClick,
+        onClick: isUnseen ? undefined : handleMarkUnreadClick,
+        disabled: isUnseen,
         /* The conversation on screen is definitionally read: its own seen triggers would
            clear the flag the moment it is set. */
-        show: !isActiveConvo && !isUnseen,
+        show: showMarkUnread,
         icon: <Mail className="icon-sm text-text-primary me-2" aria-hidden="true" />,
       },
       {
+        id: `${menuId}-open-beside`,
         label: localize('com_ui_side_chat_open_beside'),
         onClick: handleOpenBesideClick,
         /* Beside the chat on screen, so not that chat itself, and only where there is one. */
@@ -140,18 +157,21 @@ function ConvoOptions({
         icon: <PanelRight className="icon-sm text-text-primary me-2" aria-hidden="true" />,
       },
       {
+        id: `${menuId}-rename`,
         label: localize('com_ui_rename'),
         onClick: renameHandler,
         disabled: !canRename,
         icon: <Pen className="icon-sm text-text-primary me-2" aria-hidden="true" />,
       },
       {
+        id: `${menuId}-archive`,
         label: localize(isArchived ? 'com_ui_unarchive' : 'com_ui_archive'),
         onClick: handleArchiveClick,
         hideOnClick: false,
         icon: renderArchiveIcon(isArchiveLoading, isArchived, 'icon-sm me-2 text-text-primary'),
       },
       {
+        id: `${menuId}-delete`,
         label: localize('com_ui_delete'),
         onClick: deleteHandler,
         icon: <Trash className="icon-sm text-text-primary me-2" aria-hidden="true" />,
@@ -165,8 +185,10 @@ function ConvoOptions({
     ],
     [
       localize,
+      menuId,
       isPinned,
       isUnseen,
+      showMarkUnread,
       isActiveConvo,
       isPinLoading,
       renameHandler,

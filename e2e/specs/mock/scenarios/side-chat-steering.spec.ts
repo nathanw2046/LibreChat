@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test';
 import type { Page, Response } from '@playwright/test';
 import type { AgentDetail } from '../agents.helpers';
+import type { MockEndpoint } from '../helpers';
 import {
+  selectEphemeralMCP,
   replyText,
   replyPrompt,
   requestJson,
@@ -28,7 +30,6 @@ test.use({ viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: fa
 
 /** The endpoint whose runs call a tool, which is where a run takes a steer. */
 const PROVIDER_C = { label: 'Mock Provider C', model: 'mock-model-c' };
-const MCP_SERVER_TITLE = 'E2E Memory';
 const SLOW_REPLY_LAST_CHUNK = 'chunk-159';
 
 const uniqueLabel = (prefix: string) =>
@@ -45,7 +46,7 @@ async function startChat(
     provider = MOCK_ENDPOINTS[0],
     tools = false,
     agent,
-  }: { provider?: (typeof MOCK_ENDPOINTS)[number]; tools?: boolean; agent?: string } = {},
+  }: { provider?: MockEndpoint; tools?: boolean; agent?: string } = {},
 ): Promise<string> {
   if (agent == null) {
     await page.goto(NEW_CHAT_PATH, { timeout: 10_000 });
@@ -59,13 +60,7 @@ async function startChat(
     await form.getByRole('button', { name: 'Select Agent' }).click();
   }
   if (tools) {
-    await page.getByRole('button', { name: 'Attach and tools' }).click();
-    const server = page
-      .getByRole('dialog', { name: 'Attach and tools' })
-      .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) });
-    await server.click();
-    await expect(server).toHaveAttribute('aria-pressed', 'true');
-    await page.keyboard.press('Escape');
+    await selectEphemeralMCP(page);
   }
   const response = await sendMessageAndWaitForCompletion(page, replyPrompt(label));
   expect(response.ok()).toBeTruthy();
