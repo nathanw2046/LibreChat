@@ -36,6 +36,7 @@ import {
 } from '~/hooks';
 import { getStatusColor, getMCPStatusLabelKey } from '~/components/MCP/mcpServerUtils';
 import { filterSkillsForPopover } from '~/components/Chat/Input/SkillsCommand';
+import { hasScopedPrivateInput, targetMcpMode } from '~/store/autoMcp';
 import { useAgentsMapContext, useBadgeRowContext } from '~/Providers';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { personalProjectChoice } from '~/store/personalProject';
@@ -43,7 +44,6 @@ import { chatAttachments } from '~/store/chatAttachments';
 import { useSkillsInfiniteQuery } from '~/data-provider';
 import { ephemeralAgentByConvoId } from '~/store';
 import { favoriteKey } from './useToolFavorites';
-import { hasScopedPrivateInput, targetMcpMode } from '~/store/autoMcp';
 import useLocalize from '~/hooks/useLocalize';
 import useAutoMcp from './useAutoMcp';
 
