@@ -79,3 +79,16 @@ it('isolates accounts, mounted conversations and saved choices on reload', () =>
   expect(result.current.enabled).toBe(true);
   expect(render({ account: 'alice' }).result.current.enabled).toBe(true);
 });
+
+it('requires an explicit choice on the staged discovery entry', () => {
+  const { result, rerender } = render({ account: 'stage', mode: 'opt-in' });
+  expect(result.current.available).toBe(true);
+  expect(result.current.enabled).toBe(false);
+  act(() => result.current.setEnabled(true));
+  expect(result.current.enabled).toBe(true);
+  rerender({ account: 'second', mode: 'opt-in' });
+  expect(result.current.enabled).toBe(false);
+  rerender({ account: 'stage', mode: 'off' });
+  expect(result.current.available).toBe(false);
+  expect(result.current.enabled).toBe(false);
+});

@@ -13,6 +13,13 @@ const snapshot = z
   .object({
     ...cursor,
     type: z.literal('snapshot'),
+    knowledge_chat: z.literal(true).optional(),
+    source_servers: z
+      .array(z.string().regex(/^[a-zA-Z0-9_.-]{1,160}$/))
+      .max(24)
+      .refine((list) => list.every((n, i) => i === 0 || n > list[i - 1]))
+      .optional(),
+    knowledge_text_only: z.literal(true).optional(),
     project_chat: z.literal(true).optional(),
     attachment_chat: z.literal(true).optional(),
     conversation_id: id,
@@ -91,6 +98,18 @@ export function requireValid(ok: unknown): asserts ok {
   if (!ok) throw new PortalError(503, 'CHAT_PROJECTION_UNAVAILABLE');
 }
 
+export function isControlled(view: Snapshot) {
+  return view.project_chat || view.attachment_chat || view.knowledge_chat;
+}
+
+/** MT authorizes published history and generation controls for this owner.
+ * checkSnapshot rejects any running knowledge answer before a read. Opening
+ * or resuming a knowledge stream is still delivery, even after settlement. */
+export function knowledgeScope(view: Snapshot, operation: 'read' | 'delivery') {
+  if (view.knowledge_text_only || operation === 'read') return 'conversation' as const;
+  return view.source_servers ? { servers: view.source_servers } : ('source' as const);
+}
+
 export function checkSnapshot(
   view: Snapshot,
   expected: Pick<
@@ -99,7 +118,10 @@ export function checkSnapshot(
   >,
 ) {
   requireValid(
-    !(view.project_chat && view.attachment_chat) &&
+    [view.project_chat, view.attachment_chat, view.knowledge_chat].filter(Boolean).length <= 1 &&
+      (!view.source_servers || (view.knowledge_chat && !view.knowledge_text_only)) &&
+      (!view.knowledge_text_only || (view.knowledge_chat && view.user.parent_message_id)) &&
+      (!view.knowledge_chat || view.status !== 'running' || !view.assistant.text) &&
       view.generation_id === expected.generation_id &&
       view.generation_created_at === expected.generation_created_at &&
       view.conversation_id === expected.conversation_id &&
@@ -141,6 +163,11 @@ const submission = z.object({
   addedConvo: absent,
   agent_id: absent,
   assistant_id: absent,
+  knowledge_chat: z.never().optional(),
+  source_servers: z.never().optional(),
+  knowledge_text_only: z.never().optional(),
+  mtKnowledgeChat: z.never().optional(),
+  mtKnowledgeAnswer: z.never().optional(),
   attachment_chat: z.never().optional(),
   mtAttachmentChat: z.never().optional(),
   file_ids: z.never().optional(),
@@ -161,8 +188,11 @@ const submission = z.object({
   quotes: empty,
   ephemeralAgent: z
     .object({
-      autoMcp: disabled,
-      mcp: empty,
+      autoMcp: z.boolean().nullish(),
+      mcp: z
+        .array(z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/))
+        .max(4)
+        .nullish(),
       execute_code: disabled,
       file_search: disabled,
       web_search: disabled,
@@ -177,11 +207,22 @@ const submission = z.object({
     .nullish(),
 });
 
-export function command(body: unknown) {
+export function command(body: unknown, sources = false) {
   const result = submission.safeParse(body);
   if (!result.success) throw new PortalError(400, 'UNSUPPORTED_CHAT_REQUEST');
   const value = result.data;
+  const servers = value.ephemeralAgent?.mcp ?? [];
+  const auto = value.ephemeralAgent?.autoMcp === true;
+  const knowledge = auto || servers.length > 0;
   if (
+    (auto && servers.length) ||
+    new Set(servers).size !== servers.length ||
+    (!sources && (auto || servers.some((name) => name !== 'mt_knowledge')))
+  ) {
+    throw new PortalError(400, 'UNSUPPORTED_CHAT_REQUEST');
+  }
+  if (
+    (knowledge && (value.mtProject || value.mtAttachmentIds)) ||
     (value.mtProject && value.mtAttachmentIds) ||
     (!value.mtAttachmentIds && !value.text.trim())
   ) {
@@ -190,6 +231,7 @@ export function command(body: unknown) {
   const conversation = value.conversationId === 'new' ? null : value.conversationId;
   const parent = value.parentMessageId === Constants.NO_PARENT ? null : value.parentMessageId;
   if (!!parent !== !!conversation) throw new PortalError(400, 'INVALID_CHAT_PARENT');
+  const mcp = servers.length ? { mode: 'manual', servers } : { mode: auto ? 'auto' : 'off' };
   return {
     client_request_id: value.clientRequestId,
     ...(value.mtProject && { project: value.mtProject }),
@@ -202,6 +244,12 @@ export function command(body: unknown) {
       ...(value.mtAttachmentIds && { file_ids: value.mtAttachmentIds }),
       ...(parent ? { parent: { message_id: parent, revision: 1 } } : {}),
     },
-    targets: [{ kind: 'model', model: value.model, mcp: { mode: 'off' } }],
+    targets: [
+      {
+        kind: 'model',
+        model: value.model,
+        mcp,
+      },
+    ],
   };
 }

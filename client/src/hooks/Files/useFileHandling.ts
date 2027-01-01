@@ -1112,7 +1112,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   ): Promise<boolean> => {
     if (
       !endpointOverride &&
-      (conversation?.mtAttachmentChat ||
+      (conversation?.mtKnowledgeChat ||
+        conversation?.mtAttachmentChat ||
         conversation?.mtProjectChat ||
         (String(conversation?.endpoint) === 'MT Models' &&
           queryClient.getQueryData<TStartupConfig>([QueryKeys.startupConfig, true, 'default'])
@@ -1123,6 +1124,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       const intake = store.get(chatAttachments);
       const accepted =
         index === 0 &&
+        !conversation?.mtKnowledgeChat &&
         !uploadLifecycle?.pastedText &&
         intake != null &&
         intake.conversation === (conversation?.conversationId ?? Constants.NEW_CONVO) &&

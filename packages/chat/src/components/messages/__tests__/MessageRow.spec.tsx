@@ -3,6 +3,7 @@
  */
 import { render, screen } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { MessagesHostProvider } from '../../../react/messages/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
@@ -73,6 +74,34 @@ const renderRow = ({
   );
 
 describe('MessageRow', () => {
+  it('lets the host wrap only the assistant body outside edit mode', () => {
+    const message = attachedMessage({ isCreatedByUser: false });
+    const wrap = jest.fn((_message: TMessage, children: ReactNode) => (
+      <div data-testid="scope">{children}</div>
+    ));
+    const row = (user: boolean, editing: boolean) => (
+      <MessagesHostProvider host={{ ...host, wrapAssistantBody: wrap }}>
+        <MessageRow
+          message={message}
+          label="Author"
+          icon={null}
+          footer="footer"
+          isCreatedByUser={user}
+          isEditing={editing}
+        >
+          {MESSAGE_BODY}
+        </MessageRow>
+      </MessagesHostProvider>
+    );
+    const { rerender } = render(row(false, false));
+    expect(wrap).toHaveBeenCalledWith(message, MESSAGE_BODY);
+    expect(screen.getByTestId('scope')).toHaveTextContent(MESSAGE_BODY);
+    expect(screen.getByTestId('scope')).not.toHaveTextContent('footer');
+    rerender(row(false, true));
+    expect(screen.queryByTestId('scope')).toBeNull();
+    rerender(row(true, false));
+    expect(screen.queryByTestId('scope')).toBeNull();
+  });
   it('places right-aligned attachments before and outside the text bubble', () => {
     renderRow({ isCreatedByUser: true, message: attachedMessage() });
 

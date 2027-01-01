@@ -1,6 +1,6 @@
 const express = require('express');
-const { Constants, isUUID } = require('librechat-data-provider');
 const {
+  webChatIngress,
   reportLocatorTraversalFailure,
   isEnabled,
   GenerationJobManager,
@@ -169,52 +169,10 @@ router.use('/v1/conversations', conversations);
 router.use('/v1', openai);
 
 router.use(requireJwtAuth);
-router.use('/chat', async (req, res, next) => {
-  // Determine the scope before any denial can persist or echo a question.
-  // Empty-selection turns still belong to the MT binding, even after a rollback.
-  const body = req.body;
-  if (
-    body?.mtProjectChat !== undefined ||
-    body?.project_chat !== undefined ||
-    body?.attachment_chat !== undefined ||
-    body?.mtAttachmentChat !== undefined ||
-    body?.file_ids !== undefined
-  ) {
-    return res.status(400).json({ code: 'UNSUPPORTED_CHAT_REQUEST' });
-  }
-  let controlled = body?.mtProject !== undefined || body?.mtAttachmentIds !== undefined;
-  if (!controlled && body) {
-    // Match the effective target used by the native controller, including
-    // the optional per-turn save index on an override.
-    const override =
-      typeof body.overrideConvoId === 'string'
-        ? body.overrideConvoId.split(Constants.COMMON_DIVIDER)[0]
-        : undefined;
-    const targets = new Set([
-      body.conversationId,
-      body.arg?.conversationId,
-      body.newConversationId,
-      override,
-    ]);
-    for (const id of targets) {
-      if (!isUUID.safeParse(id).success) continue;
-      try {
-        const existing = await searchConversation(id, 'mtProjectChat mtAttachmentChat');
-        if (existing?.mtProjectChat === true || existing?.mtAttachmentChat === true) {
-          controlled = true;
-          break;
-        }
-      } catch {
-        return res.status(503).json({ code: 'CHAT_UNAVAILABLE' });
-      }
-    }
-  }
-  if (controlled && !webChat) {
-    return res.status(400).json({ code: 'UNSUPPORTED_CHAT_REQUEST' });
-  }
-  req._mtProjectChat = controlled;
-  next();
-});
+router.use(
+  '/chat',
+  webChatIngress(searchConversation, !!webChat, process.env.MT_WEB_CHAT_SOURCES === '1'),
+);
 // Capture the short-lived trigger identity immediately after authentication. Downstream
 // middleware reads this stable decision instead of re-verifying an expired token.
 router.use((req, _res, next) => {

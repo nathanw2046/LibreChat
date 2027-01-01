@@ -27,6 +27,7 @@ import {
   hasScopedPrivateInput,
   targetMcpMode,
 } from '~/store/autoMcp';
+import { chatKnowledgeChoice, chatKnowledgeScope } from '~/store/chatKnowledge';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
 import useCodeApprovalMode from '~/hooks/Agents/useCodeApprovalMode';
@@ -98,18 +99,21 @@ export default function useTurnServices({
   readiness.current = { config, addedConversation };
 
   const store = useStore();
+  const privateInput = () =>
+    hasScopedPrivateInput({
+      userId: auth.user?.id,
+      convoKey: conversation?.conversationId ?? Constants.NEW_CONVO,
+      personalProjectChoice: store.get(personalProjectChoice),
+      chatAttachments: store.get(chatAttachments),
+    });
   const mcpMode = () =>
     targetMcpMode(
       canUseMcp ? (settings.mcpMode ?? 'off') : 'off',
       index,
       conversation,
       config.modelSpecs,
-      hasScopedPrivateInput({
-        userId: auth.user?.id,
-        convoKey: conversation?.conversationId ?? Constants.NEW_CONVO,
-        personalProjectChoice: store.get(personalProjectChoice),
-        chatAttachments: store.get(chatAttachments),
-      }),
+      privateInput() ||
+        (settings.mcpMode === 'opt-in' && !!(settings.isTemporary || settings.addedConversation)),
     );
   /** The composer draft follows the conversation a submission launches; the package writes the
    *  launch just before it publishes the submission, and the subscription binds it inside that
@@ -119,6 +123,7 @@ export default function useTurnServices({
     let release: (() => void) | undefined;
     const unsubscribe = store.sub(launched, () => {
       const target = store.get(launched);
+      if (target && index === 0) store.set(chatKnowledgeChoice, null);
       bindComposerLaunch(target, index);
       release?.();
       const id = auth.user?.id;
@@ -157,6 +162,24 @@ export default function useTurnServices({
       if (settings.mcpMode == null) return existing;
       const id = auth.user?.id;
       const mode = mcpMode();
+      const choiceKey = store.get(chatKnowledgeChoice);
+      if (
+        choiceKey &&
+        canUseMcp &&
+        choiceKey ===
+          chatKnowledgeScope(
+            settings,
+            index,
+            key,
+            conversation,
+            id,
+            privateInput() ||
+              (settings.mcpMode === 'opt-in' &&
+                !!(settings.isTemporary || settings.addedConversation)),
+          )
+      ) {
+        return { ...existing, autoMcp: false, mcp: ['mt_knowledge'] };
+      }
       if (!id || mode === 'off') {
         if (id && key === Constants.NEW_CONVO && index === 0) {
           store.set(autoMcpConversation(`${id}:${key}`), null);
@@ -175,6 +198,11 @@ export default function useTurnServices({
         store.set(snapshot, preference ?? (manual ? false : undefined));
       }
       const autoMcp = autoMcpEnabled(mode, key, choice, preference, manual);
+      if (mode === 'opt-in' && autoMcp) {
+        const copy = { ...existing, autoMcp };
+        delete copy.mcp;
+        return copy;
+      }
       return { ...existing, autoMcp };
     },
     getUserKey: getExpiry,

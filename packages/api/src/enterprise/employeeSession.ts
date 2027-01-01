@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomBytes } from 'node:crypto';
+import { isReservedTenantId, SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
 import type {
   OpenIDFamilyRecord,
   OpenIDFamilyKey,
@@ -55,6 +56,13 @@ const command = z.discriminatedUnion('op', [
   z.object({ op: z.literal('claim'), receipt: secret, requestHash: hash }).strict(),
   z.object({ op: z.literal('check'), binding }).strict(),
   z.object({ op: z.literal('checkRead'), binding: readBinding }).strict(),
+  z
+    .object({
+      op: z.literal('checkChatSources'),
+      binding: readBinding,
+      servers: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,160}$/)).max(24),
+    })
+    .strict(),
 ]);
 const fileCommand = z
   .object({ op: z.enum(['checkFiles', 'restoreFiles']), binding: readBinding, files: fileRefs })
@@ -74,13 +82,17 @@ type Dependencies = {
   getConfig: () => Promise<OpenIDFamilyConfig | undefined>;
   find: (key: OpenIDFamilyKey) => Promise<RecordView | null>;
   files?: EmployeeFileStore;
+  sources?: (
+    identity: OpenIDFamilyIdentity & OpenIDFamilyKey,
+    servers: string[],
+  ) => Promise<string[] | null>;
 };
 type Receipt = {
   binding: Binding;
   claimUntil: number;
   claimed: boolean;
 };
-type Result = { ok: false } | { ok: true; online: boolean; binding?: Binding };
+type Result = { ok: false } | { ok: true; online: boolean; binding?: Binding; servers?: string[] };
 export interface EmployeeSessions {
   open(
     req: OpenIDRequest,
@@ -131,6 +143,7 @@ export function createEmployeeSessions({
   getConfig,
   find,
   files,
+  sources,
 }: Dependencies): EmployeeSessions | undefined {
   if (!socketPath) return;
   const pending = new Map<string, Receipt>();
@@ -266,6 +279,23 @@ export function createEmployeeSessions({
     if (local && (!local.claimed || !isDeepStrictEqual(local.binding, b))) return { ok: false };
     const until = await expires(b);
     if (!(b.expiresAtMs <= until) || b.expiresAtMs <= Date.now()) return { ok: false };
+    if (data.op === 'checkChatSources') {
+      if (!sources || new Set(data.servers).size !== data.servers.length) return { ok: false };
+      if (b.tenantId === SYSTEM_TENANT_ID || isReservedTenantId(b.tenantId)) return { ok: false };
+      // The socket has no HTTP tenant context. Resolve roles only in the
+      // partition of the freshly verified family, including tenantless users.
+      const allowed = await tenantStorage.run(
+        { userId: b.appUserId, tenantId: b.tenantId || undefined },
+        async () => sources(b, data.servers),
+      );
+      if (!allowed || b.expiresAtMs <= Date.now() || b.expiresAtMs > (await expires(b)))
+        return { ok: false };
+      return {
+        ok: true,
+        online: false,
+        servers: data.servers.filter((name) => allowed.includes(name)),
+      };
+    }
     if (data.op === 'checkRead') return { ok: true, online: false };
     return {
       ok: true,

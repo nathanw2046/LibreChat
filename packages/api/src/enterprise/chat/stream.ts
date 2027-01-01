@@ -5,8 +5,8 @@ import type { Generation, Event, Snapshot } from './contract';
 import type { projection } from './projection';
 import type { transport } from './transport';
 import type { Check } from './transport';
-import { checkSnapshot, requireValid } from './contract';
-import { userMessage, resumeState } from './projection';
+import { checkSnapshot, isControlled, knowledgeScope, requireValid } from './contract';
+import { userMessage, resumeState, reviewedKnowledgeAnswer } from './projection';
 import { describeCreatedTurn } from '../../agents/turn';
 import { confirmControlled } from './history';
 
@@ -51,7 +51,10 @@ export async function subscribe(
       checkSnapshot(event, expected);
       const prior = expected.snapshot;
       requireValid(
-        event.project_chat === prior.project_chat &&
+        event.knowledge_chat === prior.knowledge_chat &&
+          JSON.stringify(event.source_servers) === JSON.stringify(prior.source_servers) &&
+          event.knowledge_text_only === prior.knowledge_text_only &&
+          event.project_chat === prior.project_chat &&
           event.attachment_chat === prior.attachment_chat &&
           event.model === prior.model &&
           event.user.message_id === prior.user.message_id &&
@@ -66,7 +69,7 @@ export async function subscribe(
       current = event;
       sequence = event.public_seq;
       if (!resume) {
-        if (event.project_chat || event.attachment_chat) await confirmControlled(api, event);
+        if (isControlled(event)) await confirmControlled(api, event);
         await write({
           created: true,
           streamId: event.conversation_id,
@@ -75,7 +78,7 @@ export async function subscribe(
         });
       }
       if (resume || event.assistant.text) {
-        if (event.project_chat || event.attachment_chat) await confirmControlled(api, event);
+        if (isControlled(event)) await confirmControlled(api, event);
         await write({ sync: true, resumeState: resumeState(event), pendingEvents: [] });
       }
       continue;
@@ -98,13 +101,19 @@ export async function subscribe(
       };
       checkSnapshot(result, expected);
       const packet = await store.persist(result, check);
-      if (result.project_chat || result.attachment_chat) await confirmControlled(api, result);
-      await write(packet);
+      if (isControlled(result)) await confirmControlled(api, result);
+      await write(
+        result.knowledge_chat && !result.knowledge_text_only
+          ? { ...packet, responseMessage: reviewedKnowledgeAnswer(packet.responseMessage) }
+          : packet,
+      );
       res.end();
       return;
     }
     await check();
     if (event.type === 'activity') {
+      if (current.knowledge_chat)
+        await api.checkKnowledge(check, knowledgeScope(current, 'delivery'));
       await write({
         event: ActivityLabelEvents.ON_ACTIVITY_LABEL,
         data: {
@@ -119,7 +128,7 @@ export async function subscribe(
       continue;
     }
     // Hold controlled text until its complete snapshot has passed the final check.
-    if (current.project_chat || current.attachment_chat) continue;
+    if (isControlled(current)) continue;
     const responseId = current.assistant.message_id;
     if (!stepStarted) {
       stepStarted = true;

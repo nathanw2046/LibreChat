@@ -1267,6 +1267,23 @@ describe('early session reply proof', () => {
     expect(hasServerFetchedReply(queryClient, conversationId, stamp)).toBe(true);
   });
 
+  it.each(['mtKnowledgeChat', 'mtProjectChat', 'mtAttachmentChat'])(
+    'never substitutes an in-flight cache update for revoked history on %s',
+    async (scope) => {
+      record({ [scope]: true });
+      queryClient.setQueryData(queryKey, history);
+      mockGet.mockImplementationOnce(async () => {
+        queryClient.setQueryData(queryKey, [
+          ...history,
+          message({ conversationId, messageId: 'local' }),
+        ]);
+        throw new Error('Access denied');
+      });
+      await expect(load()).rejects.toThrow('Access denied');
+      expect(hasServerFetchedReply(queryClient, conversationId, stamp)).toBe(false);
+    },
+  );
+
   it('does not restore eligibility after a replacement fetch fails', async () => {
     await load();
     mockGet.mockRejectedValue(new Error('offline'));

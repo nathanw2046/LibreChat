@@ -28,12 +28,13 @@ beforeEach(() => {
 });
 
 it.each([
-  [ViolationTypes.MESSAGE_LIMIT, 429],
-  [ViolationTypes.BAN, 403],
-  ['MODERATION', 403],
-])('withholds both sides of a denied MT project turn (%s)', async (type, code) => {
+  [ViolationTypes.MESSAGE_LIMIT, 429, { _mtProjectChat: true }],
+  [ViolationTypes.BAN, 403, { _mtProjectChat: true }],
+  ['MODERATION', 403, { _mtProjectChat: true }],
+  [ViolationTypes.MESSAGE_LIMIT, 429, { resolvedConversation: { mtKnowledgeChat: true } }],
+])('withholds both sides of a denied MT protected turn (%s)', async (type, code, scope) => {
   const req = {
-    _mtProjectChat: true,
+    ...scope,
     body: { conversationId: uuidv4(), parentMessageId: uuidv4(), text: original },
     user: { id: 'person' },
   };

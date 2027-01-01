@@ -40,6 +40,7 @@ const { hasCapability, getHeldCapabilities } = require('~/server/middleware/role
 const { getLdapConfig } = require('~/server/services/Config/ldap');
 const { getRumConfig } = require('~/server/services/Config/rum');
 const { getAppConfig } = require('~/server/services/Config/app');
+const webChatKnowledge = require('~/server/services/WebChatKnowledge');
 
 const { readAccountMenu } = require('~/server/services/Config/accountMenu');
 const { readInstancePolicy } = require('~/server/services/Config/instancePolicy');
@@ -383,6 +384,7 @@ router.get('/', async function (req, res) {
       ...publicSharePayload,
       ...postLoginPayload,
       mtWebChatHarness: process.env.MT_WEB_CHAT_HARNESS === '1',
+      ...webChatKnowledge(appConfig),
       ...getConversationTitleCapabilities(appConfig?.interfaceConfig),
       conversationListLimits,
       sharedLinksSnapshotFilesEnabled:

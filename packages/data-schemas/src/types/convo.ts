@@ -265,6 +265,7 @@ export interface IConversation extends Document {
   title?: string;
   titleSetByUser?: boolean;
   mtProjectChat?: boolean;
+  mtKnowledgeChat?: boolean;
   mtAttachmentChat?: boolean;
   titleRevision?: number;
   user?: string;

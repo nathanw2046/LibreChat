@@ -13,7 +13,7 @@ export default function useAutoMcp(
   const id = userId ?? '';
   const [preference, setPreference] = useAtom(autoMcpPreference(id));
   const [choice, setChoice] = useAtom(autoMcpConversation(`${id}:${conversationId}`));
-  const available = !!id && (mode === 'legacy' || mode === 'on-demand');
+  const available = !!id && (mode === 'legacy' || mode === 'on-demand' || mode === 'opt-in');
   const enabled = available && autoMcpEnabled(mode, conversationId, choice, preference, manual);
   useEffect(() => {
     if (available && conversationId !== Constants.NEW_CONVO && choice === null) {

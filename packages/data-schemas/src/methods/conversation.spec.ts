@@ -188,22 +188,25 @@ describe('Conversation Operations', () => {
       );
       expect(removed?.mtAttachmentChat).toBe(true);
     });
-    it('accepts the anonymous MT marker only on a trusted initial insert', async () => {
-      const forged = await saveConvo(mockCtx, { ...mockConversationData, mtProjectChat: true });
-      expect(forged?.conversationId).toBe(mockConversationData.conversationId);
-      expect(forged?.mtProjectChat).toBeUndefined();
-      const existing = await saveConvo(mockCtx, mockConversationData, { mtProjectChat: true });
-      expect(existing?.mtProjectChat).toBeUndefined();
-      const project = { ...mockConversationData, conversationId: uuidv4() };
-      const created = await saveConvo(mockCtx, project, { mtProjectChat: true });
-      expect(created?.mtProjectChat).toBe(true);
-      const changed = await saveConvo(
-        mockCtx,
-        { ...project, mtProjectChat: false },
-        { unsetFields: { mtProjectChat: 1 } },
-      );
-      expect(changed?.mtProjectChat).toBe(true);
-    });
+    it.each(['mtProjectChat', 'mtKnowledgeChat'] as const)(
+      'accepts %s only on a trusted initial insert',
+      async (field) => {
+        const forged = await saveConvo(mockCtx, { ...mockConversationData, [field]: true });
+        expect(forged?.conversationId).toBe(mockConversationData.conversationId);
+        expect(forged?.[field]).toBeUndefined();
+        const existing = await saveConvo(mockCtx, mockConversationData, { [field]: true });
+        expect(existing?.[field]).toBeUndefined();
+        const conversation = { ...mockConversationData, conversationId: uuidv4() };
+        const created = await saveConvo(mockCtx, conversation, { [field]: true });
+        expect(created?.[field]).toBe(true);
+        const changed = await saveConvo(
+          mockCtx,
+          { ...conversation, [field]: false },
+          { unsetFields: { [field]: 1 } },
+        );
+        expect(changed?.[field]).toBe(true);
+      },
+    );
 
     it('rejects actor checkpoint ownership evidence through ordinary saves and imports', async () => {
       const forged = {

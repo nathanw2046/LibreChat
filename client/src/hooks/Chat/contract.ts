@@ -107,6 +107,7 @@ export type ChatSettings = {
   /** Reads the ephemeral agent (tool toggles) staged for a conversation, `null` when none. */
   getEphemeralAgent: (conversationId: string) => TEphemeralAgent | null;
   mcpMode?: McpMode;
+  knowledgeChat?: boolean;
   /** The conversation open in the added (multi-convo) pane, `null` when there is none. */
   addedConversation: TConversation | null;
   config: ChatConfig;

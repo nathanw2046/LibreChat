@@ -2,7 +2,7 @@ import { Constants } from 'librechat-data-provider';
 import type { History, Snapshot } from './contract';
 import type { ProjectionStore } from './store';
 import type { Check } from './transport';
-import { endpoint, PortalError, requireValid } from './contract';
+import { endpoint, isControlled, PortalError, requireValid } from './contract';
 
 export function userMessage(view: Pick<Snapshot, 'conversation_id' | 'user'>) {
   return {
@@ -43,6 +43,14 @@ function answerMessage(
 }
 
 type PublicMessage = ReturnType<typeof userMessage> | ReturnType<typeof answerMessage>;
+
+/** Call only on the response after rechecking MT authority. Neither Mongo
+ * nor a client-provided conversation flag can confer this display scope. */
+export function reviewedKnowledgeAnswer(message: PublicMessage) {
+  if (!('unfinished' in message) || message.isCreatedByUser || message.unfinished || message.error)
+    return message;
+  return { ...message, mtKnowledgeAnswer: true };
+}
 
 /** Only MT authorizes the entire history. Mongo rows are never the response
  * source, including on export, search by id or after a missed SSE final. */
@@ -105,16 +113,20 @@ export function resumeState(view: Snapshot) {
   };
 }
 
+type Scope = Pick<Snapshot, 'knowledge_chat' | 'project_chat' | 'attachment_chat'>;
+
+function controlledTitle(scope: Scope) {
+  if (scope.knowledge_chat) return 'Knowledge chat';
+  if (scope.project_chat) return 'Project chat';
+  if (scope.attachment_chat) return 'Attachment chat';
+}
+
 export function projection(store: ProjectionStore, user: string) {
   const ctx = { userId: user, isTemporary: false };
-  async function anchor(
-    conversationId: string,
-    initialModel?: string,
-    projectChat?: true,
-    attachmentChat?: true,
-  ) {
+  async function anchor(conversationId: string, initialModel?: string, scope: Scope = {}) {
     const existing = await store.searchConversation(conversationId, '-messages');
     if (!existing && initialModel) {
+      const title = controlledTitle(scope);
       // Only a start proven to own an unacknowledged first MT outbox entry.
       const saved = await store.saveConvo(
         ctx,
@@ -122,10 +134,14 @@ export function projection(store: ProjectionStore, user: string) {
           conversationId,
           endpoint,
           model: initialModel,
-          ...(projectChat && { title: 'Project chat' }),
-          ...(attachmentChat && { title: 'Attachment chat' }),
+          ...(title && { title }),
         },
-        { appendMessageIds: [], mtProjectChat: projectChat, mtAttachmentChat: attachmentChat },
+        {
+          appendMessageIds: [],
+          mtProjectChat: scope.project_chat,
+          mtAttachmentChat: scope.attachment_chat,
+          mtKnowledgeChat: scope.knowledge_chat,
+        },
       );
       requireValid(
         saved &&
@@ -146,8 +162,8 @@ export function projection(store: ProjectionStore, user: string) {
     ) {
       throw new PortalError(404, 'CHAT_NOT_FOUND');
     }
-    if (attachmentChat && !existing.mtAttachmentChat) {
-      requireValid(!existing.mtProjectChat);
+    if (scope.attachment_chat && !existing.mtAttachmentChat) {
+      requireValid(!existing.mtProjectChat && !existing.mtKnowledgeChat);
       const marked = await store.saveConvo(
         ctx,
         { conversationId, title: 'Attachment chat' },
@@ -159,6 +175,7 @@ export function projection(store: ProjectionStore, user: string) {
           marked.conversationId === conversationId &&
           marked.user === user &&
           marked.mtAttachmentChat &&
+          !marked.mtKnowledgeChat &&
           !marked.mtProjectChat,
       );
       return marked;
@@ -203,9 +220,10 @@ export function projection(store: ProjectionStore, user: string) {
       conversation_id: conversationId,
       project_chat: projectChat,
       attachment_chat: attachmentChat,
+      knowledge_chat: knowledgeChat,
     } = view;
-    const controlled = projectChat || attachmentChat;
-    const placeholder = projectChat ? '[Project chat]' : '[Attachment chat]';
+    const controlled = isControlled(view);
+    const placeholder = controlled ? `[${controlledTitle(view)}]` : '';
     // MT remains the only source of controlled dialogue. Even the initial user
     // turn and failed starts must never reach Mongo, indexing or title generation.
     const rows: PublicMessage[] = controlled
@@ -241,9 +259,11 @@ export function projection(store: ProjectionStore, user: string) {
       }
     }
     await check();
-    const existing = await anchor(conversationId, initialModel, projectChat, attachmentChat);
+    const existing = await anchor(conversationId, initialModel, view);
     requireValid(
-      existing.mtProjectChat === projectChat && existing.mtAttachmentChat === attachmentChat,
+      existing.mtKnowledgeChat === knowledgeChat &&
+        existing.mtProjectChat === projectChat &&
+        existing.mtAttachmentChat === attachmentChat,
     );
     const ids: string[] = [];
     for (const row of rows) {
@@ -265,6 +285,7 @@ export function projection(store: ProjectionStore, user: string) {
       saved &&
         'conversationId' in saved &&
         saved.user === user &&
+        saved.mtKnowledgeChat === knowledgeChat &&
         saved.mtProjectChat === projectChat &&
         saved.mtAttachmentChat === attachmentChat &&
         saved.conversationId === conversationId,
@@ -282,9 +303,7 @@ export function projection(store: ProjectionStore, user: string) {
       view.status === 'running' ? [question] : [question, answer],
       check,
     );
-    let title = existing.title ?? 'New Chat';
-    if (view.project_chat) title = 'Project chat';
-    if (view.attachment_chat) title = 'Attachment chat';
+    const title = controlledTitle(view) ?? existing.title ?? 'New Chat';
     return {
       final: true,
       conversation: {
@@ -292,6 +311,7 @@ export function projection(store: ProjectionStore, user: string) {
         title,
         endpoint,
         model: view.model,
+        ...(view.knowledge_chat && { mtKnowledgeChat: true }),
         ...(view.project_chat && { mtProjectChat: true }),
         ...(view.attachment_chat && { mtAttachmentChat: true }),
       },
@@ -325,14 +345,19 @@ export function projection(store: ProjectionStore, user: string) {
     async verifyParent(
       conversationId: string,
       messageId: string,
-      selecting: boolean,
-      attaching: boolean,
+      {
+        selecting,
+        attaching,
+        knowledge,
+      }: { selecting: boolean; attaching: boolean; knowledge: boolean },
     ) {
       const [conversation, parent] = await Promise.all([
         anchor(conversationId),
         store.getMessage({ user, messageId }),
       ]);
       if (
+        (knowledge && !conversation.mtKnowledgeChat) ||
+        (conversation.mtKnowledgeChat && (selecting || attaching)) ||
         (selecting && conversation.mtProjectChat !== true) ||
         (attaching && conversation.mtProjectChat)
       )
@@ -349,7 +374,8 @@ export function projection(store: ProjectionStore, user: string) {
       ) {
         throw new PortalError(409, 'INVALID_CHAT_PARENT');
       }
-      if (!parent.unfinished && !parent.error && parent.text?.trim()) return null;
+      const textOnly = !!conversation.mtKnowledgeChat && !knowledge;
+      if (!parent.unfinished && !parent.error && parent.text?.trim()) return { textOnly };
       if (
         parent.unfinished !== true ||
         parent.text !== '' ||
@@ -358,7 +384,7 @@ export function projection(store: ProjectionStore, user: string) {
         (parent.content != null && (!Array.isArray(parent.content) || parent.content.length !== 0))
       )
         throw new PortalError(409, 'INVALID_CHAT_PARENT');
-      return parent;
+      return { textOnly, parent };
     },
   };
 }

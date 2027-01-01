@@ -7,6 +7,7 @@ import { ArtifactModes, PermissionTypes, EModelEndpoint } from 'librechat-data-p
 import type { MCPConnectionView } from '~/hooks/MCP/connection';
 import type { McpMode } from '~/store/autoMcp';
 import { personalProjectChoice } from '~/store/personalProject';
+import { getMCPConnectionView } from '~/hooks/MCP/connection';
 import { chatAttachments } from '~/store/chatAttachments';
 import usePaletteEntries from '../usePaletteEntries';
 
@@ -17,8 +18,9 @@ import usePaletteEntries from '../usePaletteEntries';
  */
 
 let mockMode: McpMode;
+let mockKnowledge: boolean;
 jest.mock('~/Providers/ChatSettingsContext', () => ({
-  useChatSettings: () => ({ mcpMode: mockMode, config: {} }),
+  useChatSettings: () => ({ mcpMode: mockMode, knowledgeChat: mockKnowledge, config: {} }),
 }));
 
 let mockPermissions: Record<string, boolean>;
@@ -87,7 +89,15 @@ interface ContextFixture {
     selectableServers?: ServerFixture[];
     mcpValues: string[];
     toggleServerSelection: jest.Mock;
-    connectionStatus?: Record<string, { connectionState: string }>;
+    connectionStatus?: Record<
+      string,
+      {
+        connectionState: string;
+        connectionStateSource?: string;
+        authorizationState?: string;
+        requiresOAuth?: boolean;
+      }
+    >;
     connectionViews?: Record<string, MCPConnectionView>;
     initializeServer?: jest.Mock;
     getServerStatusIconProps?: jest.Mock;
@@ -162,6 +172,7 @@ const keysOf = (result: { current: Array<{ key: string }> }) =>
 describe('usePaletteEntries', () => {
   beforeEach(() => {
     mockMode = 'legacy';
+    mockKnowledge = false;
     mockPermissions = { ...allPermissions };
     mockMemoryAccess = true;
     mockUser = { id: 'menu', personalization: { memories: true } };
@@ -180,6 +191,68 @@ describe('usePaletteEntries', () => {
       fetchNextPage: jest.fn(),
       refetch: jest.fn(),
     };
+  });
+
+  it('offers only currently usable knowledge, never preselecting a remembered or previous scope', () => {
+    mockMode = 'off';
+    const context = fullContext();
+    mockContext = context;
+    const manager = context.mcpServerManager;
+    manager.mcpValues = ['mt_knowledge', 'github'];
+    const { result, rerender } = renderHook(
+      (id: string) =>
+        usePaletteEntries({
+          conversationId: id,
+          conversation: {
+            conversationId: id,
+            endpoint: 'MT Models' as EModelEndpoint,
+            ...(id === 'bound' && { mtKnowledgeChat: true }),
+          },
+        }),
+      { wrapper: stagedWrapper(), initialProps: 'new' },
+    );
+    const rows = () => result.current.filter((row) => row.section === 'mcp');
+    expect(rows()).toEqual([]);
+    mockKnowledge = true;
+    rerender('new');
+    expect(rows()).toEqual([]);
+    manager.selectableServers?.push({ serverName: 'mt_knowledge', config: { title: '知识库' } });
+    manager.connectionViews = { mt_knowledge: { canUse: true, state: 'on_demand' } };
+    mockContext = { ...context };
+    rerender('new');
+    expect(rows()).toMatchObject([{ label: '知识库', active: false, favoritable: false }]);
+    act(() => rows()[0].onSelect());
+    expect(rows()[0].active).toBe(true);
+    expect(manager.toggleServerSelection).not.toHaveBeenCalled();
+    rerender('plain');
+    expect(rows()).toEqual([]);
+    rerender('bound');
+    expect(rows()[0].active).toBe(false);
+    act(() => rows()[0].onSelect());
+    expect(rows()[0].active).toBe(true);
+    mockPermissions[PermissionTypes.MCP_SERVERS] = false;
+    rerender('bound');
+    expect(rows()).toEqual([]);
+    mockPermissions[PermissionTypes.MCP_SERVERS] = true;
+    rerender('bound');
+    expect(rows()[0].active).toBe(false);
+    manager.connectionViews.mt_knowledge.canUse = false;
+    rerender('bound');
+    expect(rows()).toEqual([]);
+    const idle = {
+      connectionState: 'disconnected',
+      connectionStateSource: 'unobserved',
+      authorizationState: 'not_required',
+      requiresOAuth: false,
+    } as const;
+    manager.connectionStatus = { mt_knowledge: idle, github: idle };
+    manager.connectionViews.mt_knowledge = getMCPConnectionView(idle);
+    expect(manager.connectionViews.mt_knowledge).toMatchObject({ state: 'unknown', canUse: false });
+    rerender('bound');
+    expect(rows()).toMatchObject([{ key: 'mcp:mt_knowledge', active: false }]);
+    manager.connectionStatus.mt_knowledge.authorizationState = 'needs_authorization';
+    rerender('bound');
+    expect(rows()).toEqual([]);
   });
 
   it('retries a failed catalog walk when the palette opens again', () => {
