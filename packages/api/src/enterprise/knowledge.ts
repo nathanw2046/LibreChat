@@ -128,6 +128,14 @@ const graphCardSchema = z.object({
   verify_payload: z.record(z.string(), z.unknown()),
 });
 type ParsedGraphCard = z.infer<typeof graphCardSchema>;
+const authorizedExcerpt = z
+  .object({
+    heading: z.string().min(1).max(120),
+    quote: z.string().min(1).max(1024),
+    path: z.string().min(1).max(1024),
+  })
+  .strict();
+type ExcerptCheck = { question: string; block_proof: string; selections: string[] };
 const graph = z
   .object({
     review: z.enum(['approved', 'unreviewed']),
@@ -279,6 +287,9 @@ export class KnowledgeTurn {
   private readonly documents = new Map<string, string>();
   private readonly ids = new Map<string, Source>();
   private readonly cards: ParsedGraphCard[] = [];
+  // Preserve the original receipt occurrence even if a later independent
+  // hit wins normal block deduplication. Never move a proof to another URL.
+  private readonly cardSources = new Map<ParsedGraphCard, Source>();
   private pending = 0;
   private sealed = false;
   private used = false;
@@ -298,7 +309,8 @@ export class KnowledgeTurn {
       card: Record<string, unknown>,
       proof: string,
       signal?: AbortSignal,
-    ) => Promise<boolean>,
+      excerpt?: ExcerptCheck,
+    ) => Promise<boolean | { excerpt: unknown }>,
   ) {}
 
   begin(valid: boolean): (raw: unknown) => string {
@@ -315,6 +327,7 @@ export class KnowledgeTurn {
         if (count !== items.length) throw new Error(unavailable);
         const sources = new Set<Source>();
         const urls = new Set<string>();
+        const occurrences = new Map<string, Source>();
         const hasGraph = (item: unknown) =>
           item !== null && typeof item === 'object' && ('graph' in item || 'graph_base' in item);
         const supplements = items.filter(hasGraph).length;
@@ -338,7 +351,13 @@ export class KnowledgeTurn {
             } else {
               appended = true;
             }
-            sources.add(this.register(parsed));
+            const source = this.register(parsed);
+            sources.add(source);
+            occurrences.set(parsed.citation_url, {
+              ...source,
+              path: new URL(parsed.citation_url).pathname,
+              graph: { ...parsed.graph, base: parsed.graph_base },
+            });
             urls.add(parsed.citation_url);
           } catch {
             // Optional evidence cannot poison an otherwise valid base receipt.
@@ -357,6 +376,15 @@ export class KnowledgeTurn {
               const allValid = refs.every((r) => urls.has(r.citation_url));
               if (allValid && !this.cards.some((c) => c.card_proof === parsedCard.card_proof)) {
                 this.cards.push(parsedCard);
+                const source = occurrences.get(refs[0].citation_url);
+                if (
+                  source &&
+                  refs.every(
+                    (r) => r.citation_url === refs[0].citation_url && r.doc_title === source.title,
+                  )
+                ) {
+                  this.cardSources.set(parsedCard, source);
+                }
               }
             } catch {
               // Invalid optional card is silently dropped without poisoning base items.
@@ -529,6 +557,72 @@ export class KnowledgeTurn {
     if (!this.ids.size) return '本轮检索未命中可用资料，无法确认。';
     if (!draft || draft.length > 32768 || !question) return unavailable;
     return this.compose(draft, question, signal);
+  }
+
+  /** Only relay exact selections from this tool turn. MT decides whether an
+   * additional excerpt is authorized. The response cannot create a source. */
+  private async requestExcerpt(question: string, draft: string, signal?: AbortSignal) {
+    if (!this.verifyCard || signal?.aborted || question.length > 2048 || !this.cards.length) return;
+    const selections: string[] = [];
+    let source: Source | undefined;
+    for (const raw of draft.split(/\r?\n/)) {
+      if (!raw.trim()) continue;
+      const match = raw.trim().match(/^(?:[-*] +)?(.{1,512}?)\s*\[(E\d{2})\]$/);
+      // Discard unbound commentary. Never join fragments from separate
+      // lines, forward the draft, or use it as display text.
+      if (!match || marker.test(match[1]) || address.test(match[1])) continue;
+      const item = this.ids.get(match[2]);
+      if (!item || (source && item !== source) || selections.length >= 6) return;
+      const claim = normalizeDraftClaim(match[1].trim(), [item.text]);
+      if (!claim || !item.text.split(/\r?\n/).some((line) => line.trim() === claim)) continue;
+      source = item;
+      selections.push(claim);
+    }
+    if (!source) return;
+    const card = this.cards.find(
+      (c) =>
+        c.kind === 'path' && c.review === 'approved' && this.cardSources.get(c)?.id === source?.id,
+    );
+    if (!card) return;
+    source = this.cardSources.get(card);
+    if (!source?.graph || source.graph.review !== 'approved') return;
+    const decision = await this.verifyCard(
+      card.base_id,
+      card.verify_payload,
+      card.card_proof,
+      signal,
+      { question, block_proof: source.graph.proof, selections },
+    );
+    if (!decision || typeof decision !== 'object' || signal?.aborted) return;
+    const parsed = authorizedExcerpt.safeParse(decision.excerpt);
+    if (!parsed.success) return;
+    const { path, heading, quote } = parsed.data;
+    const offset = source.text.indexOf(quote);
+    const end = offset + quote.length;
+    if (
+      path !== source.path ||
+      offset < 0 ||
+      source.text.lastIndexOf(quote) !== offset ||
+      (offset && !/[\r\n]/.test(source.text[offset - 1])) ||
+      (end < source.text.length && !/[\r\n]/.test(source.text[end])) ||
+      !quote.includes(heading) ||
+      marker.test(quote) ||
+      address.test(quote) ||
+      !quote.split(/\r?\n/).some((line) => selections.includes(line.trim())) ||
+      Array.from(this.sources.values()).some(
+        (s) =>
+          s.group !== source?.group &&
+          (s.title.includes(heading) ||
+            s.text.split(/\r?\n/).some((line) => line.trim() === heading)),
+      )
+    )
+      return;
+    const page = await this.readPage(path, signal, source.graph.proof);
+    const link = render(source, this.origin, page);
+    const output = ['原文摘引（请核对原文中的适用条件、例外和时效）', markdown(quote), link];
+    if (signal?.aborted || !(await this.appendCard(output, card, signal))) return;
+    await this.authorize();
+    return output.join('\n\n');
   }
 
   private async compose(
@@ -764,7 +858,10 @@ export class KnowledgeTurn {
       });
       if (!table || !keep(claim, [source], true)) partial = true;
     }
-    if (!lines.size) return verified ? unavailable : '当前资料无法核实所问内容。';
+    if (!lines.size) {
+      if (verified) return unavailable;
+      return (await this.requestExcerpt(question, draft, signal)) ?? '当前资料无法核实所问内容。';
+    }
     const links = verified ?? new Map<Source, string>();
     if (!verified) {
       await Promise.all(
@@ -874,60 +971,60 @@ export class KnowledgeTurn {
     // Verify optional structured GraphCards right before final delivery; strip card_proof & base_id.
     // Any verification failure or revocation silently drops the card without affecting the base answer.
     if (!verified && this.cards.length > 0 && this.verifyCard && !signal?.aborted) {
-      for (const card of this.cards.slice(0, 2)) {
-        try {
-          const ok = await this.verifyCard(
-            card.base_id,
-            card.verify_payload,
-            card.card_proof,
-            signal,
-          );
-          if (!ok || signal?.aborted) continue;
-          const sanitized =
-            card.kind === 'path'
-              ? {
-                  kind: 'path',
-                  review: card.review,
-                  hops: card.hops.map((h) => ({
-                    source: h.source,
-                    source_type: h.source_type,
-                    predicate: h.predicate,
-                    target: h.target,
-                    target_type: h.target_type,
-                    polarity: h.polarity,
-                    conditions: h.conditions,
-                    exceptions: h.exceptions,
-                    page: h.page,
-                    review: h.review,
-                    citation_url: h.citation_url,
-                    doc_title: h.doc_title,
-                  })),
-                }
-              : {
-                  kind: 'attributes',
-                  entity_name: card.entity_name,
-                  entity_type: card.entity_type,
-                  review: card.review,
-                  attributes: card.attributes.map((a) => ({
-                    key: a.key,
-                    value: a.value,
-                    unit: a.unit,
-                    polarity: a.polarity,
-                    conditions: a.conditions,
-                    exceptions: a.exceptions,
-                    page: a.page,
-                    review: a.review,
-                    citation_url: a.citation_url,
-                    doc_title: a.doc_title,
-                  })),
-                };
-          output.push('```mt-graph-card\n' + JSON.stringify(sanitized) + '\n```');
-        } catch {
-          // Drop failed/revoked card cleanly while preserving verified base answer.
-        }
-      }
+      for (const card of this.cards.slice(0, 2)) await this.appendCard(output, card, signal);
     }
     await this.authorize();
     return output.join('\n\n');
+  }
+
+  private async appendCard(output: string[], card: ParsedGraphCard, signal?: AbortSignal) {
+    if (!this.verifyCard || signal?.aborted) return false;
+    try {
+      const ok = await this.verifyCard(card.base_id, card.verify_payload, card.card_proof, signal);
+      if (ok !== true || signal?.aborted) return false;
+      const sanitized =
+        card.kind === 'path'
+          ? {
+              kind: 'path',
+              review: card.review,
+              hops: card.hops.map((h) => ({
+                source: h.source,
+                source_type: h.source_type,
+                predicate: h.predicate,
+                target: h.target,
+                target_type: h.target_type,
+                polarity: h.polarity,
+                conditions: h.conditions,
+                exceptions: h.exceptions,
+                page: h.page,
+                review: h.review,
+                citation_url: h.citation_url,
+                doc_title: h.doc_title,
+              })),
+            }
+          : {
+              kind: 'attributes',
+              entity_name: card.entity_name,
+              entity_type: card.entity_type,
+              review: card.review,
+              attributes: card.attributes.map((a) => ({
+                key: a.key,
+                value: a.value,
+                unit: a.unit,
+                polarity: a.polarity,
+                conditions: a.conditions,
+                exceptions: a.exceptions,
+                page: a.page,
+                review: a.review,
+                citation_url: a.citation_url,
+                doc_title: a.doc_title,
+              })),
+            };
+      output.push('```mt-graph-card\n' + JSON.stringify(sanitized) + '\n```');
+      return true;
+    } catch {
+      // Drop failed/revoked card cleanly while preserving verified base answer.
+      return false;
+    }
   }
 }

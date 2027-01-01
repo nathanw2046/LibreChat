@@ -444,7 +444,7 @@ export function createEnterpriseAccess(
         else if (!(await fresh('mt_knowledge'))) throw new EnterpriseAccessError();
       },
       resumed,
-      async (baseId, card, proof, signal) => {
+      async (baseId, card, proof, signal, excerpt) => {
         if (
           !scope ||
           scope !== storage.getStore() ||
@@ -466,17 +466,30 @@ export function createEnterpriseAccess(
               'Content-Type': 'application/json',
               'X-MT-Graph-Proof': proof,
             },
-            body: JSON.stringify({ base_id: baseId, card }),
+            body: JSON.stringify({ base_id: baseId, card, excerpt }),
             redirect: 'error',
             signal: deadline,
           },
         );
-        await response.body?.cancel().catch(() => undefined);
-        return (
+        const verified =
           response.status === 200 &&
           !response.redirected &&
-          response.headers.get('X-MT-Graph-Card-Verified') === proof
-        );
+          response.headers.get('X-MT-Graph-Card-Verified') === proof;
+        if (
+          !excerpt ||
+          !verified ||
+          !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') ?? '')
+        ) {
+          await response.body?.cancel().catch(() => undefined);
+          return !excerpt && verified;
+        }
+        const result = z
+          .object({ verified: z.literal(true), excerpt: z.unknown() })
+          .safeParse(await response.json());
+        deadline?.throwIfAborted();
+        return result.success && result.data.excerpt != null
+          ? { excerpt: result.data.excerpt }
+          : false;
       },
     );
     if (scope) scope.knowledge = turn;
