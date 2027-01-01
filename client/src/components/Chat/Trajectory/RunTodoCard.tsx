@@ -4,6 +4,7 @@ import type { HarnessTodoItem } from 'librechat-data-provider';
 
 const COPY = {
   ariaLabel: '任务执行步骤',
+  blocked: '受阻',
 } as const;
 
 type RunTodoCardProps = {
@@ -11,8 +12,12 @@ type RunTodoCardProps = {
   isTerminal?: boolean;
 };
 
+function isDone(status: string) {
+  return status === 'completed' || status === 'done';
+}
+
 function renderTodoIcon(status: string) {
-  if (status === 'completed') {
+  if (isDone(status)) {
     return (
       <CheckCircle2 className="text-text-primary mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
     );
@@ -22,7 +27,7 @@ function renderTodoIcon(status: string) {
       <Loader2 className="text-link mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
     );
   }
-  if (status === 'cancelled') {
+  if (status === 'cancelled' || status === 'blocked') {
     return (
       <XCircle className="text-text-secondary mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
     );
@@ -33,7 +38,7 @@ function renderTodoIcon(status: string) {
 }
 
 function todoTitleClass(status: string): string {
-  if (status === 'completed') return 'text-text-secondary line-through';
+  if (isDone(status)) return 'text-text-secondary line-through';
   if (status === 'in_progress') return 'text-text-primary font-medium';
   return 'text-text-secondary';
 }
@@ -42,8 +47,8 @@ export default function RunTodoCard({ todos, isTerminal = false }: RunTodoCardPr
   const [expanded, setExpanded] = useState(!isTerminal);
 
   const total = todos.length;
-  const completed = todos.filter((t) => t.status === 'completed').length;
-  const inProgress = todos.find((t) => t.status === 'in_progress');
+  const completed = todos.filter((t) => isDone(t.status)).length;
+  const inProgress = !isTerminal && todos.find((t) => t.status === 'in_progress');
   const allDone = total > 0 && completed === total;
 
   useEffect(() => {
@@ -94,6 +99,9 @@ export default function RunTodoCard({ todos, isTerminal = false }: RunTodoCardPr
             <li key={item.id} className="flex items-start gap-2 py-1.5">
               {renderTodoIcon(item.status)}
               <span className={todoTitleClass(item.status)}>{item.title}</span>
+              {item.status === 'blocked' && (
+                <span className="text-text-secondary">{COPY.blocked}</span>
+              )}
             </li>
           ))}
         </ol>

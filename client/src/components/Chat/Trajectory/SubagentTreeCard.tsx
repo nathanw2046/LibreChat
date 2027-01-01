@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   CheckCircle2,
+  CircleHelp,
   ChevronDown,
   ChevronRight,
   GitBranch,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { SubagentNodeState, TrajectorySubagentGroupItem } from './trajectoryReducer';
 import { useHarnessRunStream } from './useHarnessRunStream';
+import { skillBadgeText } from './trajectoryReducer';
 
 const AUTO_COLLAPSE_THRESHOLD = 4;
 
@@ -35,6 +37,14 @@ function SubagentChildDetail({ subagentRunId, isLive, blockedTools }: SubagentCh
     mode: isLive ? 'live' : 'replay',
     enabled: true,
   });
+
+  if (state.status === 'unavailable') {
+    return (
+      <p role="alert" className="text-text-secondary px-3 py-2">
+        {error}
+      </p>
+    );
+  }
 
   return (
     <div className="border-border-light bg-surface-secondary/50 space-y-2 border-t px-3 py-2 text-xs">
@@ -68,7 +78,7 @@ function SubagentChildDetail({ subagentRunId, isLive, blockedTools }: SubagentCh
         <ul className="space-y-1">
           {state.items.map((item) => {
             if (item.kind === 'skill') {
-              const skillText = `已应用公司规范：${item.label}（内容受保护）`;
+              const skillText = skillBadgeText(item.label);
               return (
                 <li key={item.id} className="text-text-secondary flex items-center gap-1.5">
                   <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -103,6 +113,7 @@ function SubagentChildDetail({ subagentRunId, isLive, blockedTools }: SubagentCh
 }
 
 function statusDotLabel(child: SubagentNodeState): string {
+  if (child.status === 'unreported') return '未收到回报';
   if (child.status === 'completed') return '已完成';
   if (child.status === 'running') return '执行中';
   if (child.status === 'cancelled') return '已停止';
@@ -116,6 +127,9 @@ function statusDotClass(status: SubagentNodeState['status']): string {
 }
 
 function renderChildIcon(status: SubagentNodeState['status']) {
+  if (status === 'unreported') {
+    return <CircleHelp className="text-text-secondary h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+  }
   if (status === 'completed') {
     return <CheckCircle2 className="text-text-primary h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
   }
@@ -130,10 +144,22 @@ export default function SubagentTreeCard({ group }: { group: TrajectorySubagentG
   const completedCount = group.children.filter((c) => c.status === 'completed').length;
   const runningCount = group.children.filter((c) => c.status === 'running').length;
 
-  const [groupOpen, setGroupOpen] = useState(count <= AUTO_COLLAPSE_THRESHOLD);
+  const [expanded, setExpanded] = useState<boolean>();
+  const groupOpen = expanded ?? count <= AUTO_COLLAPSE_THRESHOLD;
   const [openChildId, setOpenChildId] = useState<string | null>(null);
 
-  const suffix = runningCount > 0 ? ` · ${runningCount} 进行中` : ' 已完成';
+  const failedCount = group.children.filter((c) => c.status === 'failed').length;
+  const cancelledCount = group.children.filter((c) => c.status === 'cancelled').length;
+  const missingCount = group.children.filter((c) => c.status === 'unreported').length;
+  const suffix =
+    [
+      runningCount && ` · ${runningCount} 进行中`,
+      failedCount && ` · ${failedCount} 失败`,
+      missingCount && ` · ${missingCount} 未收到回报`,
+      cancelledCount && ` · ${cancelledCount} 已停止`,
+    ]
+      .filter(Boolean)
+      .join('') || ' 已完成';
   const headerText = `并行子代理调研（${completedCount}/${count}${suffix}）`;
 
   return (
@@ -144,7 +170,7 @@ export default function SubagentTreeCard({ group }: { group: TrajectorySubagentG
       <button
         type="button"
         aria-expanded={groupOpen}
-        onClick={() => setGroupOpen((v) => !v)}
+        onClick={() => setExpanded(!groupOpen)}
         className="hover:bg-surface-secondary/60 flex w-full flex-wrap items-center gap-2 px-3 py-2 text-left transition-colors"
       >
         {groupOpen ? (
@@ -170,7 +196,12 @@ export default function SubagentTreeCard({ group }: { group: TrajectorySubagentG
           {group.children.map((child) => {
             const isOpen = openChildId === child.subagentRunId;
             const stepsSuffix = child.maxSteps ? `/${child.maxSteps}` : '';
-            const metricsText = `${child.stepsUsed}${stepsSuffix} 步 · ${child.toolCallsUsed} 次工具`;
+            const metricsText =
+              child.status === 'unreported' ||
+              child.stepsUsed == null ||
+              child.toolCallsUsed == null
+                ? statusDotLabel(child)
+                : `${child.stepsUsed}${stepsSuffix} 步 · ${child.toolCallsUsed} 次工具`;
             return (
               <div key={child.subagentRunId} className="min-w-0">
                 <button

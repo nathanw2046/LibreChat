@@ -11,6 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { TrajectoryTimelineItem, TrajectoryToolItem } from './trajectoryReducer';
+import { skillBadgeText } from './trajectoryReducer';
 import SubagentTreeCard from './SubagentTreeCard';
 
 const COPY = {
@@ -41,7 +42,7 @@ export default function TrajectoryTimeline({ items }: TrajectoryTimelineProps) {
       {items.map((item) => {
         switch (item.kind) {
           case 'skill': {
-            const skillText = `已应用公司规范：${item.label}（内容受保护）`;
+            const skillText = skillBadgeText(item.label);
             return (
               <div
                 key={item.id}

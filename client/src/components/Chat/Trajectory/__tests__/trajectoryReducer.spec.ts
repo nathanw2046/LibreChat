@@ -107,7 +107,7 @@ describe('trajectoryReducer', () => {
         event_type: 'subagent_spawned',
         payload: {
           call_id: `sub-call-${i}`,
-          subagent_run_id: `sub-run-${i}`,
+          subagent_run_id: `20000000-0000-4000-8000-00000000000${i}`,
           task_title: `区域 ${i} 销售调研`,
           max_steps: 6,
           max_tool_calls: 8,
@@ -130,7 +130,7 @@ describe('trajectoryReducer', () => {
       event_type: 'subagent_reported',
       payload: {
         call_id: 'sub-call-2',
-        subagent_run_id: 'sub-run-2',
+        subagent_run_id: '20000000-0000-4000-8000-000000000002',
         status: 'completed',
         steps_used: 3,
         tool_calls_used: 4,
@@ -139,7 +139,9 @@ describe('trajectoryReducer', () => {
     });
     const updatedGroup = state.items[0];
     if (updatedGroup.kind === 'subagent_group') {
-      const child2 = updatedGroup.children.find((c) => c.subagentRunId === 'sub-run-2');
+      const child2 = updatedGroup.children.find(
+        (c) => c.subagentRunId === '20000000-0000-4000-8000-000000000002',
+      );
       expect(child2?.status).toBe('completed');
       expect(child2?.stepsUsed).toBe(3);
       expect(child2?.toolCallsUsed).toBe(4);
