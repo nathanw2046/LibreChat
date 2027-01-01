@@ -34,10 +34,10 @@ import {
   useAgentCapabilities,
   useSkillActiveState,
 } from '~/hooks';
+import { hasScopedPrivateInput, targetMcpMode, isUnifiedMcp, manualMcp } from '~/store/autoMcp';
 import { getStatusColor, getMCPStatusLabelKey } from '~/components/MCP/mcpServerUtils';
 import { chatKnowledgeChoice, chatKnowledgeScope } from '~/store/chatKnowledge';
 import { filterSkillsForPopover } from '~/components/Chat/Input/SkillsCommand';
-import { hasScopedPrivateInput, targetMcpMode } from '~/store/autoMcp';
 import { useAgentsMapContext, useBadgeRowContext } from '~/Providers';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { personalProjectChoice } from '~/store/personalProject';
@@ -220,7 +220,7 @@ export default function usePaletteEntries({
   });
   const { user } = useAuthContext();
   const settings = useChatSettings();
-  const { config, mcpMode } = settings;
+  const { mcpMode } = settings;
   const project = useAtomValue(personalProjectChoice);
   const attachments = useAtomValue(chatAttachments);
   const [choice, setChoice] = useAtom(chatKnowledgeChoice);
@@ -254,18 +254,22 @@ export default function usePaletteEntries({
     return () => setChoice((current) => (current === knowledge ? null : current));
   }, [knowledge, setChoice]);
   const mode = targetMcpMode(
-    canUseMcp && user?.id && toolsEnabled ? (mcpMode ?? 'manual') : 'off',
+    canUseMcp && user?.id?.trim() && toolsEnabled ? (mcpMode ?? 'manual') : 'off',
     index,
     conversation ?? null,
-    config.modelSpecs,
-    privateInput ||
-      (mcpMode === 'opt-in' && !!(settings.isTemporary || settings.addedConversation)),
+    settings,
+    privateInput,
+    conversationId,
   );
+  const picks = useAtomValue(
+    manualMcp(user?.id ?? '', conversationId, !!settings.config.modelSpecs?.length),
+  );
+  const manual = isUnifiedMcp(mode) ? picks === null || picks.length > 0 : !!agent?.mcp?.length;
   const {
     available,
     enabled: autoEnabled,
     setEnabled: setAutoEnabled,
-  } = useAutoMcp(conversationId, user?.id, mode, !!agent?.mcp?.length);
+  } = useAutoMcp(conversationId, user?.id, mode, manual);
   /* Personalization is the user's own opt-out and the backend refuses to
      register the memory tools once it is off, so role access and the global
      capability are not enough to offer the toggle. */

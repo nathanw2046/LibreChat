@@ -56,10 +56,14 @@ export default function ChatSettingsProvider({ children }: { children: ReactNode
   const [isTemporary, setIsTemporary] = useRecoilState<boolean>(store.isTemporary);
   const getEphemeralAgent = useGetEphemeralAgent();
   const addedConversation = useRecoilValue(store.conversationByKeySelector(1));
-  const { data: startupConfig, isFetched: startupConfigLoaded } = useGetStartupConfig();
+  const { data: startupConfig, isFetched: startupConfigLoaded, isError } = useGetStartupConfig();
   const { user, token, isAuthenticated } = useAuthContext();
 
-  const mcpMode = chatMcpMode(startupConfig?.mtWebChatHarness, startupConfig?.mtWebChatSources);
+  const ready = startupConfigLoaded && !isError && isAuthenticated && !!user?.id?.trim();
+  const mcpMode = chatMcpMode(
+    startupConfig?.mtWebChatHarness,
+    ready && startupConfig?.mtWebChatSources,
+  );
   const knowledgeChat =
     startupConfig?.mtWebChatHarness === true && startupConfig.mtWebChatKnowledge === true;
 

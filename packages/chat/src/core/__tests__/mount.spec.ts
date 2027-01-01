@@ -62,6 +62,69 @@ describe('mountSubmission', () => {
     expect(host.stream.reconnectToStream).toHaveBeenCalledTimes(1);
   });
 
+  it('acknowledges the original first turn when a lost response is retried as settled', async () => {
+    const { host, run } = setup();
+    const turn = { ...newChat, clientRequestId: 'same-start' };
+    const saved = { conversationId: 'c-1', title: 'Saved' } as TConversation;
+    const adopt = jest.fn();
+    host.cache.adoptSettledConversation = adopt;
+    (host.start as jest.Mock)
+      .mockRejectedValueOnce(Object.assign(new Error('lost'), { code: 'ERR_NETWORK' }))
+      .mockResolvedValueOnce({
+        status: 'settled',
+        conversationId: 'c-1',
+        generationProtocolVersion: 2,
+      });
+    (host.cache.fetchConversation as jest.Mock).mockResolvedValue(saved);
+    jest.useFakeTimers();
+    try {
+      mountSubmission(run, host, turn);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(host.start).toHaveBeenCalledTimes(2);
+      for (const [request] of (host.start as jest.Mock).mock.calls) {
+        expect(request.payload.clientRequestId).toBe(turn.clientRequestId);
+      }
+      expect(adopt).toHaveBeenCalledTimes(1);
+      expect(adopt.mock.calls[0][0]).toBe(turn.conversation);
+      expect(adopt.mock.calls[0][1]).toBe(saved);
+      expect(adopt.mock.invocationCallOrder[0]).toBeLessThan(
+        (host.pane.replaceNewConversationUrl as jest.Mock).mock.invocationCallOrder[0],
+      );
+      expect(host.cache.addOptimisticConversation).not.toHaveBeenCalled();
+      expect(host.stream.reconnectToStream).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([404, 503, 'unknown', 'other', 'stale', 'existing'])(
+    'does not acknowledge an unconfirmed first turn (%s)',
+    async (scenario) => {
+      const { host, run } = setup();
+      const adopt = jest.fn();
+      host.cache.adoptSettledConversation = adopt;
+      (host.start as jest.Mock).mockResolvedValue({
+        status: 'settled',
+        conversationId: 'c-1',
+        generationProtocolVersion: 2,
+      });
+      const lookup = host.cache.fetchConversation as jest.Mock;
+      if (typeof scenario === 'number') {
+        lookup.mockRejectedValue({ response: { status: scenario } });
+      } else if (scenario !== 'unknown') {
+        lookup.mockImplementation(async () => {
+          if (scenario === 'stale') run.submission = submission;
+          return { conversationId: scenario === 'other' ? 'c-2' : 'c-1' };
+        });
+      }
+      mountSubmission(run, host, scenario === 'existing' ? submission : newChat);
+      await flush();
+      expect(lookup).toHaveBeenCalledWith('c-1');
+      expect(adopt).not.toHaveBeenCalled();
+      expect(host.cache.addOptimisticConversation).not.toHaveBeenCalled();
+    },
+  );
+
   it('ends a settled start from the persisted conversation without attaching', async () => {
     const { host, run } = setup();
     (host.start as jest.Mock).mockResolvedValue({

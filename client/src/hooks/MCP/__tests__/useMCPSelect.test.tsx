@@ -1,12 +1,15 @@
 import React from 'react';
 import { Provider, createStore } from 'jotai';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { Constants, LocalStorageKeys } from 'librechat-data-provider';
+import { Constants, LocalStorageKeys, EModelEndpoint } from 'librechat-data-provider';
 import { RecoilRoot, useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil';
-import { MCPServerDefinition } from '../useMCPServerManager';
+import type { TUser } from 'librechat-data-provider';
+import type { MCPServerDefinition } from '../useMCPServerManager';
+import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { ephemeralAgentByConvoId } from '~/store';
 import { setTimestamp } from '~/utils/timestamps';
 import { useMCPSelect } from '../useMCPSelect';
+import { manualMcp } from '~/store/autoMcp';
 
 // Mock dependencies
 jest.mock('~/utils/timestamps', () => ({
@@ -58,6 +61,71 @@ describe('useMCPSelect', () => {
     jest.clearAllMocks();
     localStorage.clear();
     mockStartupConfig = undefined;
+  });
+
+  it.each([false, true])('isolates users, dialogs and the default key (specs: %s)', (hasSpecs) => {
+    const servers = createMCPServers(['one', 'two']);
+    const storageContextKey: string | undefined = hasSpecs
+      ? Constants.spec_defaults_key
+      : undefined;
+    const old = LocalStorageKeys.LAST_MCP_ + (storageContextKey ?? 'new');
+    localStorage.setItem(old, '["two"]');
+    let viewer = 'viewer-a';
+    const store = createStore();
+    const Wrapper: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+      <RecoilRoot
+        initializeState={({ set }) => set(ephemeralAgentByConvoId('new'), { mcp: ['two'] })}
+      >
+        <Provider store={store}>
+          <ChatSettingsContext.Provider
+            value={{
+              ...defaultChatSettings,
+              mcpMode: 'on-demand',
+              auth: { user: { id: viewer } as TUser },
+              config: {
+                ...defaultChatSettings.config,
+                modelSpecs: hasSpecs
+                  ? [
+                      {
+                        name: 'locked',
+                        label: 'Locked',
+                        preset: { endpoint: EModelEndpoint.openAI },
+                      },
+                    ]
+                  : [],
+              },
+            }}
+          >
+            {children}
+          </ChatSettingsContext.Provider>
+        </Provider>
+      </RecoilRoot>
+    );
+    const { result, rerender } = renderHook(
+      (conversationId: string) =>
+        useMCPSelect({ conversationId, storageContextKey, servers, ownsChatSelection: true }),
+      { wrapper: Wrapper, initialProps: 'new' },
+    );
+    expect(result.current.mcpValues).toEqual([]);
+    expect(store.get(manualMcp(viewer, 'new', hasSpecs))).toBeNull();
+    act(() => result.current.setMCPValues(['one']));
+    expect(result.current.mcpValues).toEqual(['one']);
+    const later = result.current.setMCPValues;
+    viewer = 'viewer-b';
+    rerender('new');
+    expect(result.current.mcpValues).toEqual([]);
+    act(() => result.current.setMCPValues(['two']));
+    act(() => later(['one']));
+    expect(result.current.mcpValues).toEqual(['two']);
+    viewer = 'viewer-a';
+    rerender('new');
+    expect(result.current.mcpValues).toEqual(['one']);
+    rerender('assigned');
+    expect(result.current.mcpValues).toEqual([]);
+    act(() => result.current.setMCPValues(['two']));
+    rerender('new');
+    expect(result.current.mcpValues).toEqual(['one']);
+    expect(localStorage.getItem(old)).toBe('["two"]');
   });
 
   describe('Basic Functionality', () => {

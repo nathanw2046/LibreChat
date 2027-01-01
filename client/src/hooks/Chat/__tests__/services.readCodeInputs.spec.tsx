@@ -1,4 +1,4 @@
-import { getDefaultStore } from 'jotai';
+import { getDefaultStore, useAtomValue } from 'jotai';
 import { act, renderHook } from '@testing-library/react';
 import { launchedConversationFamily } from '@librechat/chat/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -6,12 +6,18 @@ import { QueryKeys, RetentionMode, EModelEndpoint, createPayload } from 'librech
 import type { CodeApprovalModeInputs, CodeWorkspaceInputs } from '@librechat/chat';
 import type { TConversation, TEphemeralAgent } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import {
+  registerComposerDraft,
+  adoptComposerConversation,
+  captureComposerDraft,
+  renewNewConversationDraftToken,
+} from '~/utils/drafts';
+import { autoMcpPreference, autoMcpConversation, chatMcpMode, manualMcp } from '~/store/autoMcp';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
-import { autoMcpPreference, autoMcpConversation, chatMcpMode } from '~/store/autoMcp';
-import { registerComposerDraft, adoptComposerConversation } from '~/utils/drafts';
 import { personalProjectChoice } from '~/store/personalProject';
 import { chatKnowledgeChoice } from '~/store/chatKnowledge';
 import { chatAttachments } from '~/store/chatAttachments';
+import useResumableCache from '~/hooks/SSE/cache';
 import useAutoMcp from '~/hooks/Input/useAutoMcp';
 import useTurnServices from '../services';
 
@@ -271,7 +277,8 @@ describe('useTurnServices readCodeInputs', () => {
 });
 
 describe('MCP selections on a submitted turn', () => {
-  const target = conversation({ endpoint: EModelEndpoint.openAI });
+  const endpoint = 'MT Models' as EModelEndpoint;
+  const target = conversation({ endpoint, model: 'model' });
   const user = {
     id: 'selection',
     username: 'test',
@@ -287,7 +294,7 @@ describe('MCP selections on a submitted turn', () => {
   beforeEach(() => {
     mockCanUseMcp = true;
     store.set(personalProjectChoice, null);
-    settings = { ...defaultChatSettings, auth: { user }, mcpMode: 'on-demand' };
+    settings = { ...defaultChatSettings, auth: { user }, mcpMode: chatMcpMode(true, true) };
   });
 
   it.each(['new', 'bound'])('consumes only a deliberate one-turn knowledge pick for %s', (key) => {
@@ -326,11 +333,18 @@ describe('MCP selections on a submitted turn', () => {
 
   it('carries the mode into the outgoing request and preserves the in-flight snapshot', () => {
     const unregister = registerComposerDraft(0, 'new', 'draft');
-    const launch = { conversationId: null, endpoint: EModelEndpoint.openAI };
+    const launch = { conversationId: null, endpoint };
     const { result, rerender } = renderHook(
       (id: string) => ({
-        menu: useAutoMcp(id, user.id, 'on-demand', false),
-        turns: useTurnServices({ index: 0, conversation: { ...target, conversationId: id } }),
+        menu: useAutoMcp(id, user.id, settings.mcpMode!, false),
+        turns: useTurnServices({
+          index: 0,
+          conversation: {
+            ...target,
+            conversationId: id,
+            mtKnowledgeChat: id === 'new' ? undefined : true,
+          },
+        }),
       }),
       { wrapper, initialProps: 'new' },
     );
@@ -340,7 +354,7 @@ describe('MCP selections on a submitted turn', () => {
     });
     const submission = {
       conversation: launch,
-      endpointOption: { endpoint: EModelEndpoint.openAI },
+      endpointOption: { endpoint, model: 'model' },
       isTemporary: false,
       messages: [],
       userMessage: {
@@ -365,6 +379,105 @@ describe('MCP selections on a submitted turn', () => {
     expect(result.current.menu.enabled).toBe(false);
     expect(result.current.turns.getEphemeralAgent('assigned')?.autoMcp).toBe(false);
     expect(createPayload(submission).payload.ephemeralAgent).toEqual({ autoMcp: true });
+  });
+
+  it('matches the fresh, manual, explicit and disabled menu without mutating the template', () => {
+    const template: TEphemeralAgent = { skills: false };
+    const first = { ...user, id: 'fresh' };
+    settings = { ...settings, auth: { user: first }, getEphemeralAgent: () => template };
+    const { result, rerender } = renderHook(
+      () => ({
+        menu: useAutoMcp(
+          'new',
+          settings.auth.user?.id,
+          settings.mcpMode!,
+          !!useAtomValue(manualMcp(settings.auth.user!.id, 'new', false))?.length,
+        ),
+        turns: useTurnServices({ index: 0, conversation: target }),
+      }),
+      { wrapper },
+    );
+    const read = (): TEphemeralAgent | null => {
+      let sent: TEphemeralAgent | null = null;
+      act(() => {
+        sent = result.current.turns.getEphemeralAgent('new');
+      });
+      return sent;
+    };
+    expect(result.current.menu.enabled).toBe(true);
+    expect(read()).toEqual({ skills: false, autoMcp: true });
+    expect(localStorage.getItem('mt:auto-mcp:fresh')).toBeNull();
+    template.mcp = ['foreign'];
+    act(() => store.set(manualMcp(first.id, 'new', false), ['manual']));
+    expect(result.current.menu.enabled).toBe(false);
+    expect(read()).toEqual({ skills: false, mcp: ['manual'], autoMcp: false });
+    act(() => result.current.menu.setEnabled(true));
+    const sent = read();
+    expect(sent).toEqual({ skills: false, autoMcp: true });
+    expect(template.mcp).toEqual(['foreign']);
+    act(() => result.current.menu.setEnabled(false));
+    expect(read()).toEqual({ skills: false, mcp: ['manual'], autoMcp: false });
+    expect(sent).toEqual({ skills: false, autoMcp: true });
+    template.mcp = ['foreign'];
+    settings = { ...settings, auth: { user: { ...user, id: 'next' } } };
+    rerender();
+    expect(read()).toEqual({ skills: false, autoMcp: true });
+    expect(localStorage.getItem('mt:auto-mcp:next')).toBeNull();
+    settings = { ...settings, auth: { user: first } };
+    rerender();
+    expect(read()).toEqual({ skills: false, autoMcp: false, mcp: ['manual'] });
+  });
+
+  it.each(['on-demand', 'opt-in'] as const)('enforces the same target boundary for %s', (mode) => {
+    settings = {
+      ...settings,
+      mcpMode: mode,
+      getEphemeralAgent: () => ({ mcp: ['remembered'], autoMcp: true }),
+    };
+    store.set(autoMcpPreference(user.id), true);
+    const { result, rerender } = renderHook(
+      (chat: TConversation) => useTurnServices({ index: 0, conversation: chat }),
+      { wrapper, initialProps: target },
+    );
+    const read = (id = 'new') => result.current.getEphemeralAgent(id);
+    expect(read()).toEqual({ autoMcp: true });
+    expect(read('different')).toEqual({ autoMcp: false });
+    for (const fields of [
+      { endpoint: EModelEndpoint.openAI },
+      { model: '' },
+      { isTemporary: true },
+      { spec: 'locked' },
+      { agent_id: 'agent_saved' },
+      { assistant_id: 'saved' },
+      { chatProjectId: 'project' },
+      { mtAttachmentChat: true },
+      { mtProjectChat: true },
+      { conversationId: 'unmarked' },
+    ] as const) {
+      const chat = { ...target, ...fields };
+      rerender(chat);
+      expect(read(chat.conversationId!)).toEqual({ autoMcp: false });
+    }
+    rerender({ ...target, conversationId: 'marked', mtKnowledgeChat: true });
+    expect(read('marked')).toEqual({ autoMcp: true });
+    settings = { ...settings, addedConversation: target };
+    rerender(target);
+    expect(read()).toEqual({ autoMcp: false });
+    settings = { ...settings, addedConversation: null, isTemporary: true };
+    rerender(target);
+    expect(read()).toEqual({ autoMcp: false });
+    settings = { ...settings, isTemporary: false };
+    rerender(target);
+    window.history.pushState({}, '', '/c/new?projectId=123456789012345678901234');
+    try {
+      expect(read()).toEqual({ autoMcp: false });
+    } finally {
+      window.history.replaceState({}, '', '/');
+    }
+    expect(read()).toEqual({ autoMcp: true });
+    settings = { ...settings, auth: {} };
+    rerender(target);
+    expect(read()).toEqual({ autoMcp: false });
   });
 
   it('retains an explicit opt-in without sending it to the off-only entry, then restores it', () => {
@@ -449,8 +562,8 @@ describe('MCP selections on a submitted turn', () => {
 
   it('scopes private-input MCP suppression to the matching viewer and conversation', () => {
     store.set(autoMcpPreference(user.id), true);
-    settings = { ...settings, mcpMode: 'on-demand' };
-    const convoA = { ...target, conversationId: 'convo-a' };
+    settings = { ...settings, mcpMode: chatMcpMode(true, true) };
+    const convoA = { ...target, conversationId: 'convo-a', mtKnowledgeChat: true } as const;
 
     // Stale personalProjectChoice from another viewer or another conversation must NOT suppress convo-a
     store.set(personalProjectChoice, {
@@ -504,6 +617,186 @@ describe('MCP selections on a submitted turn', () => {
     store.set(chatAttachments, null);
   });
 
+  it('never sends unowned picks or silently substitutes discovery', () => {
+    const id = 'upgrading';
+    localStorage.setItem('LAST_MCP_new', '["legacy"]');
+    try {
+      settings = {
+        ...settings,
+        auth: { user: { ...user, id } },
+        getEphemeralAgent: () => ({ mcp: ['legacy'], autoMcp: true }),
+      };
+      const { result } = renderHook(() => useTurnServices({ index: 0, conversation: target }), {
+        wrapper,
+      });
+      const read = () => result.current.getEphemeralAgent('new');
+      expect(read()).toEqual({ autoMcp: false });
+      expect(localStorage.getItem('mt:auto-mcp:upgrading')).toBeNull();
+      store.set(manualMcp(id, 'new', false), ['mine']);
+      expect(read()).toEqual({ autoMcp: false, mcp: ['mine'] });
+      expect(localStorage.getItem('LAST_MCP_new')).toBe('["legacy"]');
+    } finally {
+      localStorage.removeItem('LAST_MCP_new');
+    }
+  });
+
+  const launches = [
+    'assigned',
+    'superseded',
+    'account',
+    'route',
+    'reset',
+    'existing',
+    'saved',
+    'cleared',
+    'restricted',
+  ];
+  it.each([
+    ...launches.map((scenario) => ['stream', scenario]),
+    ...[...launches, 'foreign', 'unmarked', 'attachment'].map((scenario) => ['settled', scenario]),
+  ])('binds a private first turn to its own %s acknowledgement only (%s)', (pathway, scenario) => {
+    const id = 'private-' + pathway + '-' + scenario;
+    const key = 'answer-' + scenario;
+    settings = { ...settings, auth: { user: { ...user, id } } };
+    const launch = { conversationId: null, endpoint };
+    const next = autoMcpConversation(id + ':' + key);
+    const manual = manualMcp(id, key, false);
+    const source = manualMcp(id, 'new', false);
+    store.set(source, ['mt_knowledge']);
+    if (scenario === 'restricted') settings = { ...settings, isTemporary: true };
+    const { result, rerender } = renderHook(
+      () => ({
+        turns: useTurnServices({ index: 0, conversation: target }),
+        cache: useResumableCache(() => []),
+      }),
+      { wrapper },
+    );
+    expect(captureComposerDraft(0, 'new').registered).toBe(false);
+    const submission = {
+      conversation: launch,
+      endpointOption: { endpoint, model: 'model' },
+      messages: [],
+      isTemporary: !!settings.isTemporary,
+      userMessage: {
+        text: 'hello',
+        isCreatedByUser: true,
+        messageId: 'first',
+        conversationId: null,
+        parentMessageId: null,
+      },
+      ephemeralAgent: result.current.turns.getEphemeralAgent('new'),
+    };
+    act(() => store.set(launchedConversationFamily(0), launch));
+    const cache = result.current.cache;
+    const ack = (conversationId: string, turn: typeof submission) => {
+      if (pathway === 'stream') {
+        cache.addOptimisticConversation(conversationId, turn);
+      } else {
+        cache.adoptSettledConversation?.(turn.conversation, {
+          ...target,
+          conversationId,
+          user: scenario === 'foreign' ? 'other' : id,
+          mtKnowledgeChat: scenario === 'unmarked' ? undefined : true,
+          mtAttachmentChat: scenario === 'attachment' ? true : undefined,
+        });
+      }
+    };
+    const path = window.location.pathname + window.location.search;
+    if (scenario === 'superseded') {
+      act(() => store.set(launchedConversationFamily(0), { ...launch }));
+    } else if (scenario === 'account') {
+      settings = { ...settings, auth: { user: { ...user, id: 'other' } } };
+      rerender();
+    } else if (scenario === 'reset') {
+      renewNewConversationDraftToken(0);
+    } else if (scenario === 'route') {
+      window.history.replaceState({}, '', '/c/another');
+    } else if (scenario === 'existing') {
+      store.set(next, true);
+      store.set(manual, ['previous']);
+    } else if (scenario === 'saved' || scenario === 'cleared') {
+      // A retried start may resolve to a saved chat before its menu has mounted.
+      store.set(manual, scenario === 'saved' ? ['previous'] : []);
+    }
+    try {
+      act(() => {
+        ack('unrelated', { ...submission, conversation: { ...launch } });
+        ack(key, submission);
+      });
+    } finally {
+      if (scenario === 'route') window.history.replaceState({}, '', path);
+    }
+    expect(store.get(autoMcpConversation(id + ':unrelated'))).toBeNull();
+    expect(store.get(autoMcpConversation('other:' + key))).toBeNull();
+    if (scenario === 'assigned') {
+      expect(store.get(next)).toBe(false);
+      expect(store.get(manual)).toEqual(['mt_knowledge']);
+      store.set(manual, []);
+      act(() => {
+        ack(key, submission);
+        ack('retry', submission);
+      });
+      expect(store.get(manual)).toEqual([]);
+      expect(store.get(autoMcpConversation(id + ':retry'))).toBeNull();
+    } else if (scenario === 'existing') {
+      expect(store.get(next)).toBe(true);
+      expect(store.get(manual)).toEqual(['previous']);
+    } else {
+      expect(store.get(next)).toBeNull();
+      expect(store.get(manual)).toEqual(scenario === 'saved' ? ['previous'] : []);
+    }
+    expect(store.get(source)).toEqual(['mt_knowledge']);
+    expect(localStorage.getItem('mt:auto-mcp:' + id)).toBeNull();
+    expect(captureComposerDraft(0, 'new').registered).toBe(false);
+  });
+
+  it.each(['menu', 'send'] as const)(
+    'keeps restored manual chat off after clearing its last pick (%s first)',
+    (first) => {
+      const id = 'restored-' + first;
+      const key = 'assigned-' + first;
+      const chat: TConversation = { ...target, conversationId: key, mtKnowledgeChat: true };
+      settings = { ...settings, auth: { user: { ...user, id } } };
+      const picks = manualMcp(id, key, false);
+      store.set(picks, ['mt_knowledge']);
+      const { result } = renderHook(() => useTurnServices({ index: 0, conversation: chat }), {
+        wrapper,
+      });
+      const read = () => result.current.getEphemeralAgent(key);
+      if (first === 'send') {
+        expect(read()).toEqual({ autoMcp: false, mcp: ['mt_knowledge'] });
+      }
+      const menu = renderHook(
+        () => useAutoMcp(key, id, settings.mcpMode!, !!useAtomValue(picks)?.length),
+        { wrapper },
+      );
+      expect(menu.result.current.enabled).toBe(false);
+      act(() => store.set(picks, []));
+      const ephemeralAgent = read();
+      const { payload } = createPayload({
+        conversation: chat,
+        endpointOption: { endpoint, model: 'model' },
+        isTemporary: false,
+        messages: [],
+        userMessage: {
+          text: 'follow up',
+          isCreatedByUser: true,
+          messageId: 'next',
+          conversationId: key,
+          parentMessageId: 'answer',
+        },
+        ephemeralAgent,
+      });
+      expect([menu.result.current.enabled, ephemeralAgent, payload.ephemeralAgent]).toEqual([
+        false,
+        { autoMcp: false },
+        { autoMcp: false },
+      ]);
+      expect(store.get(autoMcpConversation(id + ':' + key))).toBe(false);
+      expect(localStorage.getItem('mt:auto-mcp:' + id)).toBeNull();
+    },
+  );
+
   it('snapshots manual-initial /c/new conversations as autoMcp=false without writing localStorage', () => {
     const freshId = 'fresh-manual-user';
     const storageKey = `mt:auto-mcp:${freshId}`;
@@ -512,18 +805,20 @@ describe('MCP selections on a submitted turn', () => {
     store.set(autoMcpConversation(`${freshId}:assigned-manual`), null);
 
     let agentState: TEphemeralAgent = { mcp: ['erp_mcp'] };
+    store.set(manualMcp(freshId, 'new', false), ['erp_mcp']);
     settings = {
       ...settings,
       auth: { ...settings.auth, user: { ...user, id: freshId } },
-      mcpMode: 'on-demand',
+      mcpMode: chatMcpMode(true, true),
       getEphemeralAgent: () => agentState,
     };
 
-    const { result } = renderHook(() => useTurnServices({ index: 0, conversation: target }), {
-      wrapper,
-    });
+    const { result, rerender } = renderHook(
+      (chat: TConversation) => useTurnServices({ index: 0, conversation: chat }),
+      { wrapper, initialProps: target },
+    );
     const draft = registerComposerDraft(0, 'new', 'draft');
-    const launch = { conversationId: null, endpoint: EModelEndpoint.openAI };
+    const launch = { conversationId: null, endpoint };
     // Launch /c/new with manual MCP selected
     expect(result.current.getEphemeralAgent('new')).toEqual({
       mcp: ['erp_mcp'],
@@ -541,7 +836,12 @@ describe('MCP selections on a submitted turn', () => {
       expect(adoptComposerConversation(launch, 'assigned-manual', 0)).toBe(true);
     });
     expect(store.get(autoMcpConversation(`${freshId}:assigned-manual`))).toBe(false);
+    const assigned = manualMcp(freshId, 'assigned-manual', false);
+    expect(store.get(assigned)).toEqual(['erp_mcp']);
+    store.set(assigned, []);
+    expect(store.get(manualMcp(freshId, 'new', false))).toEqual(['erp_mcp']);
     agentState = {};
+    rerender({ ...target, conversationId: 'assigned-manual', mtKnowledgeChat: true });
     expect(result.current.getEphemeralAgent('assigned-manual')?.autoMcp).toBe(false);
     expect(localStorage.getItem(storageKey)).toBeNull();
     draft();

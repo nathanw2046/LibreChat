@@ -2,7 +2,11 @@ import { Constants } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { StartGenerationResult } from './start';
 import type { MountContext } from './host';
-import { isInitialNewConversation, keepLocalCodeApprovalMode } from './messages';
+import {
+  hasConcreteConversationId,
+  isInitialNewConversation,
+  keepLocalCodeApprovalMode,
+} from './messages';
 import { toStartGenerationError } from './start';
 
 /**
@@ -38,6 +42,13 @@ export async function settleStart(
   }
 
   if (persistedConversation != null) {
+    if (
+      startedAsNewConvo &&
+      hasConcreteConversationId(settledConversationId) &&
+      persistedConversation.conversationId === settledConversationId
+    ) {
+      host.cache.adoptSettledConversation?.(submission.conversation, persistedConversation);
+    }
     /** The persisted copy carries the mode the settled turn started
      *  with; a pick made while the start was pending is newer. The
      *  live conversation still holds the new-chat id here because no

@@ -199,6 +199,8 @@ export interface ResumableCache {
    * before any stream event names it; returns the submission rewritten onto that id.
    */
   addOptimisticConversation: (conversationId: string, submission: TSubmission) => TSubmission;
+  /** A retried first turn already finished. Acknowledge its saved id without creating optimistic rows. */
+  adoptSettledConversation?: (launch: TSubmission['conversation'], saved: TConversation) => void;
 }
 
 /** The run markers the queue drain reads for a conversation this pane may leave mid-run. */
