@@ -784,6 +784,29 @@ describe('Palette', () => {
       expect(input.getAttribute('aria-activedescendant')).toBe(moved);
     });
 
+    it('keeps the keyboard highlight when a row scrolls under a resting mouse', () => {
+      const entries = Array.from({ length: 12 }, (_, i) =>
+        entry({ key: `tool-${i}`, label: `Tool ${i}` }),
+      );
+      renderPalette({ canAttach: false, entries });
+      const input = screen.getByTestId('composer-palette-search');
+      for (let i = 0; i < 9; i++) {
+        fireEvent.keyDown(input, { key: 'ArrowDown' });
+      }
+      const keyboard = screen.getByRole('gridcell', { name: 'Tool 9' });
+      const hovered = screen.getByRole('gridcell', { name: 'Tool 4' });
+      expect(keyboard).toHaveAttribute('aria-selected', 'true');
+
+      // Scrolling can fire mouseenter without a mousemove.
+      fireEvent.mouseEnter(hovered, { clientX: 100, clientY: 100 });
+      expect(input).toHaveAttribute('aria-activedescendant', keyboard.id);
+      expect(keyboard).toHaveAttribute('aria-selected', 'true');
+
+      fireEvent.mouseMove(hovered, { clientX: 101, clientY: 100 });
+      expect(input).toHaveAttribute('aria-activedescendant', hovered.id);
+      expect(hovered).toHaveAttribute('aria-selected', 'true');
+    });
+
     it('leaves the list alone when the pointer moves over it', () => {
       renderPalette();
       const list = document.querySelector('.ReactVirtualized__Grid');

@@ -875,6 +875,13 @@ function Palette({
   const rowRenderer = useCallback(
     ({ index, style }: { index: number; key: string; style: React.CSSProperties }) => {
       const row = rows[index];
+      const highlight = () => {
+        setActiveKey(row.key);
+        setScrollToActive(false);
+      };
+      // Arrow scrolling can move a row under a stationary mouse and fire mouseenter.
+      // Wait for mouse movement before handing the keyboard highlight back.
+      const hover = scrollToActive ? { onMouseMove: highlight } : { onMouseEnter: highlight };
       /* A row that had no neighbour to arrive from (a section header the
          starred entry brought with it, the destinations behind the fold)
          appears where it lands rather than travelling there. */
@@ -901,10 +908,7 @@ function Palette({
                 role="gridcell"
                 tabIndex={-1}
                 aria-selected={index === activeIndex}
-                onMouseEnter={() => {
-                  setActiveKey(row.key);
-                  setScrollToActive(false);
-                }}
+                {...hover}
                 className={cn(
                   'text-text-secondary flex shrink-0 items-end self-end rounded-md',
                   index === activeIndex && 'bg-surface-hover',
@@ -938,10 +942,7 @@ function Palette({
             tabIndex={-1}
             aria-rowindex={index + 1}
             onClick={(event) => handleRowClick(event, index)}
-            onMouseEnter={() => {
-              setActiveKey(row.key);
-              setScrollToActive(false);
-            }}
+            {...hover}
             className={cn(
               'text-text-secondary flex rounded-lg text-sm',
               isActive && 'bg-surface-hover',
@@ -977,10 +978,7 @@ function Palette({
             tabIndex={-1}
             aria-rowindex={index + 1}
             onClick={(event) => handleRowClick(event, index)}
-            onMouseEnter={() => {
-              setActiveKey(row.key);
-              setScrollToActive(false);
-            }}
+            {...hover}
             className={cn(
               'text-text-secondary flex rounded-lg text-sm',
               isActive && 'bg-surface-hover',
@@ -1057,10 +1055,7 @@ function Palette({
           tabIndex={-1}
           aria-rowindex={index + 1}
           onClick={(event) => handleRowClick(event, index)}
-          onMouseEnter={() => {
-            setActiveKey(row.key);
-            setScrollToActive(false);
-          }}
+          {...hover}
           className={cn(
             'group/row relative flex items-stretch gap-1 rounded-lg text-sm',
             /* On-state reads as a left accent plus full-strength text, rather
@@ -1191,6 +1186,7 @@ function Palette({
     [
       rows,
       activeIndex,
+      scrollToActive,
       handleRowClick,
       favoritesEnabled,
       toggleFavorite,
