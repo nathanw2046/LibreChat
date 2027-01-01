@@ -1,10 +1,8 @@
 name: Quality Decision
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
   workflow_run:
-    workflows: [Change Quality]
+    workflows: [Change Quality, PR notice]
     types: [in_progress, completed]
 
 permissions:
@@ -15,13 +13,19 @@ permissions:
 
 jobs:
   resolve:
+    # A notification never supplies a report or starts a quality request.
+    if: github.event.workflow_run.path == '.github/workflows/change-quality.yml' || github.event.workflow_run.status == 'completed'
     runs-on: ubuntu-latest
-    permissions: {}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      pr: ${{ steps.pr.outputs.pr }}
+      pr: ${{ steps.notice.outputs.pr || steps.pr.outputs.pr }}
       queue: ${{ steps.pr.outputs.queue }}
     steps:
       - id: pr
+        if: github.event.workflow_run.path == '.github/workflows/change-quality.yml'
         run: |
           node <<'JS'
           const fs = require('node:fs');
@@ -31,9 +35,24 @@ jobs:
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `queue=${run.id}\n`);
           }
           const match = run?.event === 'issue_comment' && /^Quality PR #(\d+) request \d+$/.exec(run.display_title);
-          const pr = event.pull_request?.number ?? (match ? Number(match[1]) : undefined);
+          const pr = match ? Number(match[1]) : undefined;
           if (Number.isSafeInteger(pr) && pr > 0) fs.appendFileSync(process.env.GITHUB_OUTPUT, `pr=${pr}\n`);
           JS
+      - uses: actions/checkout@v5
+        if: github.event.workflow_run.path != '.github/workflows/change-quality.yml'
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/quality
+      - uses: actions/setup-node@v5
+        if: github.event.workflow_run.path != '.github/workflows/change-quality.yml'
+        with:
+          node-version: '24.22.3'
+      - id: notice
+        if: github.event.workflow_run.path != '.github/workflows/change-quality.yml'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/quality/notice.mts
 
   publish:
     needs: [resolve]
@@ -59,7 +78,7 @@ jobs:
       # A `name` that matches no artifact fails the step. The comment must still update, and
       # comment.mts reports the missing file, so this step continues on error.
       - name: Download report findings
-        if: github.event_name == 'workflow_run' && github.event.workflow_run.status == 'completed'
+        if: github.event.workflow_run.event == 'issue_comment' && github.event.workflow_run.status == 'completed'
         continue-on-error: true
         uses: actions/download-artifact@v6
         with:
@@ -69,6 +88,7 @@ jobs:
           path: findings
       - env:
           GH_TOKEN: ${{ github.token }}
+          QUALITY_PR: ${{ needs.resolve.outputs.pr }}
           QUALITY_REFACTOR_HINTS: ${{ vars.QUALITY_REFACTOR_HINTS }}
           QUALITY_CRAP_THRESHOLD: ${{ vars.QUALITY_CRAP_THRESHOLD }}
         run: node scripts/quality/comment.mts publish

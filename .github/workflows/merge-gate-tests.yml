@@ -56,3 +56,5 @@ jobs:
         run: npm ci
 
       - run: node --test .github/scripts/merge-gate.test.mjs
+      - name: Verify PR notification and target branch handling
+        run: node --test scripts/quality/notice.test.mts .github/scripts/retarget-prs.test.mjs

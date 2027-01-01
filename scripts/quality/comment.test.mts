@@ -751,11 +751,59 @@ test('cancellation excludes other repositories, PRs, workflows and standalone ma
   assert.equal(cancellations(api).length, 0);
 });
 
+test('a delayed notice cannot cancel requests or publish for a different head or a closed PR', async () => {
+  const api = new GitHub();
+  running(api);
+  api.head = next;
+  await refreshPull(api, context, 1, head);
+  api.state = 'closed';
+  await refreshPull(api, context, 1, next);
+  assert.deepEqual(
+    api.calls.map(({ method, path }) => [method, path]),
+    [
+      ['GET', 'pulls/1'],
+      ['GET', 'pulls/1'],
+    ],
+  );
+});
+
+for (const change of ['push', 'close'] as const) {
+  for (const write of ['cancel', 'comment', 'status'] as const) {
+    test(`a ${change} during notice processing stops a stale ${write} write`, async () => {
+      const api = new GitHub();
+      if (write !== 'status') running(api);
+      api.head = next;
+      const request = api.request.bind(api);
+      let changedAt = -1;
+      let pages = 0;
+      api.request = async <T,>(method: string, path: string, body?: object) => {
+        const result = await request<T>(method, path, body);
+        if (
+          (write === 'cancel' && path.startsWith('actions/runs/')) ||
+          (write === 'comment' && path.endsWith('/force-cancel')) ||
+          (write === 'status' && path.startsWith('issues/1/comments?') && ++pages === 2)
+        ) {
+          if (change === 'push') api.head = head;
+          else api.state = 'closed';
+          if (changedAt === -1) changedAt = api.calls.length;
+        }
+        return result;
+      };
+      await refreshPull(api, context, 1, next);
+      assert.ok(changedAt > 0);
+      assert.deepEqual(
+        api.calls.slice(changedAt).filter((call) => call.method !== 'GET'),
+        [],
+      );
+    });
+  }
+}
+
 test('a new head cancels old work and needs a fresh decision', async () => {
   const api = new GitHub();
   running(api);
   api.head = next;
-  await refreshPull(api, { ...context, run: 99 }, 1);
+  await refreshPull(api, { ...context, run: 99 }, 1, next);
   assert.equal(cancellations(api).length, 1);
   assert.match(api.comments[0].body, /Outdated:/);
   assert.equal(api.statuses.at(-1)?.sha, next);
