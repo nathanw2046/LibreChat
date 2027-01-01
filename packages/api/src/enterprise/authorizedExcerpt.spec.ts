@@ -1,4 +1,6 @@
-import { KnowledgeTurn, knowledgeTool } from './knowledge';
+import { KnowledgeTurn, knowledgeGuide, knowledgeTool } from './knowledge';
+import { mockCommercialAdmission } from './commercial.helper';
+import { createEnterpriseAccess } from './access';
 
 const origin = 'https://portal.example';
 const path = '/api/v1/knowledge/citations/doc-one/view-2/1';
@@ -85,6 +87,63 @@ function fixture(draft = row + ' [E01]', extra = false) {
   return { verify, excerpt, read, authorize, model, seal };
 }
 
+it.each([false, true])(
+  'keeps the verbatim selection contract on graph results, mixed %s',
+  (mixed) => {
+    const { notice } = JSON.parse(fixture(undefined, mixed).model);
+    expect(notice).toContain(knowledgeGuide);
+    expect(notice).toContain('未审只可摘引原文');
+    expect(notice).toContain('JSON 字符串数组');
+  },
+);
+
+describe('structured selections for reviewed paths', () => {
+  const selected = row + ' [E01]';
+
+  it.each([
+    JSON.stringify([selected]),
+    JSON.stringify([heading + ' [E01]', selected]),
+    '```json\n' + JSON.stringify([selected]) + '\n```',
+  ])('verifies each selected line without displaying the envelope: %s', async (draft) => {
+    const f = fixture(draft);
+    const answer = await f.seal();
+    expect(answer).toContain(quote);
+    expect(answer).toContain('mt-graph-card');
+    expect(answer).not.toContain('无法确认其余');
+    expect(answer).not.toContain(selected);
+    expect(f.verify).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['额外说明', '无法确认', '未经核对的结论 [E01]'])(
+    'keeps a genuine omission visible for %s',
+    async (extra) => {
+      const f = fixture(JSON.stringify([extra, selected]));
+      const answer = await f.seal();
+      expect(answer).toContain(quote);
+      expect(answer).toContain('无法确认其余');
+      expect(f.verify.mock.calls[0][4]).toEqual({
+        question,
+        block_proof: proof,
+        selections: [row],
+      });
+    },
+  );
+
+  it.each([
+    JSON.stringify([selected, { hidden: true }]),
+    JSON.stringify([[selected]]),
+    JSON.stringify([selected + '\n其他说明']),
+    JSON.stringify([selected]) + '\n额外说明',
+    JSON.stringify([row + ' [E99]']),
+    JSON.stringify([row + ' [E01](https://other.example)']),
+  ])('does not accept malformed, mixed or unbound selections: %s', async (draft) => {
+    const f = fixture(draft);
+    const answer = await f.seal();
+    expect(answer).not.toContain(quote);
+    expect(f.verify).not.toHaveBeenCalled();
+  });
+});
+
 it('uses the approved span only after checking the exact block, card and current authorization', async () => {
   const f = fixture();
   const reply = await f.seal();
@@ -167,3 +226,169 @@ it.each([true, false])(
     expect(verify).toHaveBeenCalledTimes(2);
   },
 );
+
+// A draft may select both a relevant row and the surrounding lines. The
+// employee sees one continuous excerpt, not a separate answer per line.
+describe('final excerpt coverage', () => {
+  const name = '成组设备核查记录单';
+  const meta = '归口 技术服务处    出具 2025-01-01    状态 已完成';
+  const field = '送达　项目甲组、质量乙部';
+  const block = [
+    '标准设备     /     记录单     ·     AA-102',
+    name,
+    meta,
+    field,
+    '操作时不得遗漏资料。',
+  ].join('\n\n');
+  const lookup = (group: string) =>
+    `请用企业知识库按关键词“${name} 送达 ${group}”检索。这份记录单除了${group}还送达了谁？请直接引用送达栏完整一行作为回答，保留原文，并附该文档的引用。`;
+  const byTitle = `${name}的送达栏写了什么？请在企业知识库按完整标题和“送达”检索，逐字摘录“送达”这一行，保留两个收件方的原名和分隔符，并附原文出处。`;
+  const selection = [name, meta, field].map((s) => s + ' [E01]').join('\n');
+  const warning = '当前资料无法确认其余内容。';
+
+  async function ordinary(question: string, draft: string, text = block) {
+    const read = jest.fn(async () => page.replace(item.text, text));
+    const turn = new KnowledgeTurn(
+      [{ type: 'text', text: draft }],
+      origin,
+      read,
+      async () => undefined,
+    );
+    const base = { title, text, chunk_ordinal: 1, citation_url: origin + path };
+    const second = { ...base, citation_url: base.citation_url.replace('doc-one', 'doc-two') };
+    const items = draft.includes('[E02]') ? [base, second] : [base];
+    turn.begin(true)(JSON.stringify({ items, count: items.length }));
+    const reply = { text: '', content: [{ type: 'text', text: '' }] };
+    await turn.seal(reply, { question, interrupted: false });
+    return reply.content[0].text;
+  }
+
+  it.each([lookup('项目甲组'), lookup('质量乙部'), byTitle])(
+    'does not report a verified row twice as missing for %s',
+    async (q) => {
+      const answer = await ordinary(q, selection);
+      expect(answer).toContain(field);
+      expect(answer).toContain(meta);
+      expect(answer).toContain(origin + path);
+      expect(answer).not.toContain(warning);
+      expect(answer).not.toContain('**逐项回答**');
+    },
+  );
+
+  it.each(['额外信息', '擅自改动 [E01]', meta + ' [E02]', meta + ' [E09]', '技术服务处 [E01]'])(
+    'keeps a real omission when another rejected row was displayed: %s',
+    async (extra) => {
+      const answer = await ordinary(lookup('项目甲组'), selection + '\n' + extra);
+      expect(answer).toContain(field);
+      expect(answer).toContain(warning);
+      expect(answer).not.toMatch(/额外信息|擅自改动/);
+    },
+  );
+
+  it('keeps a missing row outside the displayed slice', async () => {
+    const more = '测试批号　十四';
+    const text = [block.replace('操作时不得遗漏资料。', '样品交接。'), '资料存档。', more].join(
+      '\n',
+    );
+    const answer = await ordinary(lookup('项目甲组'), field + ' [E01]\n' + more + ' [E01]', text);
+    expect(answer).toContain(field);
+    expect(answer).not.toContain(more);
+    expect(answer).toContain(warning);
+  });
+
+  it('does not drop an unverified supplement when MT authorizes one excerpt', async () => {
+    const answer = await fixture(row + ' [E01]\n未选附加说明').seal();
+    expect(answer).toContain(quote);
+    expect(answer).not.toContain('未选附加说明');
+    expect(answer).toContain(warning);
+  });
+
+  it('does not warn about display padding, but never submits an inexact line to MT', async () => {
+    const padded = row.replace('　', '   ');
+    const f = fixture(JSON.stringify([row + ' [E01]', padded + ' [E01]']));
+    const answer = await f.seal();
+    expect(f.verify.mock.calls[0][4]).toEqual({ question, block_proof: proof, selections: [row] });
+    expect(answer).toContain(quote);
+    expect(answer).not.toContain(padded);
+    expect(answer).not.toContain(warning);
+    const alone = fixture(padded + ' [E01]');
+    expect(await alone.seal()).not.toContain(quote);
+    expect(alone.verify).not.toHaveBeenCalled();
+  });
+
+  it.each([row.replace('　', ''), row.replace('、', ' '), row.replace('普通', '特殊')])(
+    'keeps omissions for missing separators or changed values: %s',
+    async (changed) => {
+      const answer = await fixture(JSON.stringify([row + ' [E01]', changed + ' [E01]'])).seal();
+      expect(answer).toContain(quote);
+      expect(answer).not.toContain(changed);
+      expect(answer).toContain(warning);
+    },
+  );
+
+  it('counts only selections within the excerpt authorized by MT', async () => {
+    const both = [heading, row].map((s) => s + ' [E01]').join('\n');
+    const shown = await fixture(both).seal();
+    expect(shown).toContain(quote);
+    expect(shown).not.toContain(warning);
+    const omitted = await fixture(both + '\n其他说明 [E01]').seal();
+    expect(omitted).toContain(quote);
+    expect(omitted).not.toContain('其他说明');
+    expect(omitted).toContain(warning);
+  });
+
+  it('cannot credit an unbound additional claim before an exact row', async () => {
+    const answer = await ordinary(lookup('项目甲组'), '另外还送达了第三组。\n' + selection);
+    expect(answer).toContain(field);
+    expect(answer).not.toContain('第三组');
+    expect(answer).toContain(warning);
+  });
+});
+
+describe('request deadlines for verified excerpts', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([undefined, 1500, 3000])('respects explicit timeout %s', async (timeoutMs) => {
+    mockCommercialAdmission();
+    const timer = jest.spyOn(AbortSignal, 'timeout');
+    const limits: number[] = [];
+    const capabilities = origin + '/capabilities';
+    const access = createEnterpriseAccess(async (url: string) => {
+      limits.push(timer.mock.calls[timer.mock.calls.length - 1][0]);
+      if (url === capabilities) return Response.json({ resource_ids: ['reader'] });
+      if (url === origin + path)
+        return new Response(page, {
+          headers: { 'Content-Type': 'text/html', 'X-MT-Graph-Verified': proof },
+        });
+      return Response.json(
+        { verified: true, excerpt: { heading, quote, path } },
+        { headers: { 'X-MT-Graph-Card-Verified': cardProof } },
+      );
+    });
+    const url = origin + '/api/v1/integrations/librechat/knowledge/mcp';
+    access.loadConfig({
+      enterpriseAccess: { url: capabilities, mcpServers: { mt_knowledge: 'reader' }, timeoutMs },
+      mcpServers: { mt_knowledge: { url } },
+    });
+    async function deliver() {
+      const turn = access.prepareKnowledge(
+        [{ tools: [knowledgeTool] }],
+        [{ type: 'text', text: row + ' [E01]' }],
+        origin,
+      )!;
+      const accept = access.beginKnowledge(knowledgeTool, {
+        serverName: 'mt_knowledge',
+        serverToolName: 'knowledge_search',
+        url,
+      })!;
+      accept(JSON.stringify({ items: [item], count: 1, graph_cards: [card] }));
+      const response = { text: '', content: [{ type: 'text', text: '' }] };
+      await turn.seal(response, { question, interrupted: false });
+      expect(response.content[0].text).toContain(quote);
+      expect(limits).toEqual([12000, 6000, 6000, 3000].map((ms) => timeoutMs ?? ms));
+    }
+    await new Promise<void>((resolve, reject) =>
+      access.run({ id: 'user' }, () => deliver().then(resolve, reject), 'Bearer synthetic'),
+    );
+  });
+});

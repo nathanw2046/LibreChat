@@ -4961,7 +4961,9 @@ export const configSchema = z.object({
             .refine((cards) => Object.keys(cards).length <= 2000),
         })
         .optional(),
-      timeoutMs: z.number().int().min(100).max(30000).default(3000),
+      // An explicit limit applies to all requests. Leave omission visible
+      // so the transport can budget for the work of each verification.
+      timeoutMs: z.number().int().min(100).max(30000).optional(),
       /** MT-published logical servers. Each must also have the same enterprise ACL binding. */
       mcpGateway: z
         .record(z.string().regex(/^[a-zA-Z0-9_.-]{1,160}$/), z.string().min(1).max(160))
