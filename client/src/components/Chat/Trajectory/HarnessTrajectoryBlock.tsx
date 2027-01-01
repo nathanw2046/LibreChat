@@ -77,6 +77,17 @@ export default function HarnessTrajectoryBlock({
   const loading = externalState ? Boolean(externalLoading) : internalStream.loading;
   const error = externalState ? (externalError ?? null) : internalStream.error;
 
+  if (state.status === 'unavailable') {
+    return (
+      <div
+        data-testid="harness-trajectory-block"
+        role="alert"
+        className="text-text-secondary my-2 text-xs"
+      >
+        {error}
+      </div>
+    );
+  }
   const isTerminal = isTerminalRunStatus(state.status) || !isLive;
   let artifacts: HarnessArtifactRef[] = [];
   if (state.artifacts.length > 0) {

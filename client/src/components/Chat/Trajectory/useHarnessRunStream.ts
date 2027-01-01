@@ -7,6 +7,7 @@ import {
   applyPublicEvent,
   applyRunSummary,
   createInitialTrajectoryState,
+  hasRunEnded,
   isTerminalRunStatus,
   setReconnectState,
 } from './trajectoryReducer';
@@ -58,6 +59,12 @@ function parseSseBuffer(buffer: string, onFrame: (frame: ParsedSseFrame) => void
 
 const MAX_RECONNECT_ATTEMPTS = 8;
 
+function isReadDenied(cause: unknown) {
+  const error = cause as { status?: number; response?: { status?: number } } | null;
+  const status = error?.response?.status ?? error?.status;
+  return status === 401 || status === 403 || status === 404;
+}
+
 export function useHarnessRunStream({
   runId,
   mode,
@@ -72,12 +79,14 @@ export function useHarnessRunStream({
   const [canceling, setCanceling] = useState(false);
 
   const lastSeqRef = useRef(0);
+  const readDenied = useRef(false);
   const terminalNotifiedRef = useRef(false);
   const onTerminalRef = useRef(onTerminal);
   onTerminalRef.current = onTerminal;
 
   useEffect(() => {
     lastSeqRef.current = 0;
+    readDenied.current = false;
     terminalNotifiedRef.current = false;
     setState(createInitialTrajectoryState(runId ?? ''));
     setError(null);
@@ -85,12 +94,25 @@ export function useHarnessRunStream({
   }, [runId]);
 
   useEffect(() => {
-    if (!runId || !enabled) return;
+    if (!runId || !enabled || readDenied.current) return;
 
     let disposed = false;
     let attempt = 0;
+    let expectedSeq = 0;
     let activeController: AbortController | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const denyRead = () => {
+      if (disposed) return;
+      disposed = true;
+      readDenied.current = true;
+      activeController?.abort();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      lastSeqRef.current = 0;
+      setState({ ...createInitialTrajectoryState(runId), status: 'unavailable' });
+      setLoading(false);
+      setError('当前无法读取任务轨迹，请刷新页面后重试。');
+    };
 
     const notifyTerminalOnce = (status: string) => {
       if (mode === 'live' && !terminalNotifiedRef.current && isTerminalRunStatus(status)) {
@@ -102,13 +124,12 @@ export function useHarnessRunStream({
     const loadSummary = async (): Promise<string | null> => {
       try {
         const summary = await harnessRunService.getRun(runId);
-        if (disposed) return null;
+        if (disposed || summary.id !== runId || summary.last_seq < lastSeqRef.current) return null;
+        expectedSeq = Math.max(expectedSeq, summary.last_seq);
         setState((prev) => applyRunSummary(prev, summary));
-        if (isTerminalRunStatus(summary.status)) {
-          notifyTerminalOnce(summary.status);
-        }
         return summary.status;
-      } catch {
+      } catch (cause) {
+        if (isReadDenied(cause)) denyRead();
         return null;
       }
     };
@@ -120,7 +141,7 @@ export function useHarnessRunStream({
       }
       setError(null);
 
-      await loadSummary();
+      const openingStatus = await loadSummary();
       if (disposed) return;
 
       const controller = new AbortController();
@@ -141,46 +162,44 @@ export function useHarnessRunStream({
         setLoading(false);
 
         if (!response.ok) {
-          if (response.status === 401 || response.status === 403 || response.status === 404) {
-            setError('当前无法读取任务轨迹，请刷新页面后重试。');
-            return;
-          }
+          if (isReadDenied(response)) return denyRead();
           throw new Error(`SSE HTTP ${response.status}`);
         }
 
-        if (!response.body) {
-          await loadSummary();
-          return;
-        }
-
-        attempt = 0;
+        if (!response.body) throw new Error('Missing event stream');
         setState((prev) => setReconnectState(prev, false, 0));
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
-        let sawTerminalEvent = false;
+        let terminalStatus: string | undefined;
 
         while (!disposed) {
           const { done, value } = await reader.read();
+          if (disposed) return;
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
           buffer = parseSseBuffer(buffer, (frame) => {
+            let parsed: HarnessPublicEvent;
             try {
-              const parsed = JSON.parse(frame.data) as HarnessPublicEvent;
-              if (typeof parsed.seq === 'number' && parsed.seq > lastSeqRef.current) {
-                lastSeqRef.current = parsed.seq;
-              }
-              setState((prev) => {
-                const next = applyPublicEvent(prev, parsed);
-                if (isTerminalRunStatus(next.status)) {
-                  sawTerminalEvent = true;
-                  notifyTerminalOnce(next.status);
-                }
-                return next;
-              });
+              parsed = JSON.parse(frame.data);
             } catch {
               // Ignore non-JSON heartbeat/diagnostic frames.
+              return;
+            }
+            if (
+              parsed?.run_id !== runId ||
+              !Number.isSafeInteger(parsed.seq) ||
+              parsed.seq <= lastSeqRef.current
+            )
+              return;
+            // The append-only run stream includes empty projections. Never jump over one.
+            if (parsed.seq !== lastSeqRef.current + 1) throw new Error('Missing progress event');
+            lastSeqRef.current = parsed.seq;
+            attempt = 0;
+            setState((prev) => applyPublicEvent(prev, parsed));
+            if (['run_completed', 'run_failed', 'run_cancelled'].includes(parsed.event_type)) {
+              terminalStatus = parsed.event_type.slice(4);
             }
           });
         }
@@ -191,29 +210,38 @@ export function useHarnessRunStream({
         const latestStatus = await loadSummary();
         if (disposed) return;
 
-        if (mode === 'replay' || sawTerminalEvent || isTerminalRunStatus(latestStatus)) {
+        if (lastSeqRef.current < expectedSeq || buffer.trim()) {
+          scheduleReconnect();
           return;
         }
-
-        // Live stream ended unexpectedly while run is still active -> schedule reconnect.
+        // Even a replay can end mid-run on a complete frame boundary.
+        // Waiting states can resume after the first snapshot. Only a final status is durable.
+        const status =
+          terminalStatus ?? latestStatus ?? (hasRunEnded(openingStatus) ? openingStatus : null);
+        if (status && isTerminalRunStatus(status)) {
+          notifyTerminalOnce(status);
+          return;
+        }
         scheduleReconnect();
-      } catch (err) {
+      } catch (cause) {
         if (disposed || controller.signal.aborted) return;
+        if (isReadDenied(cause)) return denyRead();
+        controller.abort();
         setLoading(false);
-        if (mode === 'replay') {
-          setError('加载历史轨迹失败，请稍后重试。');
-          return;
-        }
-        scheduleReconnect(err);
+        scheduleReconnect();
       }
     };
 
-    const scheduleReconnect = (_err?: unknown) => {
-      if (disposed || mode !== 'live') return;
+    const scheduleReconnect = () => {
+      if (disposed) return;
       attempt += 1;
       if (attempt > MAX_RECONNECT_ATTEMPTS) {
         setState((prev) => setReconnectState(prev, false, attempt));
-        setError('实时进度连接已断开，请点击刷新获取最新结果。');
+        setError(
+          mode === 'replay'
+            ? '加载历史轨迹失败，请稍后重试。'
+            : '实时进度连接已断开，请点击刷新获取最新结果。',
+        );
         return;
       }
       const delayMs = Math.min(1000 * Math.pow(1.6, attempt - 1), 10000);
@@ -240,7 +268,11 @@ export function useHarnessRunStream({
       if (!trimmed) return { ok: false as const, status: 400 };
       try {
         const receipt = await harnessRunService.steer(runId, trimmed);
-        setState((prev) => addQueuedSteer(prev, trimmed, receipt.id));
+        setState((prev) =>
+          prev.runId === runId && prev.status !== 'unavailable'
+            ? addQueuedSteer(prev, trimmed, receipt.id)
+            : prev,
+        );
         return { ok: true as const, receipt };
       } catch (cause) {
         const status = (cause as { response?: { status?: number } })?.response?.status ?? 500;
@@ -255,7 +287,11 @@ export function useHarnessRunStream({
     setCanceling(true);
     try {
       await harnessRunService.cancel(runId);
-      setState((prev) => ({ ...prev, cancelRequested: true }));
+      setState((prev) =>
+        prev.runId === runId && prev.status !== 'unavailable'
+          ? { ...prev, cancelRequested: true }
+          : prev,
+      );
       return true;
     } catch {
       return false;
