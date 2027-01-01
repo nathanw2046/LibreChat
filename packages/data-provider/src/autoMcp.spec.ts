@@ -4,6 +4,15 @@ const base = { version: '1.3.5', enterpriseAccess: { url: 'https://mt.example/ca
 test('old deployments do not implicitly enable automatic routing', () => {
   expect(configSchema.parse(base).enterpriseAccess?.autoMcp).toBeUndefined();
 });
+test('keeps omitted and explicit enterprise request deadlines distinct', () => {
+  expect(configSchema.parse(base).enterpriseAccess?.timeoutMs).toBeUndefined();
+  const parse = (timeoutMs: number) =>
+    configSchema.parse({ ...base, enterpriseAccess: { ...base.enterpriseAccess, timeoutMs } });
+  expect(parse(3000).enterpriseAccess?.timeoutMs).toBe(3000);
+  expect(parse(1500).enterpriseAccess?.timeoutMs).toBe(1500);
+  expect(() => parse(99)).toThrow();
+  expect(() => parse(30001)).toThrow();
+});
 test('automatic routing has bounded defaults and no implicit source cards', () => {
   const config = configSchema.parse({
     ...base,

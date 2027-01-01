@@ -48,6 +48,11 @@ interface Scope extends GatewayScope {
 }
 const decisionSchema = z.object({ resource_ids: z.array(z.string().min(1).max(160)).max(10000) });
 
+// One graph verification includes a remote proof check and transport.
+// An excerpt request checks the card and then the block. Caller deadlines
+// and explicit administrator limits still apply to the entire HTTP request.
+const graphCheckMs = 6000;
+
 type Handler = (req: SkillRequest, res: Response, next: NextFunction) => void;
 type BaseConfig = { enterpriseAccess?: Settings; mcpServers?: Record<string, unknown> };
 
@@ -404,7 +409,7 @@ export function createEnterpriseAccess(
           !resource
         )
           throw new EnterpriseAccessError();
-        const timeout = AbortSignal.timeout(config.timeoutMs ?? 3000);
+        const timeout = AbortSignal.timeout(config.timeoutMs ?? (proof ? graphCheckMs : 3000));
         const token = await currentToken(scope);
         const deadline = executionSignal(signal ? AbortSignal.any([signal, timeout]) : timeout);
         const response = await request(new URL(path, config.url).href, {
@@ -454,7 +459,7 @@ export function createEnterpriseAccess(
           !resource
         )
           return false;
-        const timeout = AbortSignal.timeout(config.timeoutMs ?? 3000);
+        const timeout = AbortSignal.timeout(config.timeoutMs ?? (excerpt ? 2 : 1) * graphCheckMs);
         const token = await currentToken(scope);
         const deadline = executionSignal(signal ? AbortSignal.any([signal, timeout]) : timeout);
         const response = await request(
