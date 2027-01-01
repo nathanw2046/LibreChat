@@ -142,6 +142,22 @@ describe('ChatSettingsProvider', () => {
     expect(result.current.settings.config.feedbackEnabled).toBe(false);
   });
 
+  it('negotiates one explicit knowledge target without changing the general MCP mode', () => {
+    const { result, rerender } = renderSettings();
+    expect(result.current.settings.knowledgeChat).toBe(false);
+    mockStartupConfig = { mtWebChatHarness: true };
+    rerender();
+    expect(result.current.settings.knowledgeChat).toBe(false);
+    mockStartupConfig = { mtWebChatHarness: true, mtWebChatKnowledge: true };
+    rerender();
+    expect(result.current.settings.knowledgeChat).toBe(true);
+    expect(result.current.settings.mcpMode).toBe('off');
+    mockStartupConfig = { mtWebChatHarness: false, mtWebChatKnowledge: true };
+    rerender();
+    expect(result.current.settings.knowledgeChat).toBe(false);
+    expect(result.current.settings.mcpMode).toBe('legacy');
+  });
+
   it('supplies the signed-in account', () => {
     mockUser = { id: 'user-1', name: 'Ada' } as TUser;
 

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isArrayBuffer } from 'node:util/types';
 import type { Request, Response } from 'express';
 import type { ZodType } from 'zod';
+import type { AuthorizeKnowledge, KnowledgeScope } from './knowledge';
 import type { EmployeeSessions } from '../employeeSession';
 import { PortalError, requireValid, frame } from './contract';
 import { EMPLOYEE_TURN_TIMEOUT } from '../employeeSession';
@@ -111,6 +112,7 @@ export function transport(
   res: Response,
   sessions: EmployeeSessions | undefined,
   send: typeof fetch,
+  authorizeKnowledge?: AuthorizeKnowledge,
 ) {
   const disconnect = new AbortController();
   const close = () => disconnect.abort();
@@ -176,6 +178,11 @@ export function transport(
     }
   }
   return {
+    async checkKnowledge(check?: Check, scope: KnowledgeScope = 'source') {
+      if ((await authorizeKnowledge?.(req, check, scope)) !== true)
+        throw new PortalError(403, 'CHAT_ACCESS_DENIED');
+      signal.throwIfAborted();
+    },
     request<T, R>(
       operation: Exclude<Operation | ProjectPath, 'events' | 'projects/download'>,
       payload: object,

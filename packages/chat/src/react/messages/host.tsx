@@ -190,6 +190,8 @@ export interface MessagesHost {
   useHour12: () => boolean | undefined;
   /** Renders the files attached to a user message, above its text. */
   renderFiles: (message: TMessage) => ReactNode;
+  /** Supplies host-specific display context to a read-only assistant body. */
+  wrapAssistantBody?: (message: TMessage, body: ReactNode) => ReactNode;
   /** The viewer's fork defaults. */
   useForkPreferences: () => ForkPreferences;
   /** Forks a conversation and opens the copy; `null` where forking is unavailable. */

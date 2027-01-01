@@ -193,6 +193,12 @@ export {
 } from './enterprise/gateway';
 export { employeeAppHandler, harnessRunHandler } from './enterprise/employeeApp';
 export { createWebChat } from './enterprise/chat';
+export {
+  createChatKnowledge,
+  webChatCapabilities,
+  checkNativeSources,
+} from './enterprise/chat/knowledge';
+export { webChatIngress } from './enterprise/chat/ingress';
 export { createEmployeeSessions } from './enterprise/employeeSession';
 export { employeeFileVersion } from './enterprise/employeeFiles';
 export { schemaHash } from './enterprise/automatic';

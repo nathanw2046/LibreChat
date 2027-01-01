@@ -10,6 +10,7 @@ import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettin
 import { autoMcpPreference, autoMcpConversation, chatMcpMode } from '~/store/autoMcp';
 import { registerComposerDraft, adoptComposerConversation } from '~/utils/drafts';
 import { personalProjectChoice } from '~/store/personalProject';
+import { chatKnowledgeChoice } from '~/store/chatKnowledge';
 import { chatAttachments } from '~/store/chatAttachments';
 import useAutoMcp from '~/hooks/Input/useAutoMcp';
 import useTurnServices from '../services';
@@ -287,6 +288,40 @@ describe('MCP selections on a submitted turn', () => {
     mockCanUseMcp = true;
     store.set(personalProjectChoice, null);
     settings = { ...defaultChatSettings, auth: { user }, mcpMode: 'on-demand' };
+  });
+
+  it.each(['new', 'bound'])('consumes only a deliberate one-turn knowledge pick for %s', (key) => {
+    const chat = conversation({
+      conversationId: key,
+      endpoint: 'MT Models' as EModelEndpoint,
+      ...(key === 'bound' && { mtKnowledgeChat: true }),
+    });
+    settings = {
+      ...settings,
+      knowledgeChat: true,
+      mcpMode: 'off',
+      getEphemeralAgent: () => ({ mcp: ['mt_knowledge', 'other'], autoMcp: true }),
+    };
+    const { result } = renderHook(() => useTurnServices({ index: 0, conversation: chat }), {
+      wrapper,
+    });
+    const read = () => result.current.getEphemeralAgent(key);
+    expect(read()).toEqual({ autoMcp: false });
+    store.set(chatKnowledgeChoice, JSON.stringify(['another', key]));
+    expect(read()).toEqual({ autoMcp: false });
+    store.set(chatKnowledgeChoice, JSON.stringify([user.id, key]));
+    const batch = { viewer: user.id, conversation: key, items: [{ id: 'one' }] };
+    store.set(chatAttachments, batch as never);
+    expect(read()).toEqual({ autoMcp: false });
+    store.set(chatAttachments, { ...batch, conversation: 'elsewhere' } as never);
+    expect(read()?.mcp).toEqual(['mt_knowledge']);
+    store.set(chatAttachments, { ...batch, viewer: 'another' } as never);
+    const picked = read();
+    store.set(chatAttachments, null);
+    expect(picked).toEqual({ autoMcp: false, mcp: ['mt_knowledge'] });
+    act(() => store.set(launchedConversationFamily(0), chat));
+    expect(read()).toEqual({ autoMcp: false });
+    expect(picked).toEqual({ autoMcp: false, mcp: ['mt_knowledge'] });
   });
 
   it('carries the mode into the outgoing request and preserves the in-flight snapshot', () => {

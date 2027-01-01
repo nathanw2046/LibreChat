@@ -59,7 +59,9 @@ export default function ChatSettingsProvider({ children }: { children: ReactNode
   const { data: startupConfig, isFetched: startupConfigLoaded } = useGetStartupConfig();
   const { user, token, isAuthenticated } = useAuthContext();
 
-  const mcpMode = chatMcpMode(startupConfig?.mtWebChatHarness);
+  const mcpMode = chatMcpMode(startupConfig?.mtWebChatHarness, startupConfig?.mtWebChatSources);
+  const knowledgeChat =
+    startupConfig?.mtWebChatHarness === true && startupConfig.mtWebChatKnowledge === true;
 
   const config = useMemo<ChatConfig>(() => {
     const ui = startupConfig?.interface;
@@ -92,6 +94,7 @@ export default function ChatSettingsProvider({ children }: { children: ReactNode
       setIsTemporary,
       getEphemeralAgent,
       mcpMode,
+      knowledgeChat,
       addedConversation,
       config,
       auth,
@@ -108,6 +111,7 @@ export default function ChatSettingsProvider({ children }: { children: ReactNode
       setIsTemporary,
       getEphemeralAgent,
       mcpMode,
+      knowledgeChat,
       addedConversation,
       config,
       auth,

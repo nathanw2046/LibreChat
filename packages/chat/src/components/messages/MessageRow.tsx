@@ -109,7 +109,7 @@ export default function MessageRow({
   showAuthor = false,
   outlined = false,
 }: MessageRowProps): ReactElement {
-  const { renderFiles } = useMessagesHost();
+  const { renderFiles, wrapAssistantBody } = useMessagesHost();
   const { rowRef, reach } = useOffscreenRow(useWidenedRow());
   // Same column as ChatForm: max-width plus `sm:px-2`, so the body lines
   // up with the composer surface rather than the form's outer box.
@@ -223,7 +223,9 @@ export default function MessageRow({
               )}
               data-testid="message-body"
             >
-              {children}
+              {wrapAssistantBody && message && !isEditing && !isCreatedByUser
+                ? wrapAssistantBody(message, children)
+                : children}
             </div>
           )}
           <div className={cn('w-full', isUserSide && 'flex justify-end')}>

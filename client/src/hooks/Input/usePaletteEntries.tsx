@@ -35,6 +35,7 @@ import {
   useSkillActiveState,
 } from '~/hooks';
 import { getStatusColor, getMCPStatusLabelKey } from '~/components/MCP/mcpServerUtils';
+import { chatKnowledgeChoice, chatKnowledgeScope } from '~/store/chatKnowledge';
 import { filterSkillsForPopover } from '~/components/Chat/Input/SkillsCommand';
 import { hasScopedPrivateInput, targetMcpMode } from '~/store/autoMcp';
 import { useAgentsMapContext, useBadgeRowContext } from '~/Providers';
@@ -218,20 +219,47 @@ export default function usePaletteEntries({
     permission: Permissions.USE,
   });
   const { user } = useAuthContext();
-  const { config, mcpMode } = useChatSettings();
+  const settings = useChatSettings();
+  const { config, mcpMode } = settings;
   const project = useAtomValue(personalProjectChoice);
   const attachments = useAtomValue(chatAttachments);
+  const [choice, setChoice] = useAtom(chatKnowledgeChoice);
+  const manager = context?.mcpServerManager;
+  const knowledgeView = manager?.connectionViews?.mt_knowledge;
+  const status = manager?.connectionStatus?.mt_knowledge;
+  // The MT harness does not open a native LC MCP transport. An idle,
+  // authenticated built-in can therefore be usable even on a fresh replica.
+  const coldKnowledge =
+    knowledgeView?.state === 'unknown' &&
+    status?.connectionState === 'disconnected' &&
+    status.connectionStateSource === 'unobserved' &&
+    status.authorizationState === 'not_required' &&
+    status.requiresOAuth === false;
+  const privateInput = hasScopedPrivateInput({
+    userId: user?.id,
+    convoKey: conversationId,
+    personalProjectChoice: project,
+    chatAttachments: attachments,
+  });
+  const knowledge =
+    enabled &&
+    canUseMcp &&
+    toolsEnabled &&
+    (knowledgeView?.canUse === true || coldKnowledge) &&
+    manager?.selectableServers?.some((s) => s.serverName === 'mt_knowledge' && !s.dbId)
+      ? chatKnowledgeScope(settings, index, conversationId, conversation, user?.id, privateInput)
+      : null;
+  useEffect(() => {
+    if (!knowledge) return;
+    return () => setChoice((current) => (current === knowledge ? null : current));
+  }, [knowledge, setChoice]);
   const mode = targetMcpMode(
     canUseMcp && user?.id && toolsEnabled ? (mcpMode ?? 'manual') : 'off',
     index,
     conversation ?? null,
     config.modelSpecs,
-    hasScopedPrivateInput({
-      userId: user?.id,
-      convoKey: conversationId,
-      personalProjectChoice: project,
-      chatAttachments: attachments,
-    }),
+    privateInput ||
+      (mcpMode === 'opt-in' && !!(settings.isTemporary || settings.addedConversation)),
   );
   const {
     available,
@@ -550,13 +578,14 @@ export default function usePaletteEntries({
         tone: getStatusColor(serverName, connectionStatus, isInitializing, view),
       };
     };
-    if (mode !== 'off' && selectableServers && !autoEnabled) {
-      const selected = new Set(mcpValues ?? []);
+    if ((mode !== 'off' || knowledge) && selectableServers && !autoEnabled) {
+      const selected = new Set(knowledge ? [] : (mcpValues ?? []));
       const syntheticClick = {
         stopPropagation: () => {},
         preventDefault: () => {},
       } as React.MouseEvent;
       for (const server of selectableServers) {
+        if (knowledge && (server.serverName !== 'mt_knowledge' || server.dbId)) continue;
         const title = server.config?.title || server.serverName;
         const statusProps = getServerStatusIconProps?.(server.serverName);
         const canUse =
@@ -570,6 +599,10 @@ export default function usePaletteEntries({
            connect, authenticate and retry control lived in the menu this
            palette replaced. */
         const selectServer = () => {
+          if (knowledge) {
+            setChoice((current) => (current === knowledge ? null : knowledge));
+            return;
+          }
           if (selected.has(server.serverName)) {
             toggleServerSelection?.(server.serverName);
             return;
@@ -635,15 +668,16 @@ export default function usePaletteEntries({
               <MCPIcon className="h-4 w-4" aria-hidden="true" />
             ),
           section: 'mcp',
-          active: selected.has(server.serverName),
+          active: knowledge ? choice === knowledge : selected.has(server.serverName),
+          ...(knowledge && { favoritable: false }),
           pinned: false,
           onSelect: selectServer,
-          modes: getServerModes(),
+          modes: knowledge ? undefined : getServerModes(),
           iconUrl: server.config?.iconPath,
           /* Only the owner role carries Share, so it separates a server this
              user made from one merely shared with them. */
           ownedByUser: hasPermissions(server.effectivePermissions, PermissionBits.SHARE),
-          status: getServerStatus(server.serverName),
+          status: knowledge && coldKnowledge ? undefined : getServerStatus(server.serverName),
         });
       }
     }
@@ -651,6 +685,10 @@ export default function usePaletteEntries({
     return entries;
   }, [
     context,
+    coldKnowledge,
+    choice,
+    knowledge,
+    setChoice,
     autoEnabled,
     setAutoEnabled,
     available,

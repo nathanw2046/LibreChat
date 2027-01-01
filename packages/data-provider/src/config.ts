@@ -4070,6 +4070,8 @@ export type TStartupConfig = {
   accountMenu?: { fields: ('name' | 'id' | 'email')[]; revision: string } | null;
   mtPortalUrl?: string;
   mtWebChatHarness?: boolean;
+  mtWebChatKnowledge?: true;
+  mtWebChatSources?: true;
   mtLcPolicy?: {
     revision: string | null;
     configRevision: string | null;

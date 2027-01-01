@@ -1149,6 +1149,8 @@ export type TAttachment =
       TAttachmentMetadata);
 
 export type TMessage = z.input<typeof tMessageSchema> & {
+  /** Ephemeral display scope of a checked MT response. Not a saved or imported field. */
+  mtKnowledgeAnswer?: true;
   children?: TMessage[];
   content?: TMessageContentParts[];
   files?: Partial<TFile>[];
@@ -1237,6 +1239,7 @@ export const tConversationSchema = z.object({
   /** Server-owned title authority; ordinary chat saves cannot set or clear it. */
   titleSetByUser: z.boolean().optional(),
   mtProjectChat: z.literal(true).optional(),
+  mtKnowledgeChat: z.literal(true).optional(),
   mtAttachmentChat: z.literal(true).optional(),
   titleRevision: z.number().int().nonnegative().optional(),
   user: z.string().optional(),
@@ -1350,6 +1353,7 @@ export const tPresetSchema = tConversationSchema
     title: true,
     titleSetByUser: true,
     mtProjectChat: true,
+    mtKnowledgeChat: true,
     mtAttachmentChat: true,
     titleRevision: true,
     /* Runtime unseen-reply state must not ride into presets: applying one would stamp
@@ -1372,7 +1376,7 @@ export const tPresetSchema = tConversationSchema
   );
 
 export const tConvoUpdateSchema = tConversationSchema
-  .omit({ mtProjectChat: true, mtAttachmentChat: true })
+  .omit({ mtProjectChat: true, mtKnowledgeChat: true, mtAttachmentChat: true })
   .merge(
     z.object({
       endpoint: extendedModelEndpointSchema.nullable(),

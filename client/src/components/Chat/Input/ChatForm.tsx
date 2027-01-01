@@ -73,6 +73,7 @@ import usePastedTextEdit from '~/hooks/Files/usePastedTextEdit';
 import { personalProjectChoice } from '~/store/personalProject';
 import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
 import { useTargetContext } from '~/Providers/TargetContext';
+import { chatKnowledgeChoice } from '~/store/chatKnowledge';
 import useAttachTarget from '~/hooks/Input/useAttachTarget';
 import { handedComposerFilesFamily } from '~/store/handoff';
 import { chatAttachments } from '~/store/chatAttachments';
@@ -227,9 +228,13 @@ const ChatForm = memo(function ChatForm({
     startupConfig?.mtWebChatHarness === true &&
     String(conversation?.endpoint) === 'MT Models';
   const privateComposer =
-    harness || !!conversation?.mtAttachmentChat || !!conversation?.mtProjectChat;
+    harness ||
+    !!conversation?.mtKnowledgeChat ||
+    !!conversation?.mtAttachmentChat ||
+    !!conversation?.mtProjectChat;
   const attachmentBatch = useAtomValue(chatAttachments);
   const personalChoice = useAtomValue(personalProjectChoice);
+  const knowledgeChoice = useAtomValue(chatKnowledgeChoice);
   const attachments = harness ? attachmentBatch?.items : undefined;
   const filesLoading = useMemo(
     () => hasIncompleteFiles(files) || !!attachments?.some((item) => !item.id),
@@ -530,6 +535,8 @@ const ChatForm = memo(function ChatForm({
     !isSubmitting &&
     !addedConvo &&
     !personalChoice &&
+    !knowledgeChoice &&
+    !conversation?.mtKnowledgeChat &&
     !conversation?.mtProjectChat &&
     !conversation?.agent_id &&
     !conversation?.assistant_id &&

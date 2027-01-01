@@ -28,6 +28,7 @@ const { saveMessage } = require('~/models');
 const denyRequest = async (req, res, errorMessage) => {
   if (
     req._mtProjectChat === true ||
+    req.resolvedConversation?.mtKnowledgeChat === true ||
     req.resolvedConversation?.mtProjectChat === true ||
     req.resolvedConversation?.mtAttachmentChat === true
   ) {

@@ -120,14 +120,28 @@ export default function useEventServices({ setConversation }: EventServicesParam
   );
   const templates = useMemo<TemplateServices>(
     () => ({
-      apply: ({ targetId, sourceId, ephemeralAgent, specName }) =>
+      apply: ({ targetId, sourceId, ephemeralAgent, specName }) => {
+        const startupConfig = queryClient.getQueryData<TStartupConfig>(startupConfigKey(true));
+        // Opening and final both seed the next composer. Do not save a one-turn
+        // knowledge selection to its remembered MCP list or mutate a retry.
+        if (
+          startupConfig?.mtWebChatHarness &&
+          startupConfig.mtWebChatKnowledge &&
+          ephemeralAgent?.autoMcp === false &&
+          ephemeralAgent.mcp?.length === 1 &&
+          ephemeralAgent.mcp[0] === 'mt_knowledge'
+        ) {
+          ephemeralAgent = { ...ephemeralAgent };
+          delete ephemeralAgent.mcp;
+        }
         applyAgentTemplate({
           targetId,
           sourceId,
           ephemeralAgent: withFileSearchPreference(targetId, ephemeralAgent),
           specName,
-          startupConfig: queryClient.getQueryData<TStartupConfig>(startupConfigKey(true)),
-        }),
+          startupConfig,
+        });
+      },
       reconcileFailedCode: (submission, failedConversationId) => {
         const request = getFailedCodeDecisionRequest(submission, failedConversationId);
         if (request != null) reconcileCodeDecision(request);

@@ -214,7 +214,7 @@ export async function loadConversationMessages(
   const controlled = [
     queryClient.getQueryData<t.TConversation>([QueryKeys.conversation, id]),
     findConvoInAllQueries(queryClient, id),
-  ].some((c) => c?.mtProjectChat || c?.mtAttachmentChat);
+  ].some((c) => c?.mtKnowledgeChat || c?.mtProjectChat || c?.mtAttachmentChat);
   const request = beginMessagesReplyFetch(
     queryClient,
     id,

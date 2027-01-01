@@ -25,6 +25,7 @@ import {
   getMessageClipboardSource,
   useCopyMessageToClipboard,
 } from '~/hooks';
+import { wrapKnowledgeAnswer } from '~/components/Chat/Messages/Content/KnowledgeCitations';
 import { useHideSelectedAuthor } from '~/components/Chat/Menus/Endpoints/shown';
 import MessageContent from '~/components/Chat/Messages/Content/MessageContent';
 import { useForkConvoMutation, useCachedMessages } from '~/data-provider';
@@ -141,6 +142,7 @@ function AppMessageAudio(props: MessageAudioProps) {
 export const appMessagesHost: MessagesHost = {
   useHour12: useClockFormat,
   renderFiles: (message) => <Files message={message} />,
+  wrapAssistantBody: wrapKnowledgeAnswer,
   useForkPreferences: useAppForkPreferences,
   useForkConversation: useAppForkConversation,
   useMessageCopy: useAppMessageCopy,

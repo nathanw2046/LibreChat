@@ -23,6 +23,7 @@ const mockConfigMiddleware = jest.fn((req, _res, next) => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
     warn: jest.fn(),
@@ -32,6 +33,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  webChatIngress: jest.requireActual('@librechat/api').webChatIngress,
   isEnabled: jest.fn(() => true),
   createBackgroundChildAbortGuard: jest.fn(() => (_req, _res, next) => next()),
   detectGenerationRetry: async (req, _res, next) => {
@@ -146,6 +148,95 @@ describe('start-generation idempotency before message limiters', () => {
     mockExemptSchedule.mockReturnValue(false);
   });
 
+  describe('manual knowledge selection before admission', () => {
+    const harness = express();
+    const path = '/agents/chat/MT%20Models';
+    const knowledge = { autoMcp: false, mcp: ['mt_knowledge'] };
+
+    beforeAll(() => {
+      jest.isolateModules(() => {
+        const pass = (_req, _res, next) => next();
+        jest.doMock('~/server/services/EnterpriseWebChat', () => ({
+          unavailable: pass,
+          upload: pass,
+          projects: pass,
+          active: pass,
+          status: pass,
+          stream: pass,
+          abort: pass,
+          controls: pass,
+        }));
+        jest.doMock('~/server/middleware/limiters/uploadLimiters', () => ({
+          createFileLimiters: () => ({ fileUploadIpLimiter: pass, fileUploadUserLimiter: pass }),
+        }));
+        harness.use(express.json());
+        harness.use('/agents', require('../index'));
+      });
+    });
+
+    it('protects stored knowledge chat even when a follow-up omits its selection', async () => {
+      searchConversation.mockResolvedValueOnce({ mtKnowledgeChat: true });
+      const response = await request(harness)
+        .post(path)
+        .send({ conversationId: '887718d5-d9a5-450a-b750-a603013331c9', text: 'private' });
+      expect(response.status).toBe(429);
+      expect(mockCheckBan.mock.calls[0][0]._mtProjectChat).toBe(true);
+      expect(mockIpLimiter.mock.calls[0][0]._mtProjectChat).toBe(true);
+    });
+
+    it('refuses client-assigned knowledge scope or rollback of a protected conversation', async () => {
+      for (const host of [harness, app]) {
+        for (const marker of [
+          'knowledge_chat',
+          'knowledge_text_only',
+          'mtKnowledgeChat',
+          'mtKnowledgeAnswer',
+        ]) {
+          const response = await request(host)
+            .post(path)
+            .send({ [marker]: true });
+          expect(response.status).toBe(400);
+        }
+      }
+      searchConversation.mockResolvedValueOnce({ mtKnowledgeChat: true });
+      const response = await request(app).post(path).send({
+        conversationId: '887718d5-d9a5-450a-b750-a603013331c9',
+        ephemeralAgent: knowledge,
+      });
+      expect(response.status).toBe(400);
+      expect(mockIngress).not.toHaveBeenCalled();
+      expect(mockCheckBan).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['first selection', harness, knowledge, true],
+      ['malformed selection', harness, { mcp: 'mt_knowledge' }, true],
+      ['mixed selection', harness, { mcp: ['other', 'mt_knowledge'] }, true],
+      ['different server', harness, { mcp: ['other'] }, false],
+      ['empty selection', harness, { mcp: [] }, false],
+      ['native chat', app, knowledge, false],
+    ])(
+      'sets the denial scope before ban and limit checks for %s',
+      async (_, host, selection, scope) => {
+        mockHasGenerationClaim.mockResolvedValue(false);
+        const seen = [];
+        const capture = (req, _res, next) => {
+          seen.push(req._mtProjectChat);
+          next();
+        };
+        mockCheckBan.mockImplementationOnce(capture);
+        mockIpLimiter.mockImplementationOnce(capture);
+        const response = await request(host)
+          .post(path)
+          .send({ text: 'question', ephemeralAgent: selection, _mtProjectChat: !scope });
+        expect(response.status).toBe(429);
+        expect(seen).toEqual([scope, scope]);
+        expect(mockUserLimiter).toHaveBeenCalledTimes(1);
+        expect(mockUserLimiter.mock.calls[0][0]._mtProjectChat).toBe(scope);
+      },
+    );
+  });
+
   it('refuses uploads, cached references and attachment follow-ups before native execution on rollback', async () => {
     const id = '887718d5-d9a5-450a-b750-a603013331c9';
     expect(
@@ -183,7 +274,10 @@ describe('start-generation idempotency before message limiters', () => {
       const response = await request(app)
         .post('/agents/chat/MT%20Models')
         .send({ [field]: id, text: 'private' });
-      expect(searchConversation).toHaveBeenCalledWith(id, 'mtProjectChat mtAttachmentChat');
+      expect(searchConversation).toHaveBeenCalledWith(
+        id,
+        'mtProjectChat mtAttachmentChat mtKnowledgeChat',
+      );
       expect(response.status).toBe(400);
       expect(response.body).toEqual({ code: 'UNSUPPORTED_CHAT_REQUEST' });
       expect(mockCheckBan).not.toHaveBeenCalled();
@@ -196,7 +290,10 @@ describe('start-generation idempotency before message limiters', () => {
     const response = await request(app)
       .post('/agents/chat/MT%20Models')
       .send({ overrideConvoId: id + '__0', text: 'private' });
-    expect(searchConversation).toHaveBeenCalledWith(id, 'mtProjectChat mtAttachmentChat');
+    expect(searchConversation).toHaveBeenCalledWith(
+      id,
+      'mtProjectChat mtAttachmentChat mtKnowledgeChat',
+    );
     expect(response.status).toBe(400);
     expect(mockCheckBan).not.toHaveBeenCalled();
   });

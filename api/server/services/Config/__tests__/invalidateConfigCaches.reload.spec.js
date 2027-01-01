@@ -151,3 +151,44 @@ describe('published telemetry settings', () => {
     expect(Error.stackTraceLimit).toBe(processDefault);
   });
 });
+
+describe('published knowledge chat capability', () => {
+  it('negotiates knowledge on the first eligible publish and withdraws it on reload', async () => {
+    const original = process.env;
+    const available = require('../../WebChatKnowledge');
+    const view = () => getAppConfig({ role: 'USER', failClosed: true });
+    process.env = {
+      ...original,
+      MT_WEB_CHAT_HARNESS: '1',
+      MT_WEB_CHAT_KNOWLEDGE: '1',
+      MT_PUBLISHER_SOCKET: '/test-only',
+    };
+    try {
+      writeYaml({});
+      await expect(reloadConfigCaches()).resolves.toMatchObject({ loaded: { ok: true } });
+      expect(available(await view())).toEqual({});
+      writeYaml({
+        enterpriseAccess: {
+          url: 'https://portal.example.test/api/v1/integrations/librechat/access',
+          mcpServers: { mt_knowledge: 'resource' },
+        },
+        mcpServers: {
+          mt_knowledge: {
+            type: 'streamable-http',
+            url: 'https://portal.example.test/api/v1/integrations/librechat/knowledge/mcp',
+            requiresOAuth: false,
+          },
+        },
+      });
+      await expect(reloadConfigCaches()).resolves.toMatchObject({ loaded: { ok: true } });
+      const published = await view();
+      expect(available(published)).toEqual({ mtWebChatKnowledge: true });
+      expect(published.config.mcpServers?.mt_knowledge).toBeDefined();
+      writeYaml({});
+      await expect(reloadConfigCaches()).resolves.toMatchObject({ loaded: { ok: true } });
+      expect(available(await view())).toEqual({});
+    } finally {
+      process.env = original;
+    }
+  });
+});

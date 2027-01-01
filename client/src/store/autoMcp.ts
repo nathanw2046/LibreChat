@@ -10,7 +10,7 @@ import {
 import type { TConversation, TModelSpec } from 'librechat-data-provider';
 import { createStorageAtom } from './jotai-utils';
 
-export type McpMode = 'off' | 'manual' | 'legacy' | 'on-demand';
+export type McpMode = 'off' | 'manual' | 'legacy' | 'on-demand' | 'opt-in';
 
 export interface ScopedPrivateInput {
   userId?: string | null;
@@ -46,7 +46,8 @@ export function hasScopedPrivateInput({
 }
 
 /** A deployment can use the unified chat entry before it supports MCP. */
-export function chatMcpMode(harness?: boolean): McpMode {
+export function chatMcpMode(harness?: boolean, sources?: boolean): McpMode {
+  if (harness && sources) return 'opt-in';
   return harness === false ? 'legacy' : 'off';
 }
 
@@ -58,6 +59,17 @@ export function targetMcpMode(
   privateInput = false,
 ): McpMode {
   if (!conversation?.endpoint || mode === 'off') return 'off';
+  if (
+    mode === 'opt-in' &&
+    (String(conversation.endpoint) !== 'MT Models' ||
+      conversation.isTemporary ||
+      conversation.spec ||
+      conversation.chatProjectId ||
+      (conversation.conversationId &&
+        conversation.conversationId !== Constants.NEW_CONVO &&
+        !conversation.mtKnowledgeChat))
+  )
+    return 'off';
   const endpoint = conversation.endpointType ?? conversation.endpoint;
   if (
     index === 1 ||
@@ -107,7 +119,7 @@ export function autoMcpEnabled(
   preference: boolean | undefined,
   manual: boolean,
 ) {
-  if (mode !== 'on-demand' && mode !== 'legacy') return false;
+  if (mode !== 'on-demand' && mode !== 'legacy' && mode !== 'opt-in') return false;
   const selected = conversationId === Constants.NEW_CONVO || choice === null ? preference : choice;
   return selected ?? (mode === 'on-demand' && !manual);
 }

@@ -21,6 +21,7 @@ import {
 } from '~/utils/drafts';
 import { setFileSearchChoice, getFileSearchChoice, clearFileSearchChoices } from '~/utils/choices';
 import { beginFileSearchUpload, completeFileSearchUpload } from '~/hooks/Files/search';
+import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import useCodeWorkspace from '~/hooks/Agents/useCodeWorkspace';
 import { StreamHostTestProvider } from 'test/streamHost';
 
@@ -155,6 +156,32 @@ describe('created composer identity', () => {
     mockStatus.mockReturnValue([]);
     mockStartupConfig.mockReturnValue({ codeEnvironmentDecisionVersion: 1 });
   });
+
+  it.each([true, false])(
+    'does not remember a one-turn selection or mutate retries (negotiated: %s)',
+    (negotiated) => {
+      const { result, submission, createdData, unmount, queryClient } = setup({
+        ...initialConversation,
+        endpoint: 'MT Models' as EModelEndpoint,
+        agent_id: undefined,
+      });
+      queryClient.setQueryData(startupConfigKey(true), {
+        mtWebChatHarness: true,
+        mtWebChatKnowledge: negotiated,
+      });
+      const pick = { autoMcp: false, mcp: ['mt_knowledge'] };
+      act(() =>
+        result.current.createdHandler(createdData, { ...submission, ephemeralAgent: pick }),
+      );
+      expect(mockApplyAgentTemplate).toHaveBeenCalledTimes(1);
+      expect(mockApplyAgentTemplate.mock.calls[0][0].ephemeralAgent.mcp).toEqual(
+        negotiated ? undefined : ['mt_knowledge'],
+      );
+      expect(pick.mcp).toEqual(['mt_knowledge']);
+      unmount();
+      queryClient.clear();
+    },
+  );
 
   it.each([true, false])(
     'preserves current File Search preference across acknowledgement (%s)',

@@ -84,6 +84,17 @@ export interface EnterpriseAccess {
     getAccessCredential: () => Promise<OIDCTokens | null>,
   ): Promise<void>;
   allows(kind: 'mcp' | 'skill', id: string, userId?: string): Promise<boolean>;
+  authorizeChatSources(
+    userId: string,
+    names: readonly string[],
+    confirmLocal: () => Promise<boolean>,
+  ): Promise<boolean>;
+  authorizeChatKnowledge(
+    userId: string,
+    resource: string,
+    server: string,
+    confirmLocal: () => Promise<boolean>,
+  ): Promise<boolean>;
   filterIds<T>(kind: 'mcp' | 'skill', ids: T[], userId?: string): Promise<T[]>;
   filterServers<T>(servers: Record<string, T>, userId: string): Promise<Record<string, T>>;
   prepareKnowledge(
@@ -266,6 +277,54 @@ export function createEnterpriseAccess(
     if (kind === 'mcp' && gateway.protects(id) && !scope.credential) return false;
     scope.decision ??= read(scope);
     return (await scope.decision).has(resource);
+  }
+  /** A stream may outlive both its discovery grants and its published binding.
+   * Bypass the request cache without changing native MCP discovery. */
+  async function authorizeChatSources(
+    userId: string,
+    names: readonly string[],
+    confirmLocal: () => Promise<boolean>,
+  ) {
+    const scope = storage.getStore();
+    const pinned = settings;
+    if (!scope || scope.userId !== userId || !pinned?.autoMcp || !pinned.mcpServers) return false;
+    const mapping = pinned.mcpServers;
+    const current = await read(scope);
+    if (
+      !names.every((name) => {
+        const resource = mapping[name];
+        return (
+          !!resource &&
+          current.has(resource) &&
+          Object.values(mapping).filter((r) => r === resource).length === 1 &&
+          pinned.autoMcp?.cards[name]?.readOnly === true &&
+          (name === 'mt_knowledge' ? !!knowledgeUrl : pinned.mcpGateway?.[name] === resource)
+        );
+      })
+    )
+      return false;
+    return pinned === settings && (await confirmLocal()) && pinned === settings;
+  }
+  async function authorizeChatKnowledge(
+    userId: string,
+    resource: string,
+    server: string,
+    confirmLocal: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const scope = storage.getStore();
+    const pinned = settings;
+    if (
+      !scope ||
+      scope.userId !== userId ||
+      !resource ||
+      !knowledgeUrl ||
+      server !== knowledgeUrl ||
+      pinned?.mcpServers?.mt_knowledge !== resource ||
+      Object.values(pinned.mcpServers).filter((id) => id === resource).length !== 1
+    )
+      return false;
+    const current = () => settings === pinned && knowledgeUrl === server;
+    return (await read(scope)).has(resource) && current() && (await confirmLocal()) && current();
   }
   async function filterIds<T>(kind: 'mcp' | 'skill', ids: T[], userId?: string): Promise<T[]> {
     const allowed = await Promise.all(ids.map((id) => allows(kind, String(id), userId)));
@@ -613,6 +672,8 @@ export function createEnterpriseAccess(
     run,
     runRequest,
     allows,
+    authorizeChatKnowledge,
+    authorizeChatSources,
     filterIds,
     filterServers,
     prepareKnowledge,

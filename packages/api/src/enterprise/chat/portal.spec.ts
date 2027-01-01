@@ -8,6 +8,7 @@ import { rateLimit, MemoryStore } from 'express-rate-limit';
 import { createModels, createMethods } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Server } from 'node:http';
+import type { KnowledgeScope } from './knowledge';
 import type { Snapshot } from './contract';
 import { createOpenIDFamilyService } from '../../auth/openid/family';
 import { createEmployeeSessions } from '../employeeSession';
@@ -15,6 +16,7 @@ import { withUploadMinute } from '../../app/uploadMinute';
 import { applyLoadedConfig } from '../../app/runtime';
 import { command, endpoint } from './contract';
 import { enterpriseAccess } from '../access';
+import { webChatIngress } from './ingress';
 import { createWebChat } from './index';
 
 const token = 'test-scope';
@@ -39,10 +41,72 @@ const send = {
   ephemeralAgent: { autoMcp: false },
 };
 
+const knowledge = { ...send, ephemeralAgent: { autoMcp: false, mcp: ['mt_knowledge'] } };
 const fileIds = [randomUUID(), randomUUID()];
 describe('single-lane admission', () => {
   const ref = { id: 'item', version: 'V1' };
   const mtProject = { id: 'P1', files: [ref] };
+  it.each([false, true])('marks advanced denial scope only when enabled (%s)', async (enabled) => {
+    const middleware = webChatIngress(jest.fn(), true, enabled);
+    for (const agent of [{ mcp: ['one'] }, { autoMcp: true }]) {
+      const req = { body: { ephemeralAgent: agent }, _mtProjectChat: !enabled };
+      const next = jest.fn();
+      await middleware(req as never, {} as never, next);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(req._mtProjectChat).toBe(enabled);
+    }
+  });
+  it('accepts only mutually exclusive source intents on the enabled transport', () => {
+    const selected = (fields: object) =>
+      command({ ...send, ephemeralAgent: fields }, true).targets[0].mcp;
+    expect(selected({ autoMcp: true })).toEqual({ mode: 'auto' });
+    expect(selected({ autoMcp: false, mcp: ['one', 'two'] })).toEqual({
+      mode: 'manual',
+      servers: ['one', 'two'],
+    });
+    expect(selected({ autoMcp: false })).toEqual({ mode: 'off' });
+    for (const fields of [
+      { autoMcp: true, mcp: ['one'] },
+      { mcp: ['one', 'one'] },
+      { mcp: ['a/b'] },
+      { mcp: ['one'], grant: true },
+    ]) {
+      expect(() => selected(fields)).toThrow('UNSUPPORTED_CHAT_REQUEST');
+    }
+    expect(() => command({ ...send, ephemeralAgent: { mcp: ['one'] } })).toThrow(
+      'UNSUPPORTED_CHAT_REQUEST',
+    );
+  });
+  it('forwards just the explicit knowledge selection on the same request key', () => {
+    const input = command({ ...knowledge, citations: ['client'], owner: 'someone else' });
+    expect(input).toEqual({
+      ...command(send),
+      targets: [
+        { kind: 'model', model: send.model, mcp: { mode: 'manual', servers: ['mt_knowledge'] } },
+      ],
+    });
+  });
+
+  it.each([
+    { knowledge_chat: true },
+    { knowledge_text_only: true },
+    { knowledge_text_only: false },
+    { mtKnowledgeChat: false },
+    { mtKnowledgeAnswer: true },
+    { mtAttachmentIds: fileIds },
+    { mtProject },
+    { ephemeralAgent: { ...knowledge.ephemeralAgent, autoMcp: true } },
+    { ephemeralAgent: { ...knowledge.ephemeralAgent, web_search: true } },
+    { ephemeralAgent: { mcp: ['mt_knowledge', 'mt_knowledge'] } },
+    { ephemeralAgent: { mcp: ['other', 'mt_knowledge'] } },
+    { ephemeralAgent: { mcp: ['mt_knowledge', 'other'] } },
+    { ephemeralAgent: { mcp: ['MT_KNOWLEDGE'] } },
+    { ephemeralAgent: { mcp: 'mt_knowledge' } },
+    { ephemeralAgent: { ...knowledge.ephemeralAgent, source: 'unverified' } },
+  ])('rejects a mixed, enlarged or forged knowledge scope %#', (extra) => {
+    expect(() => command({ ...knowledge, ...extra })).toThrow('UNSUPPORTED_CHAT_REQUEST');
+  });
+
   it('preserves file order on an attachment-only turn and omits file_ids for plain text', () => {
     expect(command({ ...send, text: '', mtAttachmentIds: fileIds }).turn).toEqual({
       operation: 'send',
@@ -121,12 +185,18 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
   let db: ReturnType<typeof createMethods>;
   let server: Server, origin: string;
   let view: Snapshot;
+  let reviewedText: string;
   let state: 'started' | 'resumed' | 'settled';
   let wire: object[];
   let claim: boolean;
   let revoked: boolean;
   let conflict: string | undefined;
   let denied: boolean;
+  let knowledgeAllowed: boolean;
+  let accountAllowed: boolean;
+  let revokeAccountAt: number;
+  const checks: KnowledgeScope[] = [];
+  let revokeKnowledgeAt: number;
   let denyStatus: number;
   let replaceStatus: number;
   let oversize: boolean;
@@ -360,6 +430,8 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
         const op = req.params.op;
         calls.push({ op, payload: JSON.parse(body) });
         const statusCount = calls.filter((c) => c.op === 'status').length;
+        if (op === 'status' && statusCount === revokeKnowledgeAt) knowledgeAllowed = false;
+        if (op === 'status' && statusCount === revokeAccountAt) accountAllowed = false;
         if (op === 'start' && oversize) res.sendStatus(413);
         else if (op === 'status' && replaceStatus === statusCount) {
           const replacement = { ...ref(), generation_created_at: view.generation_created_at + 1 };
@@ -419,13 +491,13 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
             res.write('ta: ' + JSON.stringify(row) + '\n\n');
           }
           res.end();
-          if (view.project_chat || view.attachment_chat) {
+          if (view.project_chat || view.attachment_chat || view.knowledge_chat) {
             state = 'settled';
             view = {
               ...view,
-              public_seq: 1,
+              public_seq: wire.length - 1,
               status: 'completed',
-              assistant: { ...view.assistant, text: 'Reviewed' },
+              assistant: { ...view.assistant, text: reviewedText },
             };
           }
         } else res.sendStatus(404);
@@ -433,6 +505,12 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     );
     const handlers = createWebChat({
       db,
+      sources: true,
+      authorizeKnowledge: async (_req, check, scope) => {
+        await check?.();
+        checks.push(scope ?? 'source');
+        return accountAllowed && (scope === 'conversation' || knowledgeAllowed);
+      },
       sessions,
       send: fetch,
       protocol: (req) => Number(req.get('X-LibreChat-Generation-Protocol')),
@@ -492,6 +570,7 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     await mongo?.stop();
   });
   beforeEach(async () => {
+    reviewedText = 'Reviewed';
     next();
     calls.length = 0;
     projectLimit = 128;
@@ -512,6 +591,11 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     settleOnAbort = false;
     startOverride = undefined;
     denied = false;
+    knowledgeAllowed = true;
+    accountAllowed = true;
+    revokeAccountAt = 0;
+    checks.length = 0;
+    revokeKnowledgeAt = 0;
     denyStatus = replaceStatus = 0;
     oversize = false;
     jest.spyOn(enterpriseAccess, 'employeeAppContext').mockReturnValue({ origin, token });
@@ -799,42 +883,537 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     expect((await project('view', { conversation: view.conversation_id })).status).toBe(200);
   });
 
-  it.each(['history', 'resume', 'status', 'created', 'final', 'replaced'])(
-    're-checks project authority after Mongo before %s delivery',
-    async (action) => {
-      view.project_chat = true;
-      expect((await post(path, { ...send, mtProject })).status).toBe(200);
-      denyStatus = action === 'history' ? 1 : 2;
-      if (action === 'final') denyStatus = 3;
-      if (action === 'replaced') {
-        denyStatus = 0;
-        replaceStatus = 2;
-      }
-      let result: Response;
-      if (action === 'history') result = await fetch(origin + '/messages/' + view.conversation_id);
-      else if (action === 'status') result = await get('/status/' + view.conversation_id);
-      else result = await get(stream() + (action === 'resume' ? '&resume=true' : ''));
-      if (action === 'final') {
-        // A prior authorized created packet may already be in flight. The
-        // failure closes the stream without delivering any assistant bytes.
-        const reader = result.body!.getReader();
-        let text = '';
-        await expect(
-          (async () => {
-            while (true) {
-              const row = await reader.read();
-              if (row.done) return;
-              text += new TextDecoder().decode(row.value);
-            }
-          })(),
-        ).rejects.toThrow();
-        expect(text).not.toMatch(/Reviewed|final/);
-        return;
-      }
-      expect(result.status).toBe(action === 'replaced' ? 503 : 403);
-      expect(await result.text()).not.toMatch(/First|Reviewed/);
+  it.each(
+    ['history', 'resume', 'status', 'created', 'final', 'replaced', 'unverified'].flatMap(
+      (action) => [
+        { action, scope: 'project' },
+        { action, scope: 'knowledge' },
+        ...(['replaced', 'unverified'].includes(action)
+          ? []
+          : [
+              { action, scope: 'LC MCP USE' },
+              { action, scope: 'LC account' },
+            ]),
+      ],
+    ),
+  )('re-checks $scope authority after Mongo before $action delivery', async ({ action, scope }) => {
+    if (scope !== 'project') view.knowledge_chat = true;
+    else view.project_chat = true;
+    expect(
+      (await post(path, scope !== 'project' ? knowledge : { ...send, mtProject })).status,
+    ).toBe(200);
+    denyStatus = action === 'history' ? 1 : 2;
+    if (action === 'final') denyStatus = 3;
+    if (scope === 'LC MCP USE') {
+      revokeKnowledgeAt = denyStatus;
+      denyStatus = 0;
+    }
+    if (scope === 'LC account') {
+      revokeAccountAt = denyStatus;
+      denyStatus = 0;
+    }
+    if (action === 'unverified') {
+      denyStatus = 0;
+      wire = [view, final('Forged [E01]')];
+    }
+    if (action === 'replaced') {
+      denyStatus = 0;
+      replaceStatus = 2;
+    }
+    let result: Response;
+    if (action === 'history') result = await fetch(origin + '/messages/' + view.conversation_id);
+    else if (action === 'status') result = await get('/status/' + view.conversation_id);
+    else result = await get(stream() + (action === 'resume' ? '&resume=true' : ''));
+    if (scope === 'LC MCP USE' && (action === 'history' || action === 'status')) {
+      expect(knowledgeAllowed).toBe(false);
+      expect(result.status).toBe(200);
+      expect(await result.text()).not.toMatch(/Reviewed|mtKnowledgeAnswer/);
+      return;
+    }
+    if (action === 'final' || action === 'unverified') {
+      // A prior authorized created packet may already be in flight. The
+      // failure closes the stream without delivering any assistant bytes.
+      const reader = result.body!.getReader();
+      let text = '';
+      await expect(
+        (async () => {
+          while (true) {
+            const row = await reader.read();
+            if (row.done) return;
+            text += new TextDecoder().decode(row.value);
+          }
+        })(),
+      ).rejects.toThrow();
+      expect(text).not.toMatch(/Reviewed|final|Forged|E01/);
+      const rows = await mongoose.models.Message.collection
+        .find({ conversationId: view.conversation_id })
+        .toArray();
+      expect(JSON.stringify(rows)).not.toMatch(/First|Reviewed|Forged|E01/);
+      return;
+    }
+    expect(result.status).toBe(action === 'replaced' ? 503 : 403);
+    expect(await result.text()).not.toMatch(/First|Reviewed/);
+  });
+  it('rejects a missing, unsolicited, mixed or unreviewed knowledge snapshot before creating the first anchor', async () => {
+    expect((await post(path, knowledge)).status).toBe(503);
+    view.knowledge_chat = true;
+    expect((await post(path, send)).status).toBe(503);
+    view.project_chat = true;
+    expect((await post(path, knowledge)).status).toBe(503);
+    delete view.project_chat;
+    view.assistant.text = 'Unreviewed';
+    const result = await post(path, knowledge);
+    expect(result.status).toBe(503);
+    expect(await result.text()).not.toMatch(/First|Unreviewed/);
+    const filter = { conversationId: view.conversation_id };
+    expect(await mongoose.models.Conversation.exists(filter)).toBeNull();
+    expect(await mongoose.models.Message.exists(filter)).toBeNull();
+    expect(calls.some((c) => c.op === 'projected')).toBe(false);
+  });
+
+  it('blocks opting an existing text chat into knowledge before the start request', async () => {
+    expect((await post(path, send)).status).toBe(200);
+    await (await get(stream())).text();
+    const follow = {
+      ...knowledge,
+      conversationId: view.conversation_id,
+      parentMessageId: view.assistant.message_id,
+      clientRequestId: 'follow',
+    };
+    expect((await post(path, follow)).status).toBe(409);
+    expect(calls.filter((c) => c.op === 'start')).toHaveLength(1);
+  });
+
+  it.each([true, false])(
+    'keeps the authenticated source list private through delivery (auto=%s)',
+    async (autoMcp) => {
+      const source = 'approved-books';
+      const input = { ...send, ephemeralAgent: autoMcp ? { autoMcp } : { mcp: [source] } };
+      view.knowledge_chat = true;
+      view.source_servers = [source];
+      const start = await post(path, input);
+      expect(start.status).toBe(200);
+      expect(await start.text()).not.toContain(source);
+      checks.length = 0;
+      const answer = await (await get(stream())).text();
+      expect(answer).toContain('Reviewed');
+      expect(answer).not.toMatch(/source_servers|approved-books/);
+      expect(checks).toContainEqual({ servers: [source] });
+      const entries = await mongoose.models.Message.collection
+        .find({ conversationId: view.conversation_id })
+        .toArray();
+      expect(JSON.stringify(entries)).not.toMatch(/source_servers|approved-books/);
     },
   );
+
+  it('rejects a mismatched first source list before creating the projection', async () => {
+    view.knowledge_chat = true;
+    view.source_servers = ['another'];
+    expect((await post(path, { ...send, ephemeralAgent: { mcp: ['chosen'] } })).status).toBe(503);
+    expect(
+      await mongoose.models.Conversation.exists({ conversationId: view.conversation_id }),
+    ).toBeNull();
+  });
+
+  it('denies an unavailable knowledge scope before dispatch, including a same-key retry', async () => {
+    view.knowledge_chat = true;
+    knowledgeAllowed = false;
+    expect((await post(path, knowledge)).status).toBe(403);
+    expect(calls).toHaveLength(0);
+    knowledgeAllowed = true;
+    expect((await post(path, knowledge)).status).toBe(200);
+    const count = calls.length;
+    knowledgeAllowed = false;
+    expect((await post(path, knowledge)).status).toBe(403);
+    expect(calls).toHaveLength(count);
+  });
+
+  it('refreshes a running knowledge chat without a search grant and stops only its exact generation', async () => {
+    view.knowledge_chat = true;
+    expect((await post(path, knowledge)).status).toBe(200);
+    knowledgeAllowed = false;
+    const conversationId = view.conversation_id;
+    const count = calls.length;
+    accountAllowed = false;
+    expect((await fetch(origin + '/messages/' + conversationId)).status).toBe(403);
+    expect(calls).toHaveLength(count);
+    accountAllowed = true;
+    checks.length = 0;
+    const history = await fetch(origin + '/messages/' + conversationId);
+    expect(history.status).toBe(200);
+    expect(await history.json()).toEqual([
+      expect.objectContaining({ text: 'First', isCreatedByUser: true }),
+    ]);
+    const status = await get('/status/' + conversationId);
+    expect(status.status).toBe(200);
+    const control = await status.json();
+    expect(control).toMatchObject({
+      active: true,
+      streamId: conversationId,
+      createdAt: view.generation_created_at,
+      aggregatedContent: [],
+      resumeState: { aggregatedContent: [], runSteps: [] },
+    });
+    expect(JSON.stringify(control)).not.toMatch(/Reviewed|mtKnowledgeAnswer/);
+    expect(checks).toEqual(['conversation', 'conversation', 'conversation', 'conversation']);
+    expect((await get(stream())).status).toBe(403);
+    expect((await get(stream() + '&resume=true')).status).toBe(403);
+    expect(calls.some((c) => c.op === 'events')).toBe(false);
+    expect((await post(path, knowledge)).status).toBe(403);
+    expect(calls.filter((c) => c.op === 'start')).toHaveLength(1);
+    const abort = (generationCreatedAt: number) =>
+      post('/abort', { conversationId, generationCreatedAt });
+    expect((await abort(control.createdAt - 1)).status).toBe(409);
+    expect(calls.some((c) => c.op === 'abort')).toBe(false);
+    const stopped = await abort(control.createdAt);
+    expect(stopped.status).toBe(200);
+    expect(calls[calls.length - 1]).toEqual({
+      op: 'abort',
+      payload: {
+        conversation_id: conversationId,
+        generation_id: view.generation_id,
+        generation_created_at: control.createdAt,
+      },
+    });
+    expect(checks[checks.length - 1]).toBe('conversation');
+    const removed = await fetch(origin + '/convos', {
+      method: 'DELETE',
+      body: JSON.stringify({ arg: { conversationId } }),
+      headers: { 'Content-Type': 'application/json' },
+    });
+    expect(await removed.json()).toEqual({ arg: { conversationId } });
+    expect(calls[calls.length - 1]?.op).toBe('delete');
+  });
+
+  it.each([
+    { failure: 'owner', expected: 404 },
+    { failure: 'LC account', expected: 403 },
+    { failure: 'MT', expected: 403 },
+    { failure: 'partial answer', expected: 503 },
+  ])(
+    'keeps running controls closed on mismatched $failure after loss of search permission',
+    async ({ failure, expected }) => {
+      view.knowledge_chat = true;
+      expect((await post(path, knowledge)).status).toBe(200);
+      knowledgeAllowed = false;
+      const conversationId = view.conversation_id;
+      if (failure === 'owner') {
+        const result = await mongoose.models.Conversation.collection.updateOne(
+          { conversationId },
+          { $set: { user: randomUUID() } },
+        );
+        expect(result.modifiedCount).toBe(1);
+      } else if (failure === 'LC account') accountAllowed = false;
+      else if (failure === 'MT') denied = true;
+      else view.assistant.text = 'Unreviewed [E01]';
+      for (const result of [
+        await fetch(origin + '/messages/' + conversationId),
+        await get('/status/' + conversationId),
+        await post('/abort', { conversationId, generationCreatedAt: view.generation_created_at }),
+      ]) {
+        expect(result.status).toBe(expected);
+        expect(await result.text()).not.toMatch(/First|Reviewed|Unreviewed|E01|private/);
+      }
+      expect(calls.some((c) => c.op === 'abort' || c.op === 'events')).toBe(false);
+    },
+  );
+
+  it('retains the preceding published reply during a revoked follow-up and rejects an extra current reply', async () => {
+    view.knowledge_chat = true;
+    expect((await post(path, knowledge)).status).toBe(200);
+    expect(await (await get(stream())).text()).toContain('Reviewed');
+    const previous = view;
+    const conversationId = previous.conversation_id;
+    const parentMessageId = previous.assistant.message_id;
+    next('Follow up', parentMessageId);
+    view.knowledge_chat = true;
+    const follow = {
+      ...knowledge,
+      conversationId,
+      parentMessageId,
+      clientRequestId: 'follow',
+      text: view.user.text,
+    };
+    expect((await post(path, follow)).status).toBe(200);
+    const messages = [
+      { ...previous.user, role: 'user' },
+      {
+        ...previous.assistant,
+        role: 'assistant',
+        status: 'completed',
+        parent_message_id: previous.user.message_id,
+        model_id: previous.model,
+      },
+      { ...view.user, role: 'user' },
+    ];
+    historyOverride = { snapshot: view, anchor_pending: false, messages };
+    knowledgeAllowed = false;
+    const history = await fetch(origin + '/messages/' + conversationId);
+    expect(history.status).toBe(200);
+    expect(await history.json()).toEqual([
+      expect.objectContaining({ text: 'First' }),
+      expect.objectContaining({ text: 'Reviewed', mtKnowledgeAnswer: true }),
+      expect.objectContaining({ text: 'Follow up' }),
+    ]);
+    messages.push({
+      ...view.assistant,
+      role: 'assistant',
+      text: 'Unreviewed [E01]',
+      status: 'completed',
+      parent_message_id: view.user.message_id,
+      model_id: view.model,
+    });
+    const invalid = await fetch(origin + '/messages/' + conversationId);
+    expect(invalid.status).toBe(503);
+    expect(await invalid.text()).not.toMatch(/First|Reviewed|Unreviewed|E01/);
+    expect((await get(stream() + '&resume=true')).status).toBe(403);
+    expect(calls.filter((c) => c.op === 'events')).toHaveLength(1);
+  });
+
+  it.each(['failed', 'interrupted'] as const)(
+    'restores only the empty %s placeholder after knowledge is withdrawn',
+    async (outcome) => {
+      view.knowledge_chat = true;
+      expect((await post(path, knowledge)).status).toBe(200);
+      state = 'settled';
+      view = { ...view, status: outcome, public_seq: 1 };
+      knowledgeAllowed = false;
+      const url = origin + '/messages/' + view.conversation_id;
+      const history = await fetch(url);
+      expect(history.status).toBe(200);
+      const rows = await history.json();
+      expect(rows).toHaveLength(2);
+      expect(rows[1]).toMatchObject({
+        text: '',
+        content: [],
+        error: outcome === 'failed',
+        unfinished: true,
+      });
+      expect(rows[1]).not.toHaveProperty('mtKnowledgeAnswer');
+      expect((await get(stream() + '&resume=true')).status).toBe(403);
+      expect(calls.some((c) => c.op === 'events')).toBe(false);
+      view.assistant.text = 'Unreviewed [E01]';
+      const invalid = await fetch(url);
+      expect(invalid.status).toBe(503);
+      expect(await invalid.text()).not.toMatch(/First|Unreviewed|E01/);
+    },
+  );
+
+  it('retains published text without a new knowledge grant, never SSE or a new search', async () => {
+    view.knowledge_chat = true;
+    expect((await post(path, knowledge)).status).toBe(200);
+    expect(await (await get(stream())).text()).toContain('Reviewed');
+    const conversationId = view.conversation_id;
+    const events = calls.filter((c) => c.op === 'events').length;
+    knowledgeAllowed = false;
+    checks.length = 0;
+    const response = await fetch(origin + '/messages/' + conversationId);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Reviewed');
+    expect((await get('/status/' + conversationId)).status).toBe(200);
+    expect(checks).toEqual(['conversation', 'conversation', 'conversation']);
+    expect((await get(stream() + '&resume=true')).status).toBe(403);
+    expect(calls.filter((c) => c.op === 'events')).toHaveLength(events);
+    expect((await post(path, knowledge)).status).toBe(403);
+    expect(calls.filter((c) => c.op === 'start')).toHaveLength(1);
+    revokeAccountAt = calls.filter((c) => c.op === 'status').length + 1;
+    const revokedHistory = await fetch(origin + '/messages/' + conversationId);
+    expect(revokedHistory.status).toBe(403);
+    expect(await revokedHistory.text()).not.toMatch(/First|Reviewed/);
+    expect((await get('/status/' + conversationId)).status).toBe(403);
+  });
+
+  it('allows a protected text follow-up then requires a new grant to search again', async () => {
+    view.knowledge_chat = true;
+    expect((await post(path, knowledge)).status).toBe(200);
+    expect(await (await get(stream())).text()).toContain('Reviewed');
+    const conversationId = view.conversation_id;
+    const parentMessageId = view.assistant.message_id;
+    next('Discuss', parentMessageId);
+    view.knowledge_chat = true;
+    view.knowledge_text_only = true;
+    knowledgeAllowed = false;
+    checks.length = 0;
+    const follow = {
+      ...send,
+      text: 'Discuss',
+      conversationId,
+      parentMessageId,
+      clientRequestId: 'off-1',
+    };
+    expect((await post(path, { ...follow, mtAttachmentIds: fileIds })).status).toBe(409);
+    expect((await post(path, { ...follow, mtProject })).status).toBe(409);
+    accountAllowed = false;
+    expect((await post(path, follow)).status).toBe(403);
+    accountAllowed = true;
+    expect((await post(path, follow)).status).toBe(200);
+    const starts = calls.filter((c) => c.op === 'start');
+    expect(starts[starts.length - 1].payload).toEqual(command(follow));
+    expect((await get('/status/' + conversationId)).status).toBe(200);
+    const answer = await (await get(stream())).text();
+    expect(answer).toContain('Reviewed');
+    expect(answer).not.toContain('mtKnowledgeAnswer');
+    expect(new Set(checks)).toEqual(new Set(['conversation']));
+    const nextParent = view.assistant.message_id;
+    next('Search', nextParent);
+    view.knowledge_chat = true;
+    const again = {
+      ...knowledge,
+      text: 'Search',
+      conversationId,
+      parentMessageId: nextParent,
+      clientRequestId: 'on-2',
+    };
+    expect((await post(path, again)).status).toBe(403);
+    expect(calls.filter((c) => c.op === 'start')).toHaveLength(2);
+    knowledgeAllowed = true;
+    expect((await post(path, again)).status).toBe(200);
+    expect(await (await get(stream())).text()).toContain('mtKnowledgeAnswer');
+    const messages = await mongoose.models.Message.collection.find({ conversationId }).toArray();
+    expect(messages.map((m) => m.text)).toEqual(Array(6).fill('[Knowledge chat]'));
+  });
+
+  it('rejects a text-only first turn and a text-only switch between status and stream', async () => {
+    view.knowledge_text_only = true;
+    expect((await post(path, send)).status).toBe(503);
+    view.knowledge_chat = true;
+    expect((await post(path, knowledge)).status).toBe(503);
+    delete view.knowledge_text_only;
+    expect((await post(path, knowledge)).status).toBe(200);
+    expect(await (await get(stream())).text()).toContain('Reviewed');
+    const parentMessageId = view.assistant.message_id;
+    next('Follow', parentMessageId);
+    view.knowledge_chat = true;
+    view.knowledge_text_only = true;
+    expect(
+      (
+        await post(path, {
+          ...send,
+          conversationId: view.conversation_id,
+          text: 'Follow',
+          parentMessageId,
+          clientRequestId: 'off-1',
+        })
+      ).status,
+    ).toBe(200);
+    wire = [{ ...view, knowledge_text_only: undefined }, final('Unverified')];
+    const replay = await get(stream() + '&resume=true');
+    expect(replay.status).toBe(503);
+    expect(await replay.text()).not.toMatch(/Unverified|Follow/);
+  });
+
+  it('never applies the knowledge check to a plain turn', async () => {
+    knowledgeAllowed = false;
+    expect((await post(path, send)).status).toBe(200);
+    expect((await get('/status/' + view.conversation_id)).status).toBe(200);
+    expect((await get(stream())).status).toBe(200);
+    expect((await fetch(origin + '/messages/' + view.conversation_id)).status).toBe(200);
+  });
+
+  it('marks only the checked assistant, never changes citation bytes, and never stores the marker', async () => {
+    reviewedText = '答复 [来源 E01 · 合成规定](/api/v1/knowledge/citations/all/snap-all/1)';
+    view.knowledge_chat = true;
+    view.user.text = reviewedText;
+    wire = [view, final(reviewedText)];
+    const first = await post(path, { ...knowledge, text: reviewedText });
+    expect(first.status).toBe(200);
+    expect(await first.text()).not.toContain('mtKnowledgeAnswer');
+    const events = (await (await get(stream())).text())
+      .split('\n')
+      .filter((line) => line.startsWith('data: '))
+      .map((line) => JSON.parse(line.slice('data: '.length)));
+    expect(events).toHaveLength(2);
+    expect(events[0].message).not.toHaveProperty('mtKnowledgeAnswer');
+    expect(events[1].requestMessage).not.toHaveProperty('mtKnowledgeAnswer');
+    expect(events[1].responseMessage).toMatchObject({
+      mtKnowledgeAnswer: true,
+      text: reviewedText,
+      content: [{ type: 'text', text: reviewedText }],
+    });
+    const restored = await fetch(origin + '/messages/' + view.conversation_id);
+    expect(restored.status).toBe(200);
+    expect(await restored.json()).toEqual([events[1].requestMessage, events[1].responseMessage]);
+    const rows = await mongoose.models.Message.collection
+      .find({ conversationId: view.conversation_id })
+      .toArray();
+    expect(rows).toHaveLength(2);
+    expect(JSON.stringify(rows)).not.toMatch(/mtKnowledgeAnswer|来源|citations/);
+  });
+
+  it('holds unreviewed deltas and keeps both knowledge turns out of the LC database', async () => {
+    view.knowledge_chat = true;
+    const first = await post(path, knowledge);
+    expect(first.status).toBe(200);
+    expect(await first.text()).not.toMatch(/First|Reviewed|mt_knowledge/);
+    wire = [
+      view,
+      { type: 'delta', generation_id: view.generation_id, public_seq: 1, text: 'Unreviewed [E01]' },
+      { ...final('Reviewed'), public_seq: 2 },
+    ];
+    const output = await (await get(stream())).text();
+    expect(output).toContain('Reviewed');
+    expect(output).toContain('"mtKnowledgeChat":true');
+    expect(output).not.toMatch(/Unreviewed|E01/);
+    const filter = { conversationId: view.conversation_id };
+    const restored = await fetch(origin + '/messages/' + view.conversation_id);
+    expect(restored.status).toBe(200);
+    expect(await restored.text()).toContain('Reviewed');
+    expect((await post(path, knowledge)).status).toBe(200);
+    const starts = calls.filter((c) => c.op === 'start');
+    expect(starts.map((c) => c.payload)).toEqual([command(knowledge), command(knowledge)]);
+    expect(calls.filter((c) => c.op === 'projected')).toHaveLength(1);
+    const parent = view.assistant.message_id;
+    next('Follow up', parent);
+    view.knowledge_chat = true;
+    const follow = {
+      ...knowledge,
+      ...filter,
+      parentMessageId: parent,
+      clientRequestId: 'turn-next',
+      text: view.user.text,
+    };
+    expect(
+      (
+        await post(path, {
+          ...follow,
+          ephemeralAgent: { autoMcp: false },
+          mtAttachmentIds: fileIds,
+        })
+      ).status,
+    ).toBe(409);
+    expect(calls.filter((c) => c.op === 'start')).toHaveLength(2);
+    expect((await post(path, follow)).status).toBe(200);
+    expect(await (await get(stream())).text()).toContain('Reviewed');
+    const messages = await mongoose.models.Message.collection.find(filter).toArray();
+    const conversation = await mongoose.models.Conversation.collection.findOne(filter);
+    expect(conversation).toMatchObject({ title: 'Knowledge chat', mtKnowledgeChat: true });
+    expect(messages.map((m) => m.text)).toEqual(Array(4).fill('[Knowledge chat]'));
+    expect(JSON.stringify([messages, conversation])).not.toMatch(
+      /First|Follow up|Unreviewed|Reviewed|E01/,
+    );
+  });
+
+  it('never downgrades protected history or a resuming stream to plain content', async () => {
+    view.knowledge_chat = true;
+    expect((await post(path, knowledge)).status).toBe(200);
+    wire = [{ ...view, knowledge_chat: undefined }, final('Unreviewed')];
+    const streamResult = await get(stream() + '&resume=true');
+    expect(streamResult.status).toBe(503);
+    expect(await streamResult.text()).not.toMatch(/First|Unreviewed/);
+    delete view.knowledge_chat;
+    for (const result of [
+      await fetch(origin + '/messages/' + view.conversation_id),
+      await get('/status/' + view.conversation_id),
+    ]) {
+      expect(result.status).toBe(503);
+      expect(await result.text()).not.toMatch(/First|Reviewed/);
+    }
+    const messages = await mongoose.models.Message.collection
+      .find({ conversationId: view.conversation_id })
+      .toArray();
+    expect(messages.map((m) => m.text)).toEqual(['[Knowledge chat]']);
+  });
+
   it.each([false, true])(
     'keeps all project content outside Mongo and supports explicit follow-up selection=%s',
     async (select) => {

@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createMethods, createModels } from '@librechat/data-schemas';
+import { createMethods, createModels, getTenantId, getUserId } from '@librechat/data-schemas';
 import type { OpenIDFamilyStorage } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { Server } from 'node:http';
@@ -84,7 +84,10 @@ describe('employee session proofs over the private publisher socket', () => {
   const find = jest.fn<ReturnType<OpenIDFamilyStorage['findOpenIDFamily']>, [typeof key]>();
   const getConfig = async () => config;
 
-  function service(files?: EmployeeFileStore) {
+  function service(
+    files?: EmployeeFileStore,
+    sources?: NonNullable<Parameters<typeof createEmployeeSessions>[0]['sources']>,
+  ) {
     family = createOpenIDFamilyService({
       db,
       getConfig,
@@ -101,7 +104,7 @@ describe('employee session proofs over the private publisher socket', () => {
           lastRefreshedAt: Date.now(),
         }),
     });
-    const next = createEmployeeSessions({ socketPath, getConfig, family, find, files });
+    const next = createEmployeeSessions({ socketPath, getConfig, family, find, files, sources });
     if (!next) throw new Error('missing publisher socket');
     return next;
   }
@@ -313,6 +316,26 @@ describe('employee session proofs over the private publisher socket', () => {
       claim: { op: 'claim', receipt: proof.receipt, requestHash: hash('/turn', '{}') },
     };
   }
+
+  it('intersects native sources with the request on every bound family check', async () => {
+    const binding = { ...identity, expiresAtMs: lifetime.getTime() };
+    const request = { op: 'checkChatSources', binding, servers: ['a', 'b'] };
+    expect(await post(request)).toEqual(rejected);
+    let native = ['a', 'other'];
+    sessions = service(undefined, async (user) => {
+      expect(user.appUserId).toBe(identity.appUserId);
+      expect(getTenantId()).toBe(identity.tenantId);
+      expect(getUserId()).toBe(identity.appUserId);
+      return native;
+    });
+    expect((await post(request)).data).toEqual({ ok: true, online: false, servers: ['a'] });
+    native = [];
+    expect((await post(request)).data).toEqual({ ok: true, online: false, servers: [] });
+    expect(await post({ ...request, servers: ['a', 'a'] })).toEqual(rejected);
+    expect(await post({ ...request, binding: { ...binding, appUserId: 'other' } })).toEqual(
+      rejected,
+    );
+  });
 
   it('keeps a delegated read offline even with a live connection, across restart and renewal', async () => {
     const { claim, abort } = await pending();

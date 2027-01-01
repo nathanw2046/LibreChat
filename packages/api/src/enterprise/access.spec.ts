@@ -22,6 +22,52 @@ describe('MT enterprise authorization', () => {
     const access = createEnterpriseAccess();
     expect(await access.allows('mcp', 'equipment')).toBe(true);
   });
+  it('rechecks the exact knowledge grant without reusing or altering discovery decisions', async () => {
+    const server = 'https://mt.example/api/v1/integrations/librechat/knowledge/mcp';
+    const publish = (extra = {}) =>
+      access.loadConfig({
+        enterpriseAccess: { ...config, mcpServers: { mt_knowledge: 'kb', ...extra } },
+        mcpServers: { mt_knowledge: { url: server } },
+      });
+    const request = jest.fn(async () => Response.json({ resource_ids: ['kb'] }));
+    const access = createEnterpriseAccess(request);
+    publish();
+    const local = jest.fn(async () => true);
+    const check = () => access.authorizeChatKnowledge('alice', 'kb', server, local);
+    expect(await check()).toBe(false);
+    await new Promise<void>((resolve, reject) =>
+      access.run(user('alice'), () => {
+        (async () => {
+          expect(await access.allows('mcp', 'mt_knowledge', 'alice')).toBe(true);
+          expect(await access.authorizeChatKnowledge('bob', 'kb', server, local)).toBe(false);
+          expect(await access.authorizeChatKnowledge('alice', 'other', server, local)).toBe(false);
+          expect(await access.authorizeChatKnowledge('alice', 'kb', server + '/other', local)).toBe(
+            false,
+          );
+          expect(request).toHaveBeenCalledTimes(1);
+          request.mockResolvedValueOnce(Response.json({ resource_ids: [] }));
+          expect(await check()).toBe(false);
+          expect(local).not.toHaveBeenCalled();
+          expect(await access.allows('mcp', 'mt_knowledge', 'alice')).toBe(true);
+          expect(request).toHaveBeenCalledTimes(2);
+          expect(await check()).toBe(true);
+          request.mockImplementationOnce(async () => {
+            publish();
+            return Response.json({ resource_ids: ['kb'] });
+          });
+          expect(await check()).toBe(false);
+          expect(local).toHaveBeenCalledTimes(1);
+          local.mockImplementationOnce(async () => {
+            publish();
+            return true;
+          });
+          expect(await check()).toBe(false);
+          publish({ other: 'kb' });
+          expect(await check()).toBe(false);
+        })().then(resolve, reject);
+      }),
+    );
+  });
   it('isolates simultaneous people and memoizes only within one request', async () => {
     const request = jest.fn(
       async (_url: string, options: RequestInit) =>

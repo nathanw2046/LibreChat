@@ -171,6 +171,7 @@ export interface Gateway {
   configure(config?: Settings, servers?: Record<string, unknown>): void;
   protects(name: string, url?: string): boolean;
   servers(config?: Record<string, unknown> | null): Record<string, ParsedServerConfig>;
+  chatDestinationsAllowed(domains?: string[] | null, addresses?: string[] | null): Promise<boolean>;
   authorize(
     servers: Record<string, ParsedServerConfig>,
     userId: string,
@@ -334,6 +335,20 @@ export function createGateway(
       if (placeholder(entry, endpoint)) result[name] = { ...entry, source: 'yaml' };
     }
     return result;
+  }
+
+  /** Policy-only check for the private publisher. No request credentials or transport grants. */
+  async function chatDestinationsAllowed(domains?: string[] | null, addresses?: string[] | null) {
+    const active = settings;
+    const url = mcpGatewayInternalEndpoint();
+    return (
+      !!active &&
+      !!url &&
+      !!endpoint &&
+      (await isMCPDomainAllowed({ url: endpoint }, domains, addresses)) &&
+      (url === endpoint || (await isMCPDomainAllowed({ url }, domains, addresses))) &&
+      active === settings
+    );
   }
 
   /** The public placeholder and private MT route must both pass this principal's policy. */
@@ -604,6 +619,7 @@ export function createGateway(
   return {
     configure,
     protects,
+    chatDestinationsAllowed,
     servers,
     authorize,
     list,

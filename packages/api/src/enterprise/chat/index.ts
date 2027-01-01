@@ -3,12 +3,15 @@ import type { Request, Response, RequestHandler } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { RateLimitInfo } from 'express-rate-limit';
 import type { EmployeeSessions } from '../employeeSession';
+import type { AuthorizeKnowledge } from './knowledge';
 import type { ProjectionStore } from './store';
 import type { Generation } from './contract';
 import {
   active,
   cancelled,
   checkSnapshot,
+  isControlled,
+  knowledgeScope,
   command,
   endpoint,
   generation,
@@ -34,7 +37,9 @@ import { transport } from './transport';
 import { subscribe } from './stream';
 
 type Host = {
+  sources?: boolean;
   db: ProjectionStore;
+  authorizeKnowledge?: AuthorizeKnowledge;
   sessions?: EmployeeSessions;
   protocol: (req: Request) => number;
   send: typeof fetch;
@@ -138,7 +143,7 @@ export function createWebChat(
     async (req: ChatRequest, res, next) => {
       res.set('Cache-Control', 'no-store');
       res.set('X-LibreChat-Generation-Protocol', '2');
-      const api = transport(req, res, host.sessions, host.send);
+      const api = transport(req, res, host.sessions, host.send, host.authorizeKnowledge);
       const json = (body: object) => res.json({ ...body, generationProtocolVersion: 2 });
       try {
         if (!req.user?.id || req._isAgentTrigger) throw new PortalError(403, 'CHAT_ACCESS_DENIED');
@@ -195,6 +200,15 @@ export function createWebChat(
                 throw new PortalError(409, 'GENERATION_REPLACED');
               if (typeof expected === 'object') requireValid(!current.active);
               if (persist) await store.persist(current.snapshot, check);
+              // A refresh needs the current generation to stop it. Keep both
+              // controls bound to the live owner even if search was revoked.
+              if (current.snapshot.knowledge_chat) {
+                const control = operation === 'status' || operation === 'abort';
+                await api.checkKnowledge(
+                  check,
+                  knowledgeScope(current.snapshot, control ? 'read' : 'delivery'),
+                );
+              }
               return current;
             },
           );
@@ -216,7 +230,13 @@ export function createWebChat(
           ) {
             throw new PortalError(400, 'UNSUPPORTED_CHAT_POLICY');
           }
-          const input = command(req.body);
+          const input = command(req.body, host.sources === true);
+          const selection = input.targets[0].mcp;
+          if (selection.mode !== 'off') {
+            const names = selection.servers ?? [];
+            if (names.length === 1 && names[0] === 'mt_knowledge') await api.checkKnowledge();
+            else await api.checkKnowledge(undefined, { servers: names });
+          }
           await verifyPredecessor(api, store, input);
           try {
             await api.request('start', input, generation, async (view, check) => {
@@ -230,12 +250,9 @@ export function createWebChat(
                 else {
                   // Mark the conversation before replaying even a settled start.
                   // A downgraded status must never project an attachment turn as text.
-                  await store.anchor(
-                    conversationId,
-                    undefined,
-                    undefined,
-                    input.turn.file_ids ? true : undefined,
-                  );
+                  await store.anchor(conversationId, undefined, {
+                    attachment_chat: input.turn.file_ids ? true : undefined,
+                  });
                   if (view.state === 'settled')
                     requireValid(await latest(conversationId, true, view));
                 }
@@ -281,8 +298,8 @@ export function createWebChat(
             return;
           }
           const resume = resumeState(current.snapshot);
-          if (current.snapshot.project_chat || current.snapshot.attachment_chat)
-            await confirmControlled(api, current.snapshot);
+          if (isControlled(current.snapshot))
+            await confirmControlled(api, current.snapshot, 'read');
           json({
             active: true,
             streamId: parsed.data,

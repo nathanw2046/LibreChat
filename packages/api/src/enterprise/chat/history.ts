@@ -9,10 +9,13 @@ import {
   active,
   cancelled,
   checkSnapshot,
+  isControlled,
+  knowledgeScope,
   history,
   requireValid,
   status,
 } from './contract';
+import { reviewedKnowledgeAnswer } from './projection';
 
 type API = ReturnType<typeof transport>;
 type Store = ReturnType<typeof projection>;
@@ -33,10 +36,24 @@ export async function projectFirst(
     async (data, check) => {
       const snapshot = data.snapshot;
       checkSnapshot(snapshot, view);
+      const { mode, servers = [] } = input.targets[0].mcp;
+      const multiple = mode === 'manual' && (servers.length !== 1 || servers[0] !== 'mt_knowledge');
+      if (mode === 'auto' || multiple) {
+        requireValid(snapshot.source_servers);
+        if (multiple) {
+          requireValid(
+            snapshot.source_servers.length === servers.length &&
+              snapshot.source_servers.every((name) => servers.includes(name)),
+          );
+        }
+      } else {
+        requireValid(!snapshot.source_servers);
+      }
       requireValid(
         !input.conversation_id &&
           !input.turn.parent &&
           view.response_message_id &&
+          !!snapshot.knowledge_chat === (input.targets[0].mcp.mode !== 'off') &&
           !!snapshot.project_chat === !!input.project &&
           !!snapshot.attachment_chat === !!input.turn.file_ids &&
           snapshot.user.text === (input.turn.text || '请分析所附文件。') &&
@@ -66,18 +83,25 @@ export async function projectFirst(
 
 /** Re-authorize after the last projection write. Never deliver an answer
  * under a replacement generation or a downgraded public snapshot. */
-export async function confirmControlled(api: API, expected: Snapshot) {
+export async function confirmControlled(
+  api: API,
+  expected: Snapshot,
+  operation: 'read' | 'delivery' = 'delivery',
+) {
   await api.request(
     'status',
     { conversation_id: expected.conversation_id },
     status,
-    async (fresh) => {
+    async (fresh, check) => {
       requireValid('snapshot' in fresh);
       const current = fresh.snapshot;
       checkSnapshot(current, fresh);
       checkSnapshot(current, expected);
       requireValid(
-        current.project_chat === expected.project_chat &&
+        current.knowledge_chat === expected.knowledge_chat &&
+          JSON.stringify(current.source_servers) === JSON.stringify(expected.source_servers) &&
+          current.knowledge_text_only === expected.knowledge_text_only &&
+          current.project_chat === expected.project_chat &&
           current.attachment_chat === expected.attachment_chat &&
           fresh.active === (current.status === 'running') &&
           (fresh.active
@@ -94,6 +118,8 @@ export async function confirmControlled(api: API, expected: Snapshot) {
             : current.status === expected.status &&
               current.assistant.text === expected.assistant.text),
       );
+      if (current.knowledge_chat)
+        await api.checkKnowledge(check, knowledgeScope(expected, operation));
     },
   );
 }
@@ -106,7 +132,8 @@ export async function serveHistory(req: Request, res: Response, api: API, store:
     throw new PortalError(409, 'UNSUPPORTED_CHAT_REQUEST');
   }
   const { conversationId, messageId } = target.data;
-  await store.anchor(conversationId);
+  const anchor = await store.anchor(conversationId);
+  if (anchor.mtKnowledgeChat) await api.checkKnowledge(undefined, 'conversation');
   await api.request(
     'history',
     { conversation_id: conversationId },
@@ -115,9 +142,11 @@ export async function serveHistory(req: Request, res: Response, api: API, store:
       checkSnapshot(data.snapshot, { ...data.snapshot, conversation_id: conversationId });
       const all = await store.history(data, check);
       const messages = messageId ? all.filter((m) => m.messageId === messageId) : all;
-      if (data.snapshot.project_chat || data.snapshot.attachment_chat)
-        await confirmControlled(api, data.snapshot);
-      res.json(scoped ? messages : { messages, nextCursor: null });
+      if (isControlled(data.snapshot)) await confirmControlled(api, data.snapshot, 'read');
+      const delivered = data.snapshot.knowledge_chat
+        ? messages.map(reviewedKnowledgeAnswer)
+        : messages;
+      res.json(scoped ? delivered : { messages: delivered, nextCursor: null });
     },
   );
 }
@@ -128,12 +157,12 @@ export async function serveHistory(req: Request, res: Response, api: API, store:
 export async function verifyPredecessor(api: API, store: Store, input: ReturnType<typeof command>) {
   const { conversation_id, turn } = input;
   if (!conversation_id || !turn.parent) return;
-  const parent = await store.verifyParent(
-    conversation_id,
-    turn.parent.message_id,
-    !!input.project,
-    !!turn.file_ids,
-  );
+  const { parent, textOnly } = await store.verifyParent(conversation_id, turn.parent.message_id, {
+    selecting: !!input.project,
+    attaching: !!turn.file_ids,
+    knowledge: input.targets[0].mcp.mode !== 'off',
+  });
+  if (textOnly) await api.checkKnowledge(undefined, 'conversation');
   if (!parent) return;
   input.expected_predecessor_created_at = await api.request(
     'history',
@@ -209,7 +238,12 @@ export async function authorizeConversation(req: Request, api: API, store: Store
   if (metadata && /^\/update\/?$/.test(req.path)) {
     const parsed = id.safeParse(req.body?.arg?.conversationId);
     const existing = parsed.success && (await store.anchor(parsed.data));
-    if (!existing || existing.mtProjectChat || existing.mtAttachmentChat) {
+    if (
+      !existing ||
+      existing.mtKnowledgeChat ||
+      existing.mtProjectChat ||
+      existing.mtAttachmentChat
+    ) {
       throw new PortalError(409, 'UNSUPPORTED_CHAT_REQUEST');
     }
   }

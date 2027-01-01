@@ -32,6 +32,7 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     titleSetByUser: { type: Boolean },
     mtProjectChat: { type: Boolean, immutable: true },
+    mtKnowledgeChat: { type: Boolean, immutable: true },
     mtAttachmentChat: { type: Boolean },
     titleRevision: { type: Number },
     user: {
