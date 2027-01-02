@@ -13,6 +13,17 @@ import {
 import type { TEndpointsConfig, TStartupConfig } from 'librechat-data-provider';
 import type { ChatTurnsParams, TurnServices } from '@librechat/chat/react';
 import {
+  autoMcpConversation,
+  autoMcpPreference,
+  autoMcpEnabled,
+  hasScopedPrivateInput,
+  targetMcpMode,
+  isUnifiedMcp,
+  bindMcpLaunch,
+  hasManualMcpRecord,
+  manualMcp,
+} from '~/store/autoMcp';
+import {
   logger,
   requestChatFocus,
   markPasteSubmitted,
@@ -20,13 +31,6 @@ import {
   getRouteChatProjectId,
   isTemporaryConversation,
 } from '~/utils';
-import {
-  autoMcpConversation,
-  autoMcpPreference,
-  autoMcpEnabled,
-  hasScopedPrivateInput,
-  targetMcpMode,
-} from '~/store/autoMcp';
 import { chatKnowledgeChoice, chatKnowledgeScope } from '~/store/chatKnowledge';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
@@ -99,6 +103,8 @@ export default function useTurnServices({
   readiness.current = { config, addedConversation };
 
   const store = useStore();
+  const hasSpecs = !!config.modelSpecs?.length;
+  const unified = settings.mcpMode != null && isUnifiedMcp(settings.mcpMode);
   const privateInput = () =>
     hasScopedPrivateInput({
       userId: auth.user?.id,
@@ -106,15 +112,6 @@ export default function useTurnServices({
       personalProjectChoice: store.get(personalProjectChoice),
       chatAttachments: store.get(chatAttachments),
     });
-  const mcpMode = () =>
-    targetMcpMode(
-      canUseMcp ? (settings.mcpMode ?? 'off') : 'off',
-      index,
-      conversation,
-      config.modelSpecs,
-      privateInput() ||
-        (settings.mcpMode === 'opt-in' && !!(settings.isTemporary || settings.addedConversation)),
-    );
   /** The composer draft follows the conversation a submission launches; the package writes the
    *  launch just before it publishes the submission, and the subscription binds it inside that
    *  write. */
@@ -134,20 +131,33 @@ export default function useTurnServices({
         (conversation?.conversationId ?? Constants.NEW_CONVO) !== Constants.NEW_CONVO
       )
         return;
-      release = captureComposerDraft(index, Constants.NEW_CONVO).onAssignment(
-        (source, assigned) => {
-          const next = autoMcpConversation(`${id}:${assigned}`);
-          if (store.get(next) === null) {
-            store.set(next, store.get(autoMcpConversation(`${id}:${source}`)));
-          }
-        },
-      );
+      const draft = captureComposerDraft(index, Constants.NEW_CONVO);
+      const source = autoMcpConversation(`${id}:${Constants.NEW_CONVO}`);
+      const assign = (assigned: string) => {
+        const next = autoMcpConversation(`${id}:${assigned}`);
+        const choice = store.get(source);
+        if (choice === null || store.get(next) !== null) return;
+        if (unified && hasManualMcpRecord(store.get(manualMcp(id, assigned, hasSpecs)))) return;
+        store.set(next, choice);
+        if (unified) {
+          const picks = store.get(manualMcp(id, Constants.NEW_CONVO, hasSpecs));
+          if (picks?.length) store.set(manualMcp(id, assigned, hasSpecs), picks);
+        }
+      };
+      if (draft.registered) {
+        release = draft.onAssignment((_, assigned) => assign(assigned));
+      } else if (unified && store.get(source) !== null) {
+        // No private draft persistence. The capture still fences route and new-chat resets.
+        release = bindMcpLaunch(target, id, (assigned) => {
+          if (draft() && store.get(launched) === target) assign(assigned);
+        });
+      }
     });
     return () => {
       release?.();
       unsubscribe();
     };
-  }, [store, index, auth.user?.id, conversation?.conversationId]);
+  }, [store, index, auth.user?.id, conversation?.conversationId, hasSpecs, unified]);
 
   return {
     logger,
@@ -161,22 +171,20 @@ export default function useTurnServices({
       // Hosts without enterprise selection keep their native tool settings.
       if (settings.mcpMode == null) return existing;
       const id = auth.user?.id;
-      const mode = mcpMode();
+      const scoped = privateInput();
+      const mode = targetMcpMode(
+        canUseMcp && id?.trim() ? settings.mcpMode : 'off',
+        index,
+        conversation,
+        settings,
+        scoped,
+        key,
+      );
       const choiceKey = store.get(chatKnowledgeChoice);
       if (
         choiceKey &&
         canUseMcp &&
-        choiceKey ===
-          chatKnowledgeScope(
-            settings,
-            index,
-            key,
-            conversation,
-            id,
-            privateInput() ||
-              (settings.mcpMode === 'opt-in' &&
-                !!(settings.isTemporary || settings.addedConversation)),
-          )
+        choiceKey === chatKnowledgeScope(settings, index, key, conversation, id, scoped)
       ) {
         return { ...existing, autoMcp: false, mcp: ['mt_knowledge'] };
       }
@@ -189,21 +197,24 @@ export default function useTurnServices({
         delete copy.mcp;
         return copy;
       }
-      if (mode === 'manual') return { ...existing, autoMcp: false };
+      const picks = unified ? store.get(manualMcp(id, key, hasSpecs)) : existing?.mcp;
+      if (mode === 'manual') {
+        return { ...existing, autoMcp: false, mcp: picks ?? undefined };
+      }
       const snapshot = autoMcpConversation(`${id}:${key}`);
       const preference = store.get(autoMcpPreference(id));
       const choice = store.get(snapshot);
-      const manual = !!existing?.mcp?.length;
+      const manual = (unified && picks === null) || !!picks?.length;
       if (key === Constants.NEW_CONVO || choice === null) {
         store.set(snapshot, preference ?? (manual ? false : undefined));
       }
       const autoMcp = autoMcpEnabled(mode, key, choice, preference, manual);
-      if (mode === 'opt-in' && autoMcp) {
-        const copy = { ...existing, autoMcp };
-        delete copy.mcp;
-        return copy;
+      const copy = { ...existing, autoMcp };
+      if (unified) {
+        if (autoMcp || !picks?.length) delete copy.mcp;
+        else copy.mcp = picks;
       }
-      return { ...existing, autoMcp };
+      return copy;
     },
     getUserKey: getExpiry,
     getRouteProjectId: getRouteChatProjectId,

@@ -5,12 +5,15 @@ import { useRecoilState } from 'recoil';
 import { Constants, LocalStorageKeys } from 'librechat-data-provider';
 import type { MCPServerDefinition } from './useMCPServerManager';
 import { ephemeralAgentByConvoId, mcpValuesAtomFamily, mcpPinnedAtom } from '~/store';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { manualMcp, isUnifiedMcp } from '~/store/autoMcp';
 import { useGetStartupConfig } from '~/data-provider';
 import { setTimestamp } from '~/utils/timestamps';
 import { getModelSpec } from '~/utils';
 
 /** Sentinel in `interface.defaultPinnedTools` that pins the MCP dropdown to the prompt bar. */
 const MCP_PIN_KEYWORD = 'mcp';
+const empty: string[] = [];
 
 export function useMCPSelect({
   conversationId,
@@ -41,6 +44,12 @@ export function useMCPSelect({
   const configuredServers = useMemo(() => {
     return new Set(servers?.map((s) => s.serverName));
   }, [servers]);
+  const { auth, config, mcpMode } = useChatSettings();
+  const native = mcpMode == null || mcpMode === 'legacy';
+  const scoped =
+    mcpMode && isUnifiedMcp(mcpMode) && auth.user?.id && !specName
+      ? manualMcp(auth.user.id, key, !!config.modelSpecs?.length)
+      : null;
   /**
    * Whether the catalog has told us enough to forget a stale selection.
    *
@@ -53,7 +62,8 @@ export function useMCPSelect({
    * to localStorage: an empty catalog — still loading, or a degraded read — must
    * never be read as "the admin removed everything" and wipe the selection.
    */
-  const canPruneSelections = ownsChatSelection && (allServers ?? servers).length > 0;
+  const canPruneSelections =
+    (native || !!scoped) && ownsChatSelection && (allServers ?? servers).length > 0;
   const { data: startupConfig } = useGetStartupConfig();
   /**
    * Selections that survive pruning: what the dropdown offers, plus whatever the
@@ -82,7 +92,8 @@ export function useMCPSelect({
   const mcpAtomKey = isNewConvo && storageContextKey ? storageContextKey : key;
 
   const [isPinned, setIsPinned] = useAtom(mcpPinnedAtom);
-  const [mcpValues, setMCPValuesRaw] = useAtom(mcpValuesAtomFamily(mcpAtomKey));
+  const [values, setMCPValuesRaw] = useAtom(scoped ?? mcpValuesAtomFamily(mcpAtomKey));
+  const mcpValues = native || scoped ? (values ?? empty) : empty;
   const [ephemeralAgent, setEphemeralAgent] = useRecoilState(ephemeralAgentByConvoId(key));
   const hasAppliedDefaultPin = useRef(false);
 
@@ -133,13 +144,14 @@ export function useMCPSelect({
   /**
    * Mirror the ephemeral agent's MCP list into this instance's atom.
    *
-   * Every instance mirrors, owner or not: the action paths (`initializeServer`,
+   * Every native instance mirrors, owner or not: the action paths (`initializeServer`,
    * the revoke handler) build their next selection from `mcpValues`, so an
    * instance left unmirrored would write a stale list back through
    * `setMCPValues` — authenticating one server would drop another. Only the
    * pruning inside is owner-gated.
    */
   useEffect(() => {
+    if (!native) return;
     const mcps = ephemeralAgent?.mcp;
     if (Array.isArray(mcps) && mcps.length > 0) {
       const activeMcps = canPruneSelections ? mcps.filter((mcp) => retainedServers.has(mcp)) : mcps;
@@ -161,6 +173,7 @@ export function useMCPSelect({
       setMCPValuesRaw([]);
     }
   }, [
+    native,
     ephemeralAgent?.mcp,
     setEphemeralAgent,
     setMCPValuesRaw,
@@ -172,18 +185,19 @@ export function useMCPSelect({
   // Write timestamp when MCP values change
   useEffect(() => {
     const mcpStorageKey = `${LocalStorageKeys.LAST_MCP_}${mcpAtomKey}`;
-    if (mcpValues.length > 0) {
+    if (native && mcpValues.length > 0) {
       setTimestamp(mcpStorageKey);
     }
-  }, [mcpValues, mcpAtomKey]);
+  }, [native, mcpValues, mcpAtomKey]);
 
   /** Stable memoized setter with dual-write to environment key */
   const setMCPValues = useCallback(
     (value: string[]) => {
-      if (!Array.isArray(value)) {
+      if (!Array.isArray(value) || (!native && !scoped)) {
         return;
       }
       setMCPValuesRaw(value);
+      if (!native) return;
       setEphemeralAgent((prev) => {
         if (!isEqual(prev?.mcp, value)) {
           return { ...(prev ?? {}), mcp: value };
@@ -197,7 +211,7 @@ export function useMCPSelect({
         setTimestamp(envKey);
       }
     },
-    [setMCPValuesRaw, setEphemeralAgent, storageContextKey],
+    [native, scoped, setMCPValuesRaw, setEphemeralAgent, storageContextKey],
   );
 
   return {

@@ -10,6 +10,7 @@ import { personalProjectChoice } from '~/store/personalProject';
 import { getMCPConnectionView } from '~/hooks/MCP/connection';
 import { chatAttachments } from '~/store/chatAttachments';
 import usePaletteEntries from '../usePaletteEntries';
+import { chatMcpMode } from '~/store/autoMcp';
 
 /**
  * What the palette is offered, before it decides how to draw it. Every row here
@@ -19,8 +20,16 @@ import usePaletteEntries from '../usePaletteEntries';
 
 let mockMode: McpMode;
 let mockKnowledge: boolean;
+let mockTemporary = false;
+let mockComparing = false;
 jest.mock('~/Providers/ChatSettingsContext', () => ({
-  useChatSettings: () => ({ mcpMode: mockMode, knowledgeChat: mockKnowledge, config: {} }),
+  useChatSettings: () => ({
+    mcpMode: mockMode,
+    knowledgeChat: mockKnowledge,
+    isTemporary: mockTemporary,
+    addedConversation: mockComparing ? {} : null,
+    config: {},
+  }),
 }));
 
 let mockPermissions: Record<string, boolean>;
@@ -159,7 +168,13 @@ const entries = (agentId?: string | null) =>
       usePaletteEntries({
         conversationId: 'convo-1',
         agentId,
-        conversation: { endpoint: EModelEndpoint.openAI, agent_id: agentId ?? undefined },
+        conversation: {
+          conversationId: 'convo-1',
+          mtKnowledgeChat: true,
+          endpoint: 'MT Models' as EModelEndpoint,
+          model: 'model',
+          agent_id: agentId ?? undefined,
+        },
       }),
     {
       wrapper: stagedWrapper(),
@@ -173,6 +188,8 @@ describe('usePaletteEntries', () => {
   beforeEach(() => {
     mockMode = 'legacy';
     mockKnowledge = false;
+    mockTemporary = false;
+    mockComparing = false;
     mockPermissions = { ...allPermissions };
     mockMemoryAccess = true;
     mockUser = { id: 'menu', personalization: { memories: true } };
@@ -300,7 +317,7 @@ describe('usePaletteEntries', () => {
   });
 
   it('shows initial automatic selection only for an eligible main chat', () => {
-    mockMode = 'on-demand';
+    mockMode = chatMcpMode(true, true);
     const { result, rerender } = entries();
     expect(result.current.find((item) => item.key === 'builtin:auto-mcp')?.active).toBe(true);
     expect(keysOf(result)).not.toContain('mcp:github');
@@ -309,10 +326,66 @@ describe('usePaletteEntries', () => {
     rerender();
     expect(keysOf(result)).not.toContain('builtin:auto-mcp');
     expect(keysOf(result)).not.toContain('mcp:github');
-    mockMode = 'on-demand';
+    mockMode = chatMcpMode(true, true);
     mockPermissions[PermissionTypes.MCP_SERVERS] = false;
     rerender();
     expect(keysOf(result)).not.toContain('builtin:auto-mcp');
+  });
+
+  it('does not offer discovery outside the current ordinary target', () => {
+    mockMode = chatMcpMode(true, true);
+    mockUser = { id: 'first' };
+    const base = { endpoint: 'MT Models' as EModelEndpoint, model: 'model', conversationId: 'new' };
+    const { result, rerender } = renderHook(
+      (props: Parameters<typeof usePaletteEntries>[0]) => usePaletteEntries(props),
+      {
+        wrapper: stagedWrapper(),
+        initialProps: { index: 0, conversationId: 'new', conversation: base },
+      },
+    );
+    const automatic = () => result.current.find((item) => item.key === 'builtin:auto-mcp');
+    expect(automatic()?.active).toBe(true);
+    expect(localStorage.getItem('mt:auto-mcp:first')).toBeNull();
+    for (const overrides of [
+      { endpoint: EModelEndpoint.openAI },
+      { model: '' },
+      { spec: 'fixed' },
+      { chatProjectId: 'project' },
+      { conversationId: 'old' },
+      { isTemporary: true },
+      { assistant_id: 'saved' },
+      { agent_id: 'agent_saved' },
+      { mtProjectChat: true },
+      { mtAttachmentChat: true },
+    ] as const) {
+      const conversation = { ...base, ...overrides };
+      rerender({ index: 0, conversationId: conversation.conversationId, conversation });
+      expect(automatic()).toBeUndefined();
+      expect(keysOf(result)).not.toContain('mcp:github');
+    }
+    const props = { index: 0, conversationId: 'new', conversation: base };
+    rerender({ ...props, index: 1 });
+    expect(automatic()).toBeUndefined();
+    mockTemporary = true;
+    rerender(props);
+    expect(automatic()).toBeUndefined();
+    mockTemporary = false;
+    mockComparing = true;
+    rerender(props);
+    expect(automatic()).toBeUndefined();
+    mockComparing = false;
+    rerender(props);
+    expect(automatic()?.active).toBe(true);
+    act(() => automatic()!.onSelect());
+    expect(automatic()?.active).toBe(false);
+    expect(keysOf(result)).toContain('mcp:github');
+    mockUser = { id: 'second' };
+    rerender(props);
+    expect(automatic()?.active).toBe(true);
+    expect(keysOf(result)).not.toContain('mcp:github');
+    mockUser = { id: 'first' };
+    rerender(props);
+    expect(automatic()?.active).toBe(false);
   });
 
   it('auto mode hides manual MCP choices and switching off restores them', () => {
@@ -757,7 +830,7 @@ describe('usePaletteEntries', () => {
     });
 
     it('scopes private-input suppression of auto-mcp to matching viewer and conversation', () => {
-      mockMode = 'on-demand';
+      mockMode = chatMcpMode(true, true);
       const jotaiStore = createStore();
       const wrapper = ({ children }: { children: React.ReactNode }) => (
         <JotaiProvider store={jotaiStore}>
@@ -769,7 +842,12 @@ describe('usePaletteEntries', () => {
           () =>
             usePaletteEntries({
               conversationId: 'convo-1',
-              conversation: { endpoint: EModelEndpoint.openAI },
+              conversation: {
+                conversationId: 'convo-1',
+                mtKnowledgeChat: true,
+                endpoint: 'MT Models' as EModelEndpoint,
+                model: 'model',
+              },
             }),
           { wrapper },
         );

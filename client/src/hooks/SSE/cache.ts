@@ -23,7 +23,9 @@ import {
   streamStatusQueryKey,
   fetchConversationMessages,
 } from '~/data-provider';
+import { adoptMcpLaunch, isUnifiedMcp, targetMcpMode } from '~/store/autoMcp';
 import { transferFileSearchPreference } from '~/hooks/Files/search';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { fetchConvoSnapshot } from '~/utils/convos';
 
 /** Lists a generation as running before the active-job poll has seen it. */
@@ -46,6 +48,8 @@ export default function useResumableCache(
   runIndex = 0,
 ): ResumableCache {
   const queryClient = useQueryClient();
+  const settings = useChatSettings();
+  const viewer = settings.auth.user?.id;
 
   /** Called when generation starts. */
   const addJob = useCallback((jobId: string) => addActiveJob(queryClient, jobId), [queryClient]);
@@ -83,6 +87,7 @@ export default function useResumableCache(
       );
       upsertConvoInAllQueries(queryClient, optimisticConversation);
 
+      if (runIndex === 0) adoptMcpLaunch(currentSubmission.conversation, viewer, conversationId);
       const hydrated = hydrateSubmissionMessages(currentSubmission, conversationId);
       if (
         adoptComposerConversation(
@@ -96,7 +101,7 @@ export default function useResumableCache(
       }
       return hydrated;
     },
-    [getMessages, queryClient, runIndex],
+    [getMessages, queryClient, runIndex, viewer],
   );
 
   return useMemo<ResumableCache>(
@@ -148,7 +153,18 @@ export default function useResumableCache(
       },
       queueTitleGeneration,
       addOptimisticConversation,
+      adoptSettledConversation: (launch, saved) => {
+        if (
+          runIndex === 0 &&
+          viewer &&
+          saved.conversationId &&
+          (saved.user == null || saved.user === viewer) &&
+          isUnifiedMcp(targetMcpMode(settings.mcpMode ?? 'off', runIndex, saved, settings))
+        ) {
+          adoptMcpLaunch(launch, viewer, saved.conversationId);
+        }
+      },
     }),
-    [addJob, addOptimisticConversation, queryClient, removeJob],
+    [addJob, addOptimisticConversation, queryClient, removeJob, runIndex, settings, viewer],
   );
 }

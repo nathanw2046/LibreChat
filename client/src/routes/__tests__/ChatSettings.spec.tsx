@@ -11,9 +11,15 @@ import store from '~/store';
 
 let mockStartupConfig: Partial<TStartupConfig> | undefined;
 let mockUser: TUser | undefined;
+let mockConfigError = false;
+let mockFetched = true;
 
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: mockStartupConfig, isFetched: mockStartupConfig != null }),
+  useGetStartupConfig: () => ({
+    data: mockStartupConfig,
+    isFetched: mockFetched && mockStartupConfig != null,
+    isError: mockConfigError,
+  }),
 }));
 
 jest.mock('~/hooks/AuthContext', () => ({
@@ -45,6 +51,8 @@ describe('ChatSettingsProvider', () => {
     getDefaultStore().set(duringRunActionAtom, 'steer');
     mockStartupConfig = undefined;
     mockUser = undefined;
+    mockFetched = true;
+    mockConfigError = false;
   });
   it('supplies the stored preferences to the chat', () => {
     const { result } = renderSettings(() => {
@@ -156,6 +164,38 @@ describe('ChatSettingsProvider', () => {
     rerender();
     expect(result.current.settings.knowledgeChat).toBe(false);
     expect(result.current.settings.mcpMode).toBe('legacy');
+  });
+
+  it('requires both capabilities from a ready signed-in configuration for discovery', () => {
+    const { result, rerender } = renderSettings();
+    const mode = () => result.current.settings.mcpMode;
+    expect(mode()).toBe('off');
+    mockStartupConfig = { mtWebChatHarness: true, mtWebChatSources: true };
+    rerender();
+    expect(mode()).toBe('off');
+    mockUser = { id: '  ' } as TUser;
+    rerender();
+    expect(mode()).toBe('off');
+    mockUser = { id: 'viewer' } as TUser;
+    mockFetched = false;
+    rerender();
+    expect(mode()).toBe('off');
+    mockFetched = true;
+    rerender();
+    expect(mode()).toBe('on-demand');
+    mockConfigError = true;
+    rerender();
+    expect(mode()).toBe('off');
+    mockConfigError = false;
+    mockStartupConfig = { mtWebChatSources: true };
+    rerender();
+    expect(mode()).toBe('off');
+    mockStartupConfig = { mtWebChatHarness: true };
+    rerender();
+    expect(mode()).toBe('off');
+    mockStartupConfig = { mtWebChatHarness: false };
+    rerender();
+    expect(mode()).toBe('legacy');
   });
 
   it('supplies the signed-in account', () => {

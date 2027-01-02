@@ -9,6 +9,7 @@ import {
   useToolToggle,
 } from '~/hooks';
 import { getTimestampedValue } from '~/utils/timestamps';
+import { useChatSettings } from './ChatSettingsContext';
 import { useGetStartupConfig } from '~/data-provider';
 import { ephemeralAgentByConvoId } from '~/store';
 
@@ -51,6 +52,8 @@ export default function BadgeRowProvider({
   const hasInitializedRef = useRef(false);
   const { agentsConfig } = useGetAgentsConfig();
   const { data: startupConfig } = useGetStartupConfig();
+  const { mcpMode } = useChatSettings();
+  const nativeMcp = mcpMode == null || mcpMode === 'legacy';
   const key = conversationId ?? Constants.NEW_CONVO;
   const hasModelSpecs = (startupConfig?.modelSpecs?.list?.length ?? 0) > 0;
 
@@ -77,6 +80,7 @@ export default function BadgeRowProvider({
   const isNewConvo = key === Constants.NEW_CONVO;
   const storageSuffix = isNewConvo && storageContextKey ? storageContextKey : key;
 
+  const contextKey = JSON.stringify([storageSuffix, nativeMcp]);
   const setEphemeralAgent = useSetRecoilState(ephemeralAgentByConvoId(key));
 
   /** Initialize ephemeralAgent from localStorage on mount and when conversation/spec changes.
@@ -94,9 +98,9 @@ export default function BadgeRowProvider({
       return;
     }
     // Check if this is a new conversation/spec or the first load
-    if (!hasInitializedRef.current || lastContextKeyRef.current !== storageSuffix) {
+    if (!hasInitializedRef.current || lastContextKeyRef.current !== contextKey) {
       hasInitializedRef.current = true;
-      lastContextKeyRef.current = storageSuffix;
+      lastContextKeyRef.current = contextKey;
 
       const codeToggleKey = `${LocalStorageKeys.LAST_CODE_TOGGLE_}${storageSuffix}`;
       const webSearchToggleKey = `${LocalStorageKeys.LAST_WEB_SEARCH_TOGGLE_}${storageSuffix}`;
@@ -167,7 +171,7 @@ export default function BadgeRowProvider({
       /** Read persisted MCP values from localStorage */
       let mcpOverrides: string[] | null = null;
       const mcpStorageKey = `${LocalStorageKeys.LAST_MCP_}${storageSuffix}`;
-      const mcpRaw = localStorage.getItem(mcpStorageKey);
+      const mcpRaw = nativeMcp ? localStorage.getItem(mcpStorageKey) : null;
       if (mcpRaw !== null) {
         try {
           const parsed = JSON.parse(mcpRaw);
@@ -208,7 +212,7 @@ export default function BadgeRowProvider({
         return changed ? result : prev;
       });
     }
-  }, [storageSuffix, specName, isSubmitting, setEphemeralAgent]);
+  }, [contextKey, nativeMcp, storageSuffix, specName, isSubmitting, setEphemeralAgent]);
 
   /** CodeInterpreter hook — sandbox auth is handled server-side by the
    *  agents library, so the toggle no longer has an auth dialog gate. */
