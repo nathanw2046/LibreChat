@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { isArrayBuffer } from 'node:util/types';
+import { privateRemoval } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { ZodType } from 'zod';
 import type { AuthorizeKnowledge, KnowledgeScope } from './knowledge';
 import type { EmployeeSessions } from '../employeeSession';
+import { parseAttachmentReceipt } from './attachmentReceipts';
 import { PortalError, requireValid, frame } from './contract';
 import { EMPLOYEE_TURN_TIMEOUT } from '../employeeSession';
 import { enterpriseAccess } from '../access';
@@ -124,6 +126,7 @@ export function transport(
     operation: Operation | ProjectPath,
     payload: object,
     consume: (response: globalThis.Response, check: Check) => Promise<T>,
+    trackedUpload = false,
   ): Promise<T> {
     signal.throwIfAborted();
     const context = await enterpriseAccess.employeeAppContext();
@@ -156,6 +159,7 @@ export function transport(
           'X-MT-Employee-Receipt': connection.receipt,
         },
       });
+      if (trackedUpload && operation === 'upload') return await consume(response, check);
       if (!response.ok && operation.startsWith('projects/')) {
         await response.body?.cancel().catch(() => undefined);
         const status = [400, 403, 404, 409, 413, 429, 503, 504].includes(response.status)
@@ -164,6 +168,7 @@ export function transport(
         throw new PortalError(status, 'PROJECT_UNAVAILABLE');
       }
       if (!response.ok) return await failure(response);
+      if (operation === 'history' && 'projection' in payload) requireValid(response.status === 200);
       const type = response.headers.get('content-type')?.split(';')[0];
       if (operation.startsWith('projects/') || operation === 'upload')
         requireValid(response.status === 200);
@@ -173,6 +178,10 @@ export function transport(
         requireValid(type === (operation === 'events' ? 'text/event-stream' : 'application/json'));
       }
       return await consume(response, check);
+    } catch (error) {
+      if (trackedUpload && !(error instanceof PortalError))
+        throw new PortalError(503, 'CHAT_UPLOAD_UNCONFIRMED');
+      throw error;
     } finally {
       connection.close();
     }
@@ -182,6 +191,47 @@ export function transport(
       if ((await authorizeKnowledge?.(req, check, scope)) !== true)
         throw new PortalError(403, 'CHAT_ACCESS_DENIED');
       signal.throwIfAborted();
+    },
+    attachment(
+      action: 'upload' | 'lookup' | 'remove',
+      payload: object,
+      current: (id?: string) => Promise<boolean>,
+      deliver: (receipt: { file_id: string } | { removed: true }) => void,
+      removalReceipts = false,
+    ) {
+      return withReceipt(
+        'upload',
+        payload,
+        async (response, check) => {
+          if (
+            ![200, 400, 403, 404, 408, 409, 413, 422, 429, 503].includes(response.status) ||
+            response.headers.get('content-type')?.split(';')[0] !== 'application/json'
+          ) {
+            await response.body?.cancel().catch(() => undefined);
+            throw new PortalError(503, 'CHAT_UPLOAD_UNCONFIRMED');
+          }
+          let text = '';
+          for await (const chunk of chunks(response)) {
+            text += chunk;
+            if (text.length > 1024) throw new PortalError(503, 'CHAT_UPLOAD_UNCONFIRMED');
+          }
+          await check();
+          if (!(await current())) throw new PortalError(403, 'CHAT_ACCESS_DENIED');
+          const receipt = parseAttachmentReceipt(
+            response.status,
+            action,
+            text,
+            removalReceipts && action === 'remove' && privateRemoval(response.headers),
+          );
+          if ('file_id' in receipt && !(await current(receipt.file_id)))
+            throw new PortalError(409, 'CHAT_UPLOAD_CONFLICT');
+          await check();
+          if (!(await current())) throw new PortalError(403, 'CHAT_ACCESS_DENIED');
+          signal.throwIfAborted();
+          deliver(receipt);
+        },
+        true,
+      );
     },
     request<T, R>(
       operation: Exclude<Operation | ProjectPath, 'events' | 'projects/download'>,

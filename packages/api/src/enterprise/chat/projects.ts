@@ -4,12 +4,16 @@ import { finished } from 'node:stream/promises';
 import {
   projectFiles,
   attachmentHeader,
+  attachmentCommand,
+  attachmentRecoveryRequest,
   attachmentResponse,
   attachmentSizeLimit,
 } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { ZodType } from 'zod';
+import type { AttachmentLocations } from './attachmentLocations';
 import type { transport } from './transport';
+import { attachmentLocations } from './attachmentLocations';
 import { PortalError, requireValid } from './contract';
 
 type Api = ReturnType<typeof transport>;
@@ -47,7 +51,7 @@ function length(value: string | null | undefined) {
   return -1;
 }
 
-async function upload(req: Request, api: Api, scope: 'project' | 'chat') {
+async function upload(req: Request, api: Api, scope: 'project' | 'chat', tracked = false) {
   const malformed = (): never => {
     throw new PortalError(
       400,
@@ -92,23 +96,92 @@ async function upload(req: Request, api: Api, scope: 'project' | 'chat') {
     malformed();
   }
   if (!policy) {
-    if (!attachmentHeader.safeParse(raw).success) malformed();
-    return body;
+    const parsed = attachmentHeader.safeParse(raw);
+    if (!parsed.success) return malformed();
+    if (tracked && newline !== Buffer.byteLength(JSON.stringify(parsed.data))) return malformed();
+    return { body, key: parsed.data.operation_id };
   }
   const meta = validate(request.add, raw);
   if (!policy.projects.some((p) => p.id === meta.project)) {
     throw new PortalError(403, 'PROJECT_UNAVAILABLE');
   }
   // Send the very same buffer that the one-use session receipt authenticates.
-  return body;
+  return { body, key: meta.operation_id };
 }
 
-export async function chatUpload(req: Request, res: Response, api: Api) {
+export async function chatUpload(
+  req: Request,
+  res: Response,
+  api: Api,
+  host?: AttachmentLocations,
+) {
   if (req.method !== 'POST' || req.path !== '/chat/upload' || Object.keys(req.query).length)
     throw new PortalError(400, 'INVALID_CHAT_UPLOAD');
+  const protocol = req.get('X-LibreChat-Attachment-Protocol');
+  if (!host && protocol == null) {
+    return transfer(async () => {
+      const { body } = await upload(req, api, 'chat');
+      await api.request('upload', body, attachmentResponse, async (result) => res.json(result));
+    });
+  }
+  const removalReceipts = protocol === '2' && host?.removalReceipts === true;
+  if (!host || (protocol !== '1' && !removalReceipts))
+    throw new PortalError(503, 'CHAT_UNAVAILABLE');
+  if (removalReceipts) res.set('X-LibreChat-Attachment-Protocol', '2');
+  const locations = await attachmentLocations(host, req, api.signal);
+  const forward = async (action: 'upload' | 'lookup' | 'remove', key: string, body: object) => {
+    const current = await locations.protect(action, key);
+    await current();
+    try {
+      await api.attachment(
+        action,
+        body,
+        current,
+        (receipt) => {
+          if ('removed' in receipt) res.set('Cache-Control', 'private, no-store');
+          res.json(receipt);
+        },
+        removalReceipts,
+      );
+    } catch (error) {
+      if (
+        action === 'upload' &&
+        error instanceof PortalError &&
+        [
+          'CHAT_SIZE_LIMIT',
+          'CHAT_INPUT_UNAVAILABLE',
+          'INVALID_CHAT_UPLOAD',
+          'CHAT_STORAGE_LIMIT',
+        ].includes(error.code)
+      )
+        await locations.decline(key);
+      throw error;
+    }
+  };
+  if (req.get('Content-Type') === 'application/json') {
+    const parsed = attachmentCommand.or(attachmentRecoveryRequest).safeParse(req.body);
+    const size = length(req.get('Content-Length'));
+    // The browser sends compact ASCII commands. Extra whitespace, escaped
+    // fields or duplicate keys cannot fit their exact canonical length.
+    if (
+      !parsed.success ||
+      size > 1024 ||
+      size !== Buffer.byteLength(JSON.stringify(parsed.data)) ||
+      req.get('Transfer-Encoding') ||
+      req.get('Content-Encoding')
+    )
+      throw new PortalError(400, 'INVALID_CHAT_UPLOAD');
+    if (parsed.data.action === 'recover') {
+      const context = await locations.recover(parsed.data.viewer);
+      api.signal.throwIfAborted();
+      res.json(context);
+      return;
+    }
+    return forward(parsed.data.action, parsed.data.operation_id, parsed.data);
+  }
   return transfer(async () => {
-    const body = await upload(req, api, 'chat');
-    await api.request('upload', body, attachmentResponse, async (result) => res.json(result));
+    const { body, key } = await upload(req, api, 'chat', true);
+    await forward('upload', key, body);
   });
 }
 
@@ -160,7 +233,7 @@ export async function personalProject(req: Request, res: Response, api: Api) {
   if (req.method !== 'POST' || Object.keys(req.query).length) invalid();
   if (req.path === '/projects/add') {
     return transfer(async () => {
-      const body = await upload(req, api, 'project');
+      const { body } = await upload(req, api, 'project');
       await api.request('projects/add', body, response.add, async (data) => res.json(data));
     });
   }

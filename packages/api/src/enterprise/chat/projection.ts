@@ -1,5 +1,5 @@
 import { Constants } from 'librechat-data-provider';
-import type { History, Snapshot } from './contract';
+import type { History, ProjectedHistory, Snapshot } from './contract';
 import type { ProjectionStore } from './store';
 import type { Check } from './transport';
 import { endpoint, isControlled, PortalError, requireValid } from './contract';
@@ -42,6 +42,7 @@ function answerMessage(
   };
 }
 
+type Replacement = Parameters<NonNullable<ProjectionStore['attachmentProjection']>>[0];
 type PublicMessage = ReturnType<typeof userMessage> | ReturnType<typeof answerMessage>;
 
 /** Call only on the response after rechecking MT authority. Neither Mongo
@@ -186,7 +187,11 @@ export function projection(store: ProjectionStore, user: string) {
   function verify(
     row: PublicMessage,
     controlled: true | undefined,
-    saved: Awaited<ReturnType<ProjectionStore['getMessages']>>[number] | null | undefined,
+    saved:
+      | Awaited<ReturnType<ProjectionStore['getMessages']>>[number]
+      | Parameters<Replacement['verify']>[1]
+      | null
+      | undefined,
   ) {
     requireValid(
       saved &&
@@ -210,6 +215,58 @@ export function projection(store: ProjectionStore, user: string) {
     return String(saved._id);
   }
 
+  function placeholders(view: Snapshot, messages: PublicMessage[]): PublicMessage[] {
+    const controlled = isControlled(view);
+    const placeholder = controlled ? `[${controlledTitle(view)}]` : '';
+    // MT remains the only source of controlled dialogue. Even the initial user
+    // turn and failed starts must never reach Mongo, indexing or title generation.
+    return controlled
+      ? messages.map((row) =>
+          'unfinished' in row
+            ? { ...row, text: row.unfinished ? '' : placeholder, content: [] }
+            : { ...row, text: placeholder },
+        )
+      : messages;
+  }
+
+  const host = store.attachmentProjection;
+  async function rebuild(
+    value: ProjectedHistory,
+    refresh: Check,
+    confirm: (messages: PublicMessage[]) => Promise<void>,
+  ) {
+    requireValid(host);
+    const { snapshot, projection } = value;
+    const { version, last_seq, deletions } = projection;
+    const messages = historyMessages(value);
+    const rows = placeholders(snapshot, messages);
+    const existing = await anchor(snapshot.conversation_id, undefined, snapshot);
+    requireValid(existing.mtAttachmentChat && !existing.mtKnowledgeChat && !existing.mtProjectChat);
+    await host(
+      {
+        endpoint,
+        user,
+        conversationId: snapshot.conversation_id,
+        tenantId: existing.tenantId,
+        boundary: { version, last_seq, deletions },
+        rows,
+        hide: projection.rows.filter((row) => row.action === 'hide').map((row) => row.message_id),
+        verify(index, saved) {
+          const row = rows[index];
+          if (
+            saved.text !== row.text &&
+            row.messageId !== snapshot.user.message_id &&
+            row.messageId !== snapshot.assistant.message_id
+          ) {
+            verify(messages[index], undefined, saved);
+          } else verify(row, true, saved);
+        },
+      },
+      refresh,
+      () => confirm(messages),
+    );
+  }
+
   async function reconcile(
     view: Snapshot,
     messages: PublicMessage[],
@@ -223,16 +280,13 @@ export function projection(store: ProjectionStore, user: string) {
       knowledge_chat: knowledgeChat,
     } = view;
     const controlled = isControlled(view);
-    const placeholder = controlled ? `[${controlledTitle(view)}]` : '';
-    // MT remains the only source of controlled dialogue. Even the initial user
-    // turn and failed starts must never reach Mongo, indexing or title generation.
-    const rows: PublicMessage[] = controlled
-      ? messages.map((row) =>
-          'unfinished' in row
-            ? { ...row, text: row.unfinished ? '' : placeholder, content: [] }
-            : { ...row, text: placeholder },
-        )
-      : messages;
+    // A stream, control or predecessor has no complete version. It may
+    // validate its anchor but must never append rows behind the fence.
+    if (host && attachmentChat && !initialModel) {
+      await check();
+      return anchor(conversationId, undefined, view);
+    }
+    const rows = placeholders(view, messages);
     const found = await store.getMessages(
       { messageId: { $in: rows.map((row) => row.messageId) } },
       '_id user messageId conversationId parentMessageId text content files isCreatedByUser model endpoint unfinished error isTemporary expiredAt',
@@ -324,6 +378,8 @@ export function projection(store: ProjectionStore, user: string) {
 
   return {
     anchor,
+    versioned: !!host,
+    rebuild,
     persist,
     async initialize(value: History, check: Check) {
       const { snapshot, messages } = value;
@@ -350,8 +406,9 @@ export function projection(store: ProjectionStore, user: string) {
         attaching,
         knowledge,
       }: { selecting: boolean; attaching: boolean; knowledge: boolean },
+      rebuildMissing?: Check,
     ) {
-      const [conversation, parent] = await Promise.all([
+      const [conversation, found] = await Promise.all([
         anchor(conversationId),
         store.getMessage({ user, messageId }),
       ]);
@@ -362,6 +419,13 @@ export function projection(store: ProjectionStore, user: string) {
         (attaching && conversation.mtProjectChat)
       )
         throw new PortalError(409, 'UNSUPPORTED_CHAT_REQUEST');
+      // A streamed reply can precede the first complete history read. Only
+      // refill a missing parent through the same guarded projection.
+      let parent = found;
+      if (!parent && host && conversation.mtAttachmentChat && rebuildMissing) {
+        await rebuildMissing();
+        parent = await store.getMessage({ user, messageId });
+      }
       if (
         !parent ||
         parent.user !== user ||

@@ -80,6 +80,85 @@ export const history = z
     ),
   })
   .strict();
+const version = z.string().regex(/^[0-9a-f]{64}$/);
+const projectedRow = z
+  .object({
+    seq: millis.positive(),
+    action: z.enum(['show', 'hide']),
+    generation_id: id,
+    generation_created_at: millis,
+    message_id: id,
+    revision: millis.positive(),
+  })
+  .strict();
+
+export const projectedHistory = history
+  .extend({
+    projection: z
+      .object({
+        version,
+        ack_seq: millis.positive(),
+        last_seq: millis.positive(),
+        deletions: millis,
+        rows: z.array(projectedRow),
+      })
+      .strict(),
+  })
+  .refine(({ projection, messages, snapshot, anchor_pending }) => {
+    const { rows, ack_seq, last_seq, deletions } = projection;
+    if (
+      anchor_pending ||
+      !snapshot.attachment_chat ||
+      ack_seq > last_seq ||
+      rows.length !== last_seq
+    )
+      return false;
+    const seen = new Set<string>();
+    const generations = new Set<string>();
+    let shown = 0;
+    let hidden = 0;
+    for (const [i, row] of rows.entries()) {
+      if (row.seq !== i + 1 || seen.has(row.message_id)) return false;
+      seen.add(row.message_id);
+      if (row.action === 'show' && messages[shown++]?.message_id !== row.message_id) return false;
+      const previous = rows[i - 1];
+      if (i % 2 === 0) {
+        if (
+          generations.has(row.generation_id) ||
+          (previous && previous.generation_created_at >= row.generation_created_at)
+        )
+          return false;
+        generations.add(row.generation_id);
+        if (row.action === 'hide') hidden++;
+      } else if (
+        previous.action !== row.action ||
+        previous.generation_id !== row.generation_id ||
+        previous.generation_created_at !== row.generation_created_at
+      )
+        return false;
+    }
+    const running = snapshot.status === 'running';
+    const tail = rows[last_seq - 1];
+    return (
+      shown === messages.length &&
+      deletions <= hidden &&
+      (!hidden || deletions > 0) &&
+      last_seq % 2 === (running ? 1 : 0) &&
+      tail.action === 'show' &&
+      tail.generation_id === snapshot.generation_id &&
+      tail.generation_created_at === snapshot.generation_created_at &&
+      tail.message_id === (running ? snapshot.user.message_id : snapshot.assistant.message_id)
+    );
+  });
+export type ProjectedHistory = z.infer<typeof projectedHistory>;
+export const projectionConfirmation = z
+  .object({
+    ok: z.literal(true),
+    version,
+    ack_seq: millis.positive(),
+  })
+  .strict();
+
 export type History = z.infer<typeof history>;
 export type Generation = z.infer<typeof generation>;
 export type Snapshot = z.infer<typeof snapshot>;

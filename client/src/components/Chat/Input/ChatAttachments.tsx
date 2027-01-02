@@ -3,6 +3,8 @@ import { useSetAtom, useAtomValue } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { Paperclip, RotateCcw, X } from 'lucide-react';
 import { attachmentAccept } from 'librechat-data-provider';
+import type { ReceiptScope } from '~/store/chatAttachments';
+import AttachmentReceipts, { attachmentLabels, ConfirmRemoval } from './AttachmentReceipts';
 import { chatAttachments, openIntake } from '~/store/chatAttachments';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
@@ -25,7 +27,9 @@ function phase(id?: string, error?: number) {
 export default function ChatAttachments({
   conversation,
   limit,
+  scope,
 }: {
+  scope?: ReceiptScope;
   conversation: string;
   limit: number;
 }) {
@@ -37,9 +41,10 @@ export default function ChatAttachments({
   const publish = useSetAtom(chatAttachments);
   const input = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
-    if (viewer) return openIntake(viewer, conversation, limit, publish);
-  }, [viewer, conversation, limit, publish]);
+    if (viewer) return openIntake(viewer, conversation, limit, publish, scope);
+  }, [viewer, conversation, limit, publish, scope]);
   if (!upload || upload.viewer !== viewer || upload.conversation !== conversation) return null;
+  if (upload.receipts?.scope !== scope || (scope && !scope.current())) return null;
   const busy = upload.items.some((item) => !item.id && !item.error);
   return (
     <div
@@ -78,9 +83,9 @@ export default function ChatAttachments({
         <Paperclip aria-hidden className="size-4" />
         {t('com_ui_upload_files')} <span aria-hidden>{formats}</span>
       </button>
-      {upload.items.map(({ key, name, id, error }) => (
+      {upload.items.map(({ key, name, id, error, issue, sent }) => (
         <div
-          className="border-border-light flex max-w-full items-center gap-2 rounded-lg border px-2 py-1"
+          className="border-border-light flex max-w-full flex-wrap items-center gap-2 rounded-lg border px-2 py-1"
           key={key}
           data-testid={phase(id, error)}
         >
@@ -88,30 +93,42 @@ export default function ChatAttachments({
           {error ? (
             <>
               <span role="alert" className="text-text-destructive">
-                {t(errorLabel(error))}
+                {issue && scope ? t(attachmentLabels[issue]) : t(errorLabel(error))}
               </span>
-              <button
-                data-testid="mt-chat-file-retry"
-                type="button"
-                aria-label={t('com_ui_retry')}
-                onClick={() => upload.retry(key)}
-              >
-                <RotateCcw className="size-4" aria-hidden />
-              </button>
+              {!scope && (
+                <button
+                  data-testid="mt-chat-file-retry"
+                  type="button"
+                  aria-label={t('com_ui_retry')}
+                  onClick={() => upload.retry(key)}
+                >
+                  <RotateCcw className="size-4" aria-hidden />
+                </button>
+              )}
             </>
           ) : (
             !id && <span role="status">{t('com_ui_loading')}</span>
           )}
-          <button
-            type="button"
-            aria-label={t('com_ui_remove')}
-            data-testid="mt-chat-file-remove"
-            onClick={() => upload.remove(key)}
-          >
-            <X className="size-4" aria-hidden />
-          </button>
+          {id && scope && <span role="status">{t('com_ui_chat_upload_accepted')}</span>}
+          {sent && scope && upload.receipts ? (
+            <ConfirmRemoval
+              name={name}
+              label={t('com_ui_chat_upload_confirm')}
+              confirm={() => upload.receipts?.confirmRemoval(key)}
+            />
+          ) : (
+            <button
+              type="button"
+              aria-label={t(issue ? 'com_ui_close' : 'com_ui_remove')}
+              data-testid="mt-chat-file-remove"
+              onClick={() => upload.remove(key)}
+            >
+              <X className="size-4" aria-hidden />
+            </button>
+          )}
         </div>
       ))}
+      {scope && upload.receipts && <AttachmentReceipts receipts={upload.receipts} />}
     </div>
   );
 }

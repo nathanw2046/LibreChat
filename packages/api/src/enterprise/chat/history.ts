@@ -12,6 +12,8 @@ import {
   isControlled,
   knowledgeScope,
   history,
+  projectedHistory,
+  projectionConfirmation,
   requireValid,
   status,
 } from './contract';
@@ -64,20 +66,24 @@ export async function projectFirst(
       return data.anchor_pending;
     },
   );
-  if (!pending) return;
-  try {
-    await api.request(
-      'projected',
-      { conversation_id, generation_id, generation_created_at },
-      cancelled,
-      async () => undefined,
-    );
-  } catch (error) {
-    // A timeout can mean the ACK committed. Never infer deletion from an
-    // unknown result, a denied grant or a replacement generation.
-    if (error instanceof PortalError && error.status === 410 && error.code === 'CHAT_DELETED')
-      await store.removeDeleted(conversation_id);
-    throw error;
+  if (pending) {
+    try {
+      await api.request(
+        'projected',
+        { conversation_id, generation_id, generation_created_at },
+        cancelled,
+        async () => undefined,
+      );
+    } catch (error) {
+      // A timeout can mean the ACK committed. Never infer deletion from an
+      // unknown result, a denied grant or a replacement generation.
+      if (error instanceof PortalError && error.status === 410 && error.code === 'CHAT_DELETED')
+        await store.removeDeleted(conversation_id);
+      throw error;
+    }
+  }
+  if (input.turn.file_ids && store.versioned) {
+    await rebuild(api, store, conversation_id, () => undefined);
   }
 }
 
@@ -124,6 +130,56 @@ export async function confirmControlled(
   );
 }
 
+/** Only a fresh, complete authority view may replace an attachment projection.
+ * Confirm inside the live receipt and finish delivery without another await. */
+async function rebuild(
+  api: API,
+  store: Store,
+  conversation_id: string,
+  deliver: (messages: Awaited<ReturnType<Store['history']>>) => void,
+) {
+  const query = { conversation_id, projection: 'read_v1' };
+  await api.request('history', query, projectedHistory, async (data, check) => {
+    const { snapshot, projection } = data;
+    const { version, last_seq } = projection;
+    checkSnapshot(snapshot, { ...snapshot, conversation_id });
+    await store.rebuild(
+      data,
+      async () => {
+        await api.request('history', query, projectedHistory, async (fresh) => {
+          requireValid(
+            fresh.projection.ack_seq >= projection.ack_seq &&
+              JSON.stringify({
+                ...fresh,
+                projection: { ...fresh.projection, ack_seq: projection.ack_seq },
+              }) === JSON.stringify(data),
+          );
+        });
+        await check();
+      },
+      async (rows) => {
+        await check();
+        await api.request(
+          'history',
+          {
+            conversation_id,
+            projection: 'confirm_v1',
+            generation_id: snapshot.generation_id,
+            generation_created_at: snapshot.generation_created_at,
+            version,
+            last_seq,
+          },
+          projectionConfirmation,
+          async (receipt) => {
+            requireValid(receipt.version === version && receipt.ack_seq === last_seq);
+            deliver(rows);
+          },
+        );
+      },
+    );
+  });
+}
+
 export async function serveHistory(req: Request, res: Response, api: API, store: Store) {
   const scoped = req.params.conversationId != null;
   const source = scoped ? req.params : req.query;
@@ -133,6 +189,12 @@ export async function serveHistory(req: Request, res: Response, api: API, store:
   }
   const { conversationId, messageId } = target.data;
   const anchor = await store.anchor(conversationId);
+  const deliver = (all: Awaited<ReturnType<Store['history']>>) => {
+    const messages = messageId ? all.filter((m) => m.messageId === messageId) : all;
+    res.json(scoped ? messages : { messages, nextCursor: null });
+  };
+  if (store.versioned && anchor.mtAttachmentChat)
+    return rebuild(api, store, conversationId, deliver);
   if (anchor.mtKnowledgeChat) await api.checkKnowledge(undefined, 'conversation');
   await api.request(
     'history',
@@ -140,13 +202,12 @@ export async function serveHistory(req: Request, res: Response, api: API, store:
     history,
     async (data, check) => {
       checkSnapshot(data.snapshot, { ...data.snapshot, conversation_id: conversationId });
+      if (store.versioned && data.snapshot.attachment_chat) {
+        return rebuild(api, store, conversationId, deliver);
+      }
       const all = await store.history(data, check);
-      const messages = messageId ? all.filter((m) => m.messageId === messageId) : all;
       if (isControlled(data.snapshot)) await confirmControlled(api, data.snapshot, 'read');
-      const delivered = data.snapshot.knowledge_chat
-        ? messages.map(reviewedKnowledgeAnswer)
-        : messages;
-      res.json(scoped ? delivered : { messages: delivered, nextCursor: null });
+      deliver(data.snapshot.knowledge_chat ? all.map(reviewedKnowledgeAnswer) : all);
     },
   );
 }
@@ -157,11 +218,16 @@ export async function serveHistory(req: Request, res: Response, api: API, store:
 export async function verifyPredecessor(api: API, store: Store, input: ReturnType<typeof command>) {
   const { conversation_id, turn } = input;
   if (!conversation_id || !turn.parent) return;
-  const { parent, textOnly } = await store.verifyParent(conversation_id, turn.parent.message_id, {
-    selecting: !!input.project,
-    attaching: !!turn.file_ids,
-    knowledge: input.targets[0].mcp.mode !== 'off',
-  });
+  const { parent, textOnly } = await store.verifyParent(
+    conversation_id,
+    turn.parent.message_id,
+    {
+      selecting: !!input.project,
+      attaching: !!turn.file_ids,
+      knowledge: input.targets[0].mcp.mode !== 'off',
+    },
+    () => rebuild(api, store, conversation_id, () => undefined),
+  );
   if (textOnly) await api.checkKnowledge(undefined, 'conversation');
   if (!parent) return;
   input.expected_predecessor_created_at = await api.request(

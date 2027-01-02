@@ -2,15 +2,21 @@ import express from 'express';
 import mongoose from 'mongoose';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { randomUUID, createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { rateLimit, MemoryStore } from 'express-rate-limit';
-import { createModels, createMethods } from '@librechat/data-schemas';
+import { randomUUID, createHash, randomBytes } from 'node:crypto';
+import {
+  createModels,
+  createMethods,
+  createAttachmentLocationStorage,
+} from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Server } from 'node:http';
+import type { AttachmentLocations } from './attachmentLocations';
 import type { KnowledgeScope } from './knowledge';
 import type { Snapshot } from './contract';
 import { createOpenIDFamilyService } from '../../auth/openid/family';
+import { attachmentLocations } from './attachmentLocations';
 import { createEmployeeSessions } from '../employeeSession';
 import { withUploadMinute } from '../../app/uploadMinute';
 import { applyLoadedConfig } from '../../app/runtime';
@@ -218,6 +224,11 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
   let deliveryState: 'ok' | 'revoked' | 'denied' | 'incomplete' | 'ambiguous';
   const delivered: unknown[] = [];
   const downloadRef = { project: 'invoice', entry: 'receipt', version: 'v1' };
+  let protect = false;
+  let locations: AttachmentLocations;
+  const locationStore = 'test_attachment_locations';
+  let removalPolicy: string | undefined;
+  let uploadFailure: [number, string] | undefined;
   let projectObject = Buffer.alloc(0);
   const csv = Buffer.from('\uFEFFexpense,number\r\n采购,12\r\n');
   const action = { project: 'invoice', name: '费用.csv', revision: 'r1', operation_id: 'create1' };
@@ -360,6 +371,17 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
             return;
           }
           projectObject = raw;
+          if (uploadFailure) {
+            const [status, message] = uploadFailure;
+            res
+              .status(status)
+              .json({ error: { code: String(status), message, request_id: 'not-disclosed' } });
+            return;
+          }
+          if (removalPolicy) {
+            res.set('Cache-Control', removalPolicy).json({ removed: true });
+            return;
+          }
           res.json({ file_id: fileIds[0] });
           return;
         }
@@ -503,7 +525,19 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
         } else res.sendStatus(404);
       },
     );
+    const key = randomBytes(32).toString('hex');
+    locations = {
+      storage: createAttachmentLocationStorage(mongoose.connection.db!, locationStore),
+      site: 'test',
+      family,
+      getConfig,
+      getKey: () => key,
+    };
     const handlers = createWebChat({
+      get attachmentLocations() {
+        if (!protect) return undefined;
+        return removalPolicy ? { ...locations, removalReceipts: true as const } : locations;
+      },
       db,
       sources: true,
       authorizeKnowledge: async (_req, check, scope) => {
@@ -582,6 +616,9 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     projectProof = 'private-proof';
     deliveryState = 'ok';
     projectObject = Buffer.alloc(0);
+    protect = false;
+    removalPolicy = undefined;
+    uploadFailure = undefined;
     claim = true;
     revoked = false;
     conflict = undefined;
@@ -711,6 +748,148 @@ describe('LC v2 authenticated projection with local MT fixture', () => {
     await reject();
     chargedUser = undefined;
     await reject();
+  });
+
+  it('pins a receipt across independent handlers and rejects late success after removal', async () => {
+    const key = randomUUID();
+    const id = randomUUID();
+    const scope = { ...user };
+    let stamp = '';
+    const req = { user: { id: user.appUserId }, get: () => stamp } as never;
+    const signal = new AbortController().signal;
+    const bind = async () =>
+      attachmentLocations(
+        {
+          ...locations,
+          family: { assertRequestCurrent: async () => ({ ...scope, credentialGeneration: 1 }) },
+        },
+        req,
+        signal,
+      );
+    const first = await bind();
+    stamp = (await first.recover(user.appUserId)).revision;
+    const accept = await first.protect('upload', key);
+    const second = await bind();
+    expect((await second.recover(user.appUserId)).recovered).toEqual([{ key, removing: false }]);
+    expect(await accept(id)).toBe(true);
+    const lookup = await second.protect('lookup', key);
+    await expect(lookup(randomUUID())).rejects.toMatchObject({ status: 409 });
+    await second.protect('remove', key);
+    await expect(lookup(id)).rejects.toMatchObject({ status: 409 });
+    await expect(accept()).rejects.toMatchObject({ status: 409 });
+    const keys = [randomUUID(), randomUUID()];
+    await Promise.all([first.protect('upload', keys[0]), second.protect('upload', keys[1])]);
+    expect((await first.recover(user.appUserId)).recovered.map((item) => item.key).sort()).toEqual(
+      [key, ...keys].sort(),
+    );
+    const rows = JSON.stringify(
+      await mongoose.connection.db!.collection(locationStore).find({}).toArray(),
+    );
+    for (const value of [key, id, user.appUserId, user.openidSubject, user.familyId])
+      expect(rows).not.toContain(value);
+    scope.lifecycleRevision++;
+    await expect(first.recover(user.appUserId)).rejects.toMatchObject({ status: 403 });
+    const next = await bind();
+    expect((await next.recover(user.appUserId)).recovered).toEqual([]);
+    await expect(next.protect('lookup', key)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('delivers only a matched private removal after renewing the employee proof', async () => {
+    protect = true;
+    const key = randomUUID();
+    const binary = JSON.stringify({ name: 'demo.pdf', operation_id: key }) + '\nfile';
+    const recover = JSON.stringify({ action: 'recover', viewer: user.appUserId });
+    const remove = JSON.stringify({ action: 'remove', operation_id: key, confirmed: true });
+    let revision = '';
+    const invoke = (body: string, version = '2') =>
+      fetch(origin + '/chat/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': body === binary ? 'application/octet-stream' : 'application/json',
+          'X-LibreChat-Attachment-Protocol': version,
+          'X-LibreChat-Attachment-Scope': revision,
+        },
+        body,
+      });
+    expect((await invoke(recover)).status).toBe(503);
+    revision = (await (await invoke(recover, '1')).json()).revision;
+    expect((await invoke(binary, '1')).status).toBe(200);
+    removalPolicy = 'private, no-store';
+    expect((await invoke(JSON.stringify({ action: 'lookup', operation_id: key }))).status).toBe(
+      503,
+    );
+    expect((await invoke(remove, '1')).status).toBe(503);
+    removalPolicy = 'no-store';
+    expect((await invoke(remove)).status).toBe(503);
+    removalPolicy = 'private, no-store';
+    const result = await invoke(remove);
+    expect(result.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(result.headers.get('X-LibreChat-Attachment-Protocol')).toBe('2');
+    expect(await result.text()).toBe('{"removed":true}');
+    expect(projectObject.toString()).toBe(remove);
+    revoked = true;
+    const failed = await invoke(remove);
+    expect(failed.status).toBe(403);
+    expect(await failed.text()).not.toContain('removed');
+  });
+
+  it('revalidates a protected upload, lookup and removal using fresh proofs and unchanged bytes', async () => {
+    const key = randomUUID();
+    const body = JSON.stringify({ name: 'demo.pdf', operation_id: key }) + '\noriginal';
+    const lookup = JSON.stringify({ action: 'lookup', operation_id: key });
+    const remove = JSON.stringify({ action: 'remove', operation_id: key, confirmed: true });
+    let revision = '';
+    const invoke = (payload: string, stamp = revision) =>
+      fetch(origin + '/chat/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': payload.includes('demo.pdf')
+            ? 'application/octet-stream'
+            : 'application/json',
+          'X-LibreChat-Attachment-Protocol': '1',
+          'X-LibreChat-Attachment-Scope': stamp,
+        },
+        body: payload,
+      });
+    const recover = () => invoke(JSON.stringify({ action: 'recover', viewer: user.appUserId }));
+    expect((await invoke(body)).status).toBe(503);
+    protect = true;
+    const first = await (await recover()).json();
+    expect(first.recovered).toEqual([]);
+    revision = first.revision;
+    expect((await invoke(body, 'stale')).status).toBe(403);
+    for (const payload of [body, lookup]) {
+      const result = await invoke(payload);
+      expect(await result.json()).toEqual({ file_id: fileIds[0] });
+      expect(result.headers.get('cache-control')).toBe('no-store');
+      expect(projectObject.toString()).toBe(payload);
+    }
+    expect((await invoke(lookup.replace(key, randomUUID()))).status).toBe(403);
+    expect((await invoke(lookup.replace('{', '{"action":"remove",'))).status).toBe(400);
+    expect((await invoke(remove.replace('true', 'false'))).status).toBe(400);
+    expect(await (await invoke(remove)).json()).toEqual({
+      code: 'CHAT_UPLOAD_UNCONFIRMED',
+      generationProtocolVersion: 2,
+    });
+    expect(projectObject.toString()).toBe(remove);
+    expect((await (await recover()).json()).recovered).toEqual([{ key, removing: true }]);
+    expect((await invoke(body)).status).toBe(409);
+    await charge.resetKey(user.appUserId);
+    uploadFailure = [413, 'CHAT_STORAGE_LIMIT'];
+    expect(await (await invoke(body.replace(key, randomUUID()))).json()).toEqual({
+      code: 'CHAT_STORAGE_LIMIT',
+      generationProtocolVersion: 2,
+    });
+    expect((await (await recover()).json()).recovered).toEqual([{ key, removing: true }]);
+    expect(await (await invoke(lookup)).json()).toEqual({
+      code: 'CHAT_UPLOAD_UNCONFIRMED',
+      generationProtocolVersion: 2,
+    });
+    revoked = true;
+    const result = await invoke(body.replace(key, randomUUID()));
+    expect(result.status).toBe(403);
+    expect(await result.text()).not.toMatch(/CHAT_STORAGE_LIMIT|not-disclosed/);
+    expect(await mongoose.models.File.countDocuments({})).toBe(0);
   });
 
   it('binds exact original bytes and pathname, keeps opaque retries stable and never creates a file record', async () => {

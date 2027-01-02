@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Request, Response, RequestHandler } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { RateLimitInfo } from 'express-rate-limit';
+import type { AttachmentLocations } from './attachmentLocations';
 import type { EmployeeSessions } from '../employeeSession';
 import type { AuthorizeKnowledge } from './knowledge';
 import type { ProjectionStore } from './store';
@@ -41,6 +42,7 @@ type Host = {
   db: ProjectionStore;
   authorizeKnowledge?: AuthorizeKnowledge;
   sessions?: EmployeeSessions;
+  attachmentLocations?: AttachmentLocations;
   protocol: (req: Request) => number;
   send: typeof fetch;
 };
@@ -154,8 +156,11 @@ export function createWebChat(
               403,
               operation === 'upload' ? 'CHAT_ACCESS_DENIED' : 'PROJECT_UNAVAILABLE',
             );
-          if (operation === 'upload') await chatUpload(req, res, api);
-          else await personalProject(req, res, api);
+          if (operation === 'upload') {
+            const locations = host.attachmentLocations;
+            if (locations && !host.sessions) throw new PortalError(503, 'CHAT_UNAVAILABLE');
+            await chatUpload(req, res, api, locations);
+          } else await personalProject(req, res, api);
           return;
         }
         if (
